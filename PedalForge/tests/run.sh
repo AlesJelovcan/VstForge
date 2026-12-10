@@ -36,6 +36,7 @@ fi
 
 build -pthread boardtest.cpp -o bin/boardtest && run boardtest
 build tunertest.cpp -o bin/tunertest && run tunertest
+build htest.cpp    -o bin/htest     && run htest
 build routing.cpp  -o bin/routing   && run routing
 build looptest.cpp -o bin/looptest  && run looptest
 build chain.cpp    -o bin/chain     && run chain

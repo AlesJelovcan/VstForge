@@ -174,6 +174,8 @@ inline const ParamSpec kParams[] {
     { "hmV2Pan",     "V2 Pan",         mHarm, kFloat, -1, 1, 0.6f, 0, "", nullptr },
     { "hmDry",       "Dry",            mHarm, kFloat, 0, 1, 1, 0, "", nullptr },
     { "hmDetune",    "Detune",         mHarm, kFloat, 0, 30, 6, 0, "ct", nullptr },
+    { "hmOnset",     "Onset",          mHarm, kChoice, 0, 1, 0, 0, "", "Slide to the harmony|Silent until found" },
+    { "hmGlide",     "Glide",          mHarm, kFloat, 0, 200, 30, 50, "ms", nullptr },
     // stereo position of each stereo effect's own signal (the dry guitar stays where it is)
     { "phPan",       "Pan",            mPhaser, kFloat, -1, 1, 0, 0, "", nullptr },
     { "flPan",       "Pan",            mFlanger, kFloat, -1, 1, 0, 0, "", nullptr },
@@ -219,7 +221,7 @@ enum ParamIndex
     pDelayOn, pDlTime, pDlSync, pDlFeedback, pDlMix, pDlTone, pDlMod, pDlMode, pDlStereo, pDlSpread, pDlDuck,
     pReverbOn, pRvMode, pRvDecay, pRvPredelay, pRvTone, pRvMix, pRvMod, pRvShimmer, pRvWidth, pRvLowCut,
     pPwOn, pPwPedal, pPwMode, pPwModel, pPwRate, pPwSens, pPwQ, pPwLevel,
-    pHmOn, pHmKey, pHmMode, pHmV1, pHmV1Level, pHmV1Pan, pHmV2, pHmV2Level, pHmV2Pan, pHmDry, pHmDetune,
+    pHmOn, pHmKey, pHmMode, pHmV1, pHmV1Level, pHmV1Pan, pHmV2, pHmV2Level, pHmV2Pan, pHmDry, pHmDetune, pHmOnset, pHmGlide,
     pPhPan, pFlPan, pChPan, pTrPan, pRtPan, pDlPan, pRvPan,
     pRvSize, pRvDiffusion, pRvBass, pRvModRate,
     pLoopOn, pLpSend, pLpReturn, pLpMix, pLpPhase,
@@ -394,7 +396,10 @@ inline const char* inactiveReason (int i, const float* v)
         case pHmKey:      return bothVoicesOff ? "Both voices are off"
                                  : is (pHmMode, 12) ? "Chromatic (fixed) ignores the key" : nullptr;
         case pHmMode:     return bothVoicesOff ? "Both voices are off" : nullptr;
-        case pHmDetune:   return bothVoicesOff ? "Both voices are off" : nullptr;
+        case pHmDetune:
+        case pHmOnset:    return bothVoicesOff ? "Both voices are off" : nullptr;
+        case pHmGlide:    return bothVoicesOff ? "Both voices are off"
+                                 : is (pHmOnset, 1) ? "Only used when Onset is Slide" : nullptr;
         case pHmV1Level:
         case pHmV1Pan:    return is (pHmV1, 0) ? "Voice 1 is off" : nullptr;
         case pHmV2Level:

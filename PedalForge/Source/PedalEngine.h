@@ -643,18 +643,18 @@ public:
 private:
     static constexpr int kRing = 1024, kMaxW = 480, kMinW = 200, kHop = 64, kFull = 8192;
 
-    // YIN over the newest W samples; returns tau (fractional) or -1, and the aperiodicity
-    float yin (int W, float& aperiodicity)
+    // YIN over the newest W samples, periods up to tauMax; returns tau (fractional) or -1, and the aperiodicity
+    float yin (int W, float& aperiodicity, int tauMax, bool needDip = false)
     {
-        const int N = W + maxTau;
+        const int N = W + tauMax;
         float* x = work;
         for (int i = 0; i < N; ++i) x[i] = ring[(pos - N + i + 4 * kRing) & (kRing - 1)];
         double e = 0.0;
-        for (int i = maxTau; i < N; ++i) e += (double) x[i] * x[i];
+        for (int i = tauMax; i < N; ++i) e += (double) x[i] * x[i];
         if (std::sqrt (e / W) < 0.002) return -1.0f;           // about -54 dBFS: silence
         double running = 0.0;
         d[0] = 1.0f;
-        const int lim = std::min (maxTau, W);
+        const int lim = std::min (tauMax, W);
         for (int tau = 1; tau <= lim; ++tau)
         {
             double sum = 0.0;
@@ -670,6 +670,7 @@ private:
                 best = tau;
                 break;
             }
+        if (best < 0 && needDip) return -1.0f;   // short search range: the real period may lie beyond it
         if (best < 0)
         {
             float mn = 1e9f;
@@ -700,17 +701,24 @@ private:
         ++analyses;
         // window: ~3 periods of the current note (short for high notes = fast, long for low notes = stable).
         // Right after a pick attack only audio from after the attack is used, so the old note can't leak in.
-        const int avail = haveNote ? kMaxW : std::min (kMaxW, fresh - maxTau);
-        if (avail < 150) { voiced = false; return; }                     // not enough of the new note yet (~19 ms)
+        // (a note found early by quickPath doesn't open the full window yet: that would reach back into the old note)
+        const int avail = haveNote && fresh >= maxTau + 150 ? kMaxW : std::min (kMaxW, fresh - maxTau);
+        if (avail < 150)
+        {
+            // Not enough of the new note yet for the full range (down to 36 Hz needs ~46 ms). Search only periods
+            // the fresh audio already holds twice: high notes are found in ~10-20 ms, low ones wait.
+            if (! quickPath()) voiced = false;
+            return;
+        }
         int W = lastTau > 0 ? std::clamp ((int) (3.0f * lastTau) + 32, kMinW, kMaxW) : kMinW;
         W = std::min (W, avail);
         float ap = 1.0f;
-        float tau = yin (W, ap);
+        float tau = yin (W, ap, maxTau);
         if (tau > 0 && (tau * 2.5f > (float) W || ap > 0.2f) && W < avail)   // low note or unsure: longer window
         {
             float ap2 = 1.0f;
             const int W2 = std::min (kMaxW, avail);
-            const float t2 = yin (W2, ap2);
+            const float t2 = yin (W2, ap2, maxTau);
             const bool lowNote = tau * 2.5f > (float) W;
             if (t2 > 0 && ap2 < 0.25f && (lowNote || ap2 <= ap)) { tau = t2; ap = ap2; W = W2; }
         }
@@ -743,6 +751,29 @@ private:
         if (cand == pendingNote) { if (++pendingCount >= need) setNote (cand); }
         else { pendingNote = cand; pendingCount = 1; }
     }
+    // Early look at a fresh note: a clear dip within the short range only, never at its edge
+    bool quickPath()
+    {
+        const int tauCap = std::min (maxTau, fresh / 3);
+        const int W = std::min (kMaxW, fresh - tauCap);
+        if (tauCap < 2 * minTau || W < 48) return false;
+        float ap = 1.0f;
+        const float tau = yin (W, ap, tauCap, true);
+        if (tau <= 0 || ap > 0.12f || tau > 0.8f * (float) tauCap) return false;
+        voiced = true;
+        confidence = 1.0f - ap;
+        lastTau = tau;
+        period = refine (tau * (float) dec, W);
+        const float m = 69.0f + 12.0f * std::log2 ((float) sr / period / 440.0f);
+        hist[histCount % 3] = m; ++histCount;
+        midiExact = m;
+        const int cand = (int) std::lround (m);
+        if (haveNote) return true;                          // the full analysis takes over the note changes
+        if (cand == pendingNote || ap < 0.04f) setNote (cand);   // two readings that agree, or one very clean one
+        else { pendingNote = cand; pendingCount = 1; }
+        return true;
+    }
+
     // Fine-tune the period on the full-rate signal around the coarse estimate (keeps high notes in tune)
     float refine (float T0, int W)
     {
@@ -1399,6 +1430,8 @@ public:
         for (auto& v : voices) v.reset();
         ratio[0] = ratio[1] = target[0] = target[1] = 1.0f;
         gate = 0.0f; gateTarget = 0.0f; switching = false; fastEnv = slowEnv = hfLp = hfFast = hfSlow = 0.0f; cooldown = 0;
+        for (int v = 0; v < 2; ++v) { pos[v] = goal[v] = step[v] = 0.0f; }
+        quietFor = 1 << 30;
         grain = 0.035f * (float) s_or (sr);
     }
     void process (float* L, float* R, int n, const Context& c) override
@@ -1408,6 +1441,8 @@ public:
         const float lvl[2] { c.p[pHmV1Level], c.p[pHmV2Level] };
         const float pan[2] { c.p[pHmV1Pan], c.p[pHmV2Pan] };
         const float dry = c.p[pHmDry], det = c.p[pHmDetune];
+        const bool slide = (int) c.p[pHmOnset] == 0;
+        glideSamples = std::max (1.0f, c.p[pHmGlide] * 0.001f * (float) sr);
         float gl[2], gr[2];
         for (int v = 0; v < 2; ++v)
         {
@@ -1420,7 +1455,13 @@ public:
         const float hfCoef = onePoleCoef (1500.0f, sr);
         const bool paramsChanged = key != lastKey || mode != lastMode || iv[0] != lastIv[0] || iv[1] != lastIv[1] || det != lastDet;
         lastKey = key; lastMode = mode; lastIv[0] = iv[0]; lastIv[1] = iv[1]; lastDet = det;
-        if (paramsChanged && tracker.haveNote) retarget (key, mode, iv, det);
+        if (paramsChanged && tracker.haveNote) { retarget (key, mode, iv, det); slideTo(); }
+        if (slide != lastSlide)   // switching the mode: start from where the voices are now
+        {
+            lastSlide = slide;
+            for (int v = 0; v < 2; ++v) { pos[v] = goal[v] = std::log2 (ratio[v]); step[v] = 0.0f; }
+            switching = false;
+        }
 
         for (int i = 0; i < n; ++i)
         {
@@ -1440,9 +1481,14 @@ public:
             if (cooldown == 0 && (levelJump || click))
             {
                 tracker.restart();
-                gateTarget = 0.0f;
+                if (! slide) gateTarget = 0.0f;
                 cooldown = (int) (0.12 * sr);   // one attack = one restart
             }
+            // Slide: after a pause the voices start on the note you play; within a phrase they start
+            // from the last harmony and glide to the new one (no gap, no dip)
+            quietFor = fastEnv < 0.002f ? std::min (quietFor + 1, 1 << 30) : 0;
+            if (slide && quietFor == (int) (0.2 * sr))
+                for (int v = 0; v < 2; ++v) { pos[v] = goal[v] = step[v] = 0.0f; ratio[v] = 1.0f; }
 
             if (tracker.push (mid))
             {
@@ -1453,13 +1499,25 @@ public:
                 {
                     tracker.changed = false;
                     retarget (key, mode, iv, det);
-                    if (gate > 0.05f) switching = true;     // legato change: dip, jump, come back
+                    if (slide) slideTo();
+                    else if (gate > 0.05f) switching = true;     // legato change: dip, jump, come back
                     else { ratio[0] = target[0]; ratio[1] = target[1]; gateTarget = 1.0f; }
                 }
                 else if (tracker.haveNote && ! switching)
                     gateTarget = 1.0f;
             }
-            if (switching)
+            if (slide)
+            {
+                gateTarget = 1.0f;
+                for (int v = 0; v < 2; ++v)
+                    if (step[v] != 0.0f)
+                    {
+                        pos[v] += step[v];
+                        if ((step[v] > 0.0f) == (pos[v] >= goal[v])) { pos[v] = goal[v]; step[v] = 0.0f; }
+                        ratio[v] = std::exp2 (pos[v]);
+                    }
+            }
+            else if (switching)
             {
                 gateTarget = 0.0f;
                 if (gate < 0.03f) { ratio[0] = target[0]; ratio[1] = target[1]; switching = false; gateTarget = 1.0f; }
@@ -1492,9 +1550,24 @@ private:
             targetSemis[v].store (iv[v] > 0 ? semis : -999);
         }
     }
+    // glide each voice from where it is to its target, in a straight line in pitch
+    void slideTo()
+    {
+        for (int v = 0; v < 2; ++v)
+        {
+            goal[v] = std::log2 (target[v]);
+            const float dist = goal[v] - pos[v];
+            step[v] = std::abs (dist) < 1e-6f ? 0.0f : dist / glideSamples;
+            if (step[v] == 0.0f) { pos[v] = goal[v]; ratio[v] = target[v]; }
+        }
+    }
     double sr = 48000;
     PitchTracker tracker;
     Shifter voices[2];
+    float pos[2] {}, goal[2] {}, step[2] {};   // Slide: voice pitch in octaves (log2 of the ratio)
+    float glideSamples = 1920.0f;
+    int quietFor = 1 << 30;
+    bool lastSlide = false;
     float ratio[2] { 1.0f, 1.0f }, target[2] { 1.0f, 1.0f };
     float grain = 1680.0f, gate = 0.0f, gateTarget = 0.0f, fastEnv = 0, slowEnv = 0, hfLp = 0, hfFast = 0, hfSlow = 0;
     bool switching = false;
