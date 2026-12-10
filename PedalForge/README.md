@@ -1,0 +1,176 @@
+# PedalForge: modulation + time pedals (VST3 / LV2)
+
+The pedals an amp capture (NAM) or a cab IR can't do: anything that moves, repeats or reacts.
+**Zero latency**, so you can put as many instances as you like before, after and between
+your TONE3000 / NAM / IR plugins.
+
+## The pedals
+| Pedal | What it is | Usually goes |
+|---|---|---|
+| Noise Gate | threshold, release, range (hysteresis + hold built in) | first, before the amp |
+| **Wah** | Cry Baby / Vox / Wide voicings; **Pedal** (rock it), **Auto** (LFO) or **Envelope** mode | before the amp |
+| Auto Swell | fades every new note in (violin swells) | before the amp |
+| Envelope Filter | auto-wah, low-pass or band-pass, sweeps up or down | before the amp |
+| **FX Loop** | hosts your amp plugin (TONE3000 etc.) inside the chain; send, return, mix, phase | where the amp goes |
+| **Harmonizer** | tracks the note you play and adds 2 voices that stay in key, each with its own level and pan | either side (clean signal tracks best) |
+| Uni-Vibe | lamp + photocells driving 4 staggered phase stages; chorus or vibrato | before a driven amp |
+| Phaser | 4/6/8/12 stages, feedback, stereo spread | before the amp |
+| Flanger | manual, through-to-jet feedback (+/-), stereo | either side |
+| Chorus | BBD-style, 1-3 voices, tone, stereo width (100% mix = vibrato) | either side |
+| Tremolo | sine, triangle, square, harmonic (Brownface), opto; tempo sync; stereo/auto-pan | after (or before) |
+| Rotary | Leslie: horn + drum rotors with their own speed-up/slow-down, Doppler, mic spread, drive | after the amp |
+| **Delay** | 8 types: **Digital, Analog, Tape, Reverse, Lo-Fi, Crystal** (repeats climb an octave), **Multi-Tap**, **Cloud** (smeared echoes); stereo modes; ducking; tempo sync | after the amp |
+| **Reverb** | 13 types: **Spring, Plate, Room, Chamber, Hall, Cathedral, Shimmer, Gated, Reverse, Bloom, Cloud, Swell, Chorale**; studio-style engine (see below) | last |
+
+### Wah with an expression pedal
+The Wah's **Pedal** knob is a normal plugin parameter. In REAPER, click the Pedal knob, then in the FX window
+choose **Param > Learn** and move your expression pedal (or any MIDI controller). You can also draw automation for it.
+
+### Harmonizer
+- **Key** and **Scale**: Major, Dorian, Phrygian, Lydian, Mixolydian, Minor, Locrian, Harmonic Minor, Melodic Minor,
+  Major/Minor Pentatonic, Blues, or **Chromatic (fixed)** for parallel intervals that ignore the key.
+- **Learn key**: press it and play for a few seconds:
+  - play just the **root note** and it sets the Key (your Scale stays as it is);
+  - play a **phrase** in your key and it guesses the key and whether it's major or minor.
+  Press Stop to finish early.
+- **Voice 1 / Voice 2**: -Oct up to +2 Oct, as diatonic intervals (a "3rd" is major or minor as the key requires),
+  each with its own level and **pan**. Classic twin-guitar: Voice 1 = +3rd panned left, Voice 2 = +5th panned right.
+- **Detune** thickens the voices (Voice 1 sharp, Voice 2 flat). With Unison it works as a doubler.
+- The panel shows the note you're playing and the notes each voice is singing.
+- It follows single notes (like a real harmony pedal), not chords. Range: about 36 Hz (low B/A on 7/8-strings,
+  drop tunings) up to the top frets.
+- At each pick attack the harmony voices duck out, and fade back in on the right note as soon as it's confirmed
+  (about 40 ms for guitar notes, a little longer for the lowest strings). So you never hear the previous note's harmony
+  or a warble while it decides. Very fast runs will have the harmony entering slightly behind each note.
+- Vibrato, slow bends and long decays don't make the harmony flip notes; octave jumps on decaying notes are ignored.
+- For the best tracking, put the Harmonizer before any drive/amp (clean signal).
+
+### Reverb (studio-style engine)
+Built the way modern algorithmic reverbs (Valhalla, Strymon) are: predelay, early reflections, input diffusion, then a
+16-line feedback network where every line is slowly modulated and has its own diffuser. The result is a dense,
+smooth tail with no metallic ringing and no "flutter" at the start.
+- **Decay**, **Pre-delay**, **Tone** (high damping), **Mix**, **Width**, **Low Cut**, **Pan**, plus:
+- **Size**: room size (line lengths); **Diffusion**: how fast the echoes smear into a wash;
+  **Bass**: low-end decay multiplier (below 1 = tight lows, above 1 = big warm lows);
+  **Mod** and **Mod Rate**: depth and speed of the tail's movement (chorused / lush tails at high settings).
+- **Character** does something different per type: Shimmer = amount of the octave-up, Bloom = how much the tail
+  feeds itself and swells, Cloud = how washed-out it gets, Swell = how slowly the reverb fades in on each note,
+  Chorale = which vowel the tail sings (oo - ah - ee).
+- New types: **Cloud** (huge, slowly building, smeared), **Swell** (each new note's reverb fades in; ambient
+  "volume-swell" pads), **Chorale** (the tail sings through vowel formants: choir-like).
+- Measured against the previous engine at equal loudness: ringing (how metallic) is lower on almost every type,
+  and echo density builds up 30-60 ms faster on halls and cathedrals. `tests/run.sh --reverb` prints the table and
+  renders before/after audio.
+
+### Stereo
+- Delay **Stereo** modes: **Stereo** (left stays left, right stays right), **Ping-Pong** (echoes bounce; Spread sets how far),
+  **Wide** (right repeats slightly later than left: a wide image from a mono guitar; the default), **Mono**.
+- Reverb is true stereo (left and right input feed the tank separately), with **Width** and **Low Cut**.
+- Harmonizer voices have their own pan.
+- **Every stereo effect has a Pan** (Phaser, Flanger, Chorus, Tremolo, Rotary, Delay, Reverb). It places the
+  effect's own signal (the echoes, the reverb, the chorus voices) left or right while your dry guitar stays put;
+  for Tremolo it places the whole output. Panning folds the far side in rather than throwing it away, so the
+  level stays steady.
+- Header: **Width** (0 = mono check, 1 = as is, 2 = extra wide), **Balance**, and L/R output meters.
+
+### Mono or stereo, at a glance
+Every pedal has a little **ST** (blue) / **M** badge in its top corner showing whether the signal *leaving* it is
+stereo or mono right now (measured live, not guessed). Stereo connections are drawn as **double blue cables**,
+mono as a single cable. IN and OUT on the board say what comes in and what goes out (MONO BUS = the track is mono).
+Typical: M M M ... up to the chorus, ST from there on.
+
+## Parallel paths (Helix-style routing)
+Run two chains side by side, like Path A / Path B on a Helix:
+- **Drag a pedal onto the lower row** of the board. The chain splits there: pedals to the left stay before the
+  **SPLIT**, pedals to the right go after the **MERGE**, the dropped pedal goes on **Path B**, and the top row
+  between SPLIT and MERGE is **Path A**. Drag more pedals into either path, or back out. Empty both paths and it's
+  one plain chain again.
+- Or select a pedal and use the **Position** menu next to < Move / Move >.
+- Click **SPLIT** to choose how the signal is divided:
+  - **Y Split**: both paths get the full signal;
+  - **A/B Route**: send it to A, B or both (**Route To**, e.g. switch between two pedal chains);
+  - **Crossover**: lows go to Path A, highs to Path B (**Crossover** frequency). E.g. shimmer or chorus only on the
+    highs while the lows stay tight and dry. The two bands add back up perfectly flat.
+- Click **MERGE** for each path's **Level** and **Pan**, and **B Polarity Flip**.
+  With a Y split each path is mixed at half level, so two dry paths add up to exactly your dry signal.
+- An empty path is a dry path ("PATH A: DRY" on the board), which is how you get parallel wet/dry effects.
+- The FX Loop can sit on one path (e.g. amp on Path A, a clean DI path on Path B). Its latency is compensated on
+  the other path, so both meet at the merge perfectly in time.
+- Presets **Crossover Shimmer (tight lows)** and **Split Stereo Rig (rotary L, echoes R)** show it off.
+
+## The pedalboard
+Each pedal shows its real settings at a glance: the three main knobs sit where they are actually set (white arc =
+value), knobs that do nothing in the current mode are greyed, the little display shows the mode
+(e.g. TAPE 1/8., PLATE, CRY BABY, E min 3+5), the Wah shows its treadle position, the LED and footswitch show
+on/off, and patch cables run between the pedals in chain order.
+
+## Dimmed controls
+A control that has no effect in the current setting is dimmed and locked, and hovering it tells you why
+(for example Delay Time while Sync is on, Spread in plain Stereo mode, Pre-delay on the Spring reverb,
+the Wah's Auto Rate in Pedal mode, a harmony voice's Level and Pan while that voice is Off).
+
+## FX Loop: your amp plugin inside the pedalboard
+The **LOOP** pedal hosts another plugin (VST3), e.g. TONE3000, right inside the chain, like the effects loop of a
+real amp: everything left of LOOP goes into the amp, everything right of it comes after. One PedalForge instance,
+no splitting the chain across tracks or instances.
+
+1. Click the LOOP pedal and pick your plugin from the list (VST3 plugins in `~/.vst3`, `/usr/lib/vst3`,
+   `/usr/local/lib/vst3`; on Windows `C:\Program Files\Common Files\VST3`), or **Browse for a .vst3...**.
+   Its window opens; **Open plugin** brings it back later.
+2. Drag LOOP to where you want the amp: e.g. Gate, Wah, Vibe, Phaser, **LOOP**, Chorus, Delay, Reverb.
+3. **Send** / **Return**: level into and out of the plugin. **Mix**: 100% = normal; lower blends the clean signal back in
+   (it's delayed to stay in time with the plugin, so there's no phasing). **Flip Phase** inverts the plugin's output.
+4. The plugin and its settings are saved with your project. Changing PedalForge presets never removes it.
+5. **Amp presets** (the menu next to Open plugin): the plugin's own programs if it has any, plus snapshots you save
+   here. **Save current settings as preset...** stores the plugin's complete state (for TONE3000: the model, the IR
+   and every knob) under a name; pick it later to switch amps instantly. Also: update, delete, open the folder.
+   Snapshots live in `~/.config/PedalForge/LoopPresets/<plugin>/` (Windows: `%APPDATA%\PedalForge\LoopPresets\`),
+   one `.pfloop` file each, so you can back them up or share them.
+6. If the plugin adds latency, PedalForge reports it to REAPER, which compensates. The amount is the same with the loop
+   on or off, so nothing shifts when you stomp it.
+
+The loop footswitch bypasses the amp (handy for a clean tone); with nothing loaded the loop just passes your signal.
+
+## Chaining
+- **Inside one PedalForge:** drag pedals left and right on the board (or use < Move / Move >) to reorder,
+  or down onto the lower row for parallel paths (above).
+  Click the footswitch to turn a pedal on or off. Switching is click-free.
+- **Around your amp plugin:** use two (or more) instances, for example:
+
+  `Guitar -> PedalForge (Gate, Vibe, Phaser) -> TONE3000 amp/NAM -> IR -> PedalForge (Chorus, Delay, Reverb)`
+
+  The presets say where they're meant to go ("Pre-amp: ...", "Post-amp: ...").
+- **Mono or stereo:** mono in -> mono out, mono in -> stereo out, and stereo -> stereo all work. Before a mono amp
+  capture, keep the track mono. After it, the stereo pedals (chorus, ping-pong, rotary, reverb) open up the image.
+- **Trails** (top right): delay echoes and reverb tails keep ringing after you switch those pedals off.
+- **Tempo sync:** Delay and Tremolo follow your DAW tempo when Sync isn't Off.
+
+## Presets
+Post-amp: Tape Delay + Plate - Pre-amp: Gate + Vibe - Hendrix Machine Gun Vibe - Gilmour Lead - Surf Spring + Trem -
+Leslie Organ Rock - 80s Chorus + Digital Delay - Jet Flanger - Funk Envelope - Ambient Swells - Shoegaze Wall -
+Harmonic Trem (Brownface) - Doom Trem + Hall - Classic Wah Lead - Funk Auto-Wah - Twin Guitar Harmony (3rds) -
+Maiden Harmony (3rds + 5ths) - Octave Doubler (wide) - Crystal Echoes - Edge Dotted-8th - Cloud Delay + Cathedral -
+80s Gated Verb - Cloud Pad - Swell Ambience - Choir Verb - Lush Plate - Crossover Shimmer (tight lows) -
+Split Stereo Rig - Clean Slate.
+Use the < > arrows next to the preset menu to step through them.
+
+## Build
+From this folder (or from the repo's top folder to build all plugins):
+```
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+```
+Linux installs to `~/.vst3/PedalForge.vst3` and `~/.lv2/PedalForge.lv2`. Rescan plugins in REAPER.
+Windows builds: see the repo's top README (GitHub Actions builds them for you).
+
+## Tests (no JUCE needed)
+`tests/run.sh` (quick), `tests/run.sh --full` (+ the dimmed-controls scan and AddressSanitizer),
+`tests/run.sh --reverb` (reverb metrics vs `tests/reference/reverb_v1` + before/after renders).
+
+## Code layout
+- `Source/PedalParams.h`: every control, its range and default, plus the presets
+- `Source/PedalEngine.h`: all the effects and the chain (plain C++, no JUCE)
+- `Source/PluginProcessor.*`: plugin, mono/stereo handling, presets, routing, FX loop hosting + amp presets
+- `Source/BoardLayout.h`: pedalboard geometry (rows, split/merge, cables, drop targets), plain C++
+- `Source/PluginEditor.*`: the pedalboard interface
+- `tests/`: engine tests and measurements

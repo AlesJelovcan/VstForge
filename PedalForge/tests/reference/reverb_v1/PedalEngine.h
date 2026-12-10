@@ -1,0 +1,1652 @@
+#pragma once
+// PedalForge DSP engine: plain C++ (no JUCE) so it can be tested standalone.
+// Zero latency: every effect works sample by sample, nothing looks ahead.
+#include "PedalParams.h"
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace pedal
+{
+constexpr float kPi = 3.14159265358979f;
+constexpr float kTwoPi = 6.28318530717959f;
+
+inline float dbToGain (float db) { return std::pow (10.0f, db / 20.0f); }
+inline float onePoleCoef (float hz, double sr) { return 1.0f - std::exp (-kTwoPi * hz / (float) sr); }
+inline float timeCoef (float ms, double sr) { return 1.0f - std::exp (-1.0f / std::max (1.0f, ms * 0.001f * (float) sr)); }
+
+// ---------------------------------------------------------------- building blocks
+class DelayLine
+{
+public:
+    void prepare (int maxSamples)
+    {
+        int size = 1;
+        while (size < maxSamples + 4) size <<= 1;
+        buf.assign ((size_t) size, 0.0f);
+        mask = size - 1;
+        w = 0;
+    }
+    void clear() { std::fill (buf.begin(), buf.end(), 0.0f); }
+    void push (float x) { buf[(size_t) w] = x; w = (w + 1) & mask; }
+    // d = samples ago (1 = most recently pushed), fractional, cubic (Hermite) interpolation
+    float read (float d) const
+    {
+        d = std::clamp (d, 1.0f, (float) (mask - 3));
+        const float pos = (float) w - d;
+        const int i = (int) std::floor (pos);
+        const float f = pos - (float) i;
+        const float xm1 = at (i - 1), x0 = at (i), x1 = at (i + 1), x2 = at (i + 2);
+        const float c1 = 0.5f * (x1 - xm1);
+        const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+        return ((c3 * f + c2) * f + c1) * f + x0;
+    }
+    int capacity() const { return mask - 4; }
+private:
+    float at (int i) const { return buf[(size_t) (i & mask)]; }
+    std::vector<float> buf { 0.0f };
+    int mask = 0, w = 0;
+};
+
+struct Allpass1   // first-order allpass
+{
+    float x1 = 0, y1 = 0;
+    float process (float x, float a) { const float y = a * x + x1 - a * y1; x1 = x; y1 = y; return y; }
+    void reset() { x1 = y1 = 0; }
+};
+inline float allpassCoef (float fc, double sr)
+{
+    const float t = std::tan (kPi * std::clamp (fc, 10.0f, 0.45f * (float) sr) / (float) sr);
+    return (t - 1.0f) / (t + 1.0f);
+}
+
+struct Svf   // TPT state-variable filter
+{
+    float ic1 = 0, ic2 = 0, g = 0, k = 1, a1 = 0, a2 = 0, a3 = 0;
+    void set (float fc, float q, double sr)
+    {
+        g = std::tan (kPi * std::clamp (fc, 10.0f, 0.45f * (float) sr) / (float) sr);
+        k = 1.0f / std::max (0.1f, q);
+        a1 = 1.0f / (1.0f + g * (g + k)); a2 = g * a1; a3 = g * a2;
+    }
+    // returns low, band, high through refs
+    void process (float x, float& lp, float& bp, float& hp)
+    {
+        const float v3 = x - ic2;
+        const float v1 = a1 * ic1 + a2 * v3;
+        const float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1; ic2 = 2.0f * v2 - ic2;
+        lp = v2; bp = v1; hp = x - k * v1 - v2;
+    }
+    void reset() { ic1 = ic2 = 0; }
+};
+
+struct Lfo
+{
+    float phase = 0;
+    float advance (float hz, double sr) { phase += hz / (float) sr; phase -= std::floor (phase); return phase; }
+    static float sine (float ph) { return std::sin (kTwoPi * ph); }
+    static float tri (float ph) { return 4.0f * std::abs (ph - std::floor (ph + 0.5f)) - 1.0f; }   // -1..1
+};
+
+// Positions a stereo signal: 0 = as is, -1 = everything moved to the left, +1 = to the right.
+// The far side is folded in (not thrown away) and the level is kept steady. Smoothed, so automation won't click.
+struct Panner
+{
+    float s = 0.0f;
+    void apply (float& l, float& r, float target)
+    {
+        s += (target - s) * 0.002f;
+        const float p = s, ap = std::abs (p), g = 1.0f - 0.29f * ap;
+        const float nl = (l * (p <= 0.0f ? 1.0f : 1.0f - p) + r * (p < 0.0f ? -p : 0.0f)) * g;
+        const float nr = (r * (p >= 0.0f ? 1.0f : 1.0f + p) + l * (p > 0.0f ? p : 0.0f)) * g;
+        l = nl; r = nr;
+    }
+};
+
+struct Context
+{
+    double sr = 48000.0;
+    double bpm = 120.0;
+    const float* p = nullptr;   // parameter values, indexed by ParamIndex
+    bool acceptInput = true;    // false = pedal bypassed but its tail keeps ringing (trails)
+};
+
+inline double syncBeats (int choice, bool delayTable)
+{
+    // delay: Off|1/2|1/4.|1/4|1/8.|1/4T|1/8|1/8T|1/16   trem: Off|1/4|1/8|1/8T|1/16|1/16T
+    static const double d[] { 0, 2.0, 1.5, 1.0, 0.75, 2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25 };
+    static const double t[] { 0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0 };
+    return delayTable ? d[std::clamp (choice, 0, 8)] : t[std::clamp (choice, 0, 5)];
+}
+
+// Implemented by the plugin: runs the hosted plugin (e.g. TONE3000) on a block of audio, in place.
+struct LoopHost
+{
+    virtual ~LoopHost() = default;
+    virtual bool processLoop (float* L, float* R, int n) = 0;   // false = nothing loaded (signal passes)
+    virtual int loopLatency() = 0;                              // samples the hosted plugin delays its output
+};
+
+class Module
+{
+public:
+    virtual ~Module() = default;
+    virtual bool alwaysRun() const { return false; }   // handles its own on/off (needed for constant latency)
+    virtual void prepare (double sr) = 0;
+    virtual void reset() = 0;
+    virtual void process (float* L, float* R, int n, const Context& c) = 0;
+    virtual bool hasTrails() const { return false; }
+};
+
+// ---------------------------------------------------------------- 1. Noise gate
+class Gate : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { env = 0; gain = 1; hold = 0; open = true; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const float thr = dbToGain (c.p[pGateThresh]);
+        const float thrClose = thr * 0.5f;   // 6 dB hysteresis
+        const float floorGain = dbToGain (c.p[pGateRange]);
+        const float relCoef = timeCoef (c.p[pGateRelease], sr);
+        const float atkCoef = timeCoef (0.8f, sr), envRel = timeCoef (40.0f, sr);
+        const int holdSamples = (int) (0.03 * sr);
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = std::max (std::abs (L[i]), std::abs (R[i]));
+            env += (a - env) * (a > env ? 0.5f : envRel);
+            if (env > thr) { open = true; hold = holdSamples; }
+            else if (env < thrClose && --hold <= 0) open = false;
+            const float target = open ? 1.0f : floorGain;
+            gain += (target - gain) * (target > gain ? atkCoef : relCoef);
+            L[i] *= gain; R[i] *= gain;
+        }
+    }
+private:
+    double sr = 48000;
+    float env = 0, gain = 1;
+    int hold = 0;
+    bool open = true;
+};
+
+// ---------------------------------------------------------------- 2. Auto swell (volume swell on every new note)
+class Swell : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { fast = slow = 0; gain = 1; cooldown = 0; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const float thr = dbToGain (c.p[pSwellSens]);
+        const float inc = 1.0f / std::max (1.0f, c.p[pSwellRise] * 0.001f * (float) sr);
+        const float fA = timeCoef (1.0f, sr), fR = timeCoef (30.0f, sr);
+        const float sA = timeCoef (80.0f, sr), sR = timeCoef (400.0f, sr);
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = 0.5f * (std::abs (L[i]) + std::abs (R[i]));
+            fast += (a - fast) * (a > fast ? fA : fR);
+            slow += (a - slow) * (a > slow ? sA : sR);
+            if (cooldown > 0) --cooldown;
+            if (cooldown == 0 && fast > thr && fast > slow * 2.2f)
+            {
+                gain = 0.0f;                         // new note: start from silence
+                cooldown = (int) (0.06 * sr);
+            }
+            gain = std::min (1.0f, gain + inc);
+            const float g = gain * gain * (3.0f - 2.0f * gain);   // smooth S-curve
+            L[i] *= g; R[i] *= g;
+        }
+    }
+private:
+    double sr = 48000;
+    float fast = 0, slow = 0, gain = 1;
+    int cooldown = 0;
+};
+
+// ---------------------------------------------------------------- 3. Envelope filter (auto-wah)
+class EnvFilter : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { env = 0; fl.reset(); fr.reset(); countdown = 0; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const float sens = c.p[pWahSens], base = c.p[pWahFreq], q = c.p[pWahQ];
+        const float rel = timeCoef (c.p[pWahDecay], sr), atk = timeCoef (4.0f, sr);
+        const bool band = c.p[pWahMode] > 0.5f, down = c.p[pWahDir] > 0.5f;
+        const float mix = c.p[pWahMix];
+        const float lpGain = 1.0f / (1.0f + 0.16f * q), bpGain = 1.2f / (1.0f + 0.35f * q);   // keep level steady as Peak rises
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = 0.5f * (std::abs (L[i]) + std::abs (R[i]));
+            env += (a - env) * (a > env ? atk : rel);
+            if (--countdown <= 0)
+            {
+                const float oct = std::clamp (env * sens * 40.0f, 0.0f, 5.0f);
+                const float fc = base * std::exp2 (down ? -oct * 0.6f : oct);
+                fl.set (fc, q, sr); fr.set (fc, q, sr);
+                countdown = 4;
+            }
+            float lp, bp, hp;
+            fl.process (L[i], lp, bp, hp);
+            const float wl = band ? bp * bpGain : lp * lpGain;
+            fr.process (R[i], lp, bp, hp);
+            const float wr = band ? bp * bpGain : lp * lpGain;
+            L[i] += (wl - L[i]) * mix;
+            R[i] += (wr - R[i]) * mix;
+        }
+    }
+private:
+    double sr = 48000;
+    float env = 0;
+    Svf fl, fr;
+    int countdown = 0;
+};
+
+// ---------------------------------------------------------------- 4. Uni-Vibe (lamp + photocells + 4 staggered phase stages)
+class UniVibe : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { lamp = 0.5f; for (auto& a : apL) a.reset(); for (auto& a : apR) a.reset(); countdown = 0; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const float speed = c.p[pVibeSpeed], inten = c.p[pVibeIntensity];
+        const bool vibrato = c.p[pVibeMode] > 0.5f;
+        const float level = dbToGain (c.p[pVibeLevel]);
+        const float heat = timeCoef (12.0f, sr), cool = timeCoef (45.0f, sr);   // lamp heats faster than it cools
+        static const float caps[4] { 15e-9f, 220e-9f, 470e-12f, 4.7e-9f };
+        for (int i = 0; i < n; ++i)
+        {
+            const float ph = lfo.advance (speed, sr);
+            // the original's LFO is lopsided: a sharper peak and a wider trough
+            float s = Lfo::sine (ph);
+            s = s > 0 ? std::pow (s, 0.7f) : -std::pow (-s, 1.3f);
+            const float target = std::clamp (0.5f + 0.5f * inten * s, 0.0f, 1.0f);
+            lamp += (target - lamp) * (target > lamp ? heat : cool);
+            if (--countdown <= 0)
+            {
+                // photocell: bright lamp = low resistance, log-ish response
+                const float res = 3000.0f * std::pow (60.0f, 1.0f - lamp);
+                for (int k = 0; k < 4; ++k)
+                    coef[k] = allpassCoef (1.0f / (kTwoPi * res * caps[k]), sr);
+                countdown = 8;
+            }
+            float l = L[i], r = R[i];
+            for (int k = 0; k < 4; ++k) { l = apL[k].process (l, coef[k]); r = apR[k].process (r, coef[k]); }
+            if (vibrato) { L[i] = l * level; R[i] = r * level; }
+            else         { L[i] = 0.5f * (L[i] + l) * level * 1.4f; R[i] = 0.5f * (R[i] + r) * level * 1.4f; }
+        }
+    }
+private:
+    double sr = 48000;
+    Lfo lfo;
+    float lamp = 0.5f, coef[4] {};
+    Allpass1 apL[4], apR[4];
+    int countdown = 0;
+};
+
+// ---------------------------------------------------------------- 5. Phaser
+class Phaser : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { for (auto& a : apL) a.reset(); for (auto& a : apR) a.reset(); fbL = fbR = 0; countdown = 0; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        static const int stageCounts[4] { 4, 6, 8, 12 };
+        const int stages = stageCounts[std::clamp ((int) c.p[pPhStages], 0, 3)];
+        const float rate = c.p[pPhRate], depth = c.p[pPhDepth], fb = c.p[pPhFeedback];
+        const float centre = c.p[pPhCenter], mix = c.p[pPhMix], spread = c.p[pPhSpread] * 0.5f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float ph = lfo.advance (rate, sr);
+            if (--countdown <= 0)
+            {
+                auto fcFor = [&] (float phase)
+                {
+                    const float pos = std::clamp (centre + depth * 0.5f * Lfo::sine (phase), 0.0f, 1.0f);
+                    return 80.0f * std::pow (6000.0f / 80.0f, pos);
+                };
+                aL = allpassCoef (fcFor (ph), sr);
+                aR = allpassCoef (fcFor (ph + spread), sr);
+                countdown = 4;
+            }
+            float l = L[i] + fbL * fb, r = R[i] + fbR * fb;
+            for (int k = 0; k < stages; ++k) { l = apL[k].process (l, aL); r = apR[k].process (r, aR); }
+            fbL = l; fbR = r;
+            panner.apply (l, r, c.p[pPhPan]);
+            L[i] = L[i] * (1.0f - mix) + l * mix;
+            R[i] = R[i] * (1.0f - mix) + r * mix;
+        }
+    }
+private:
+    double sr = 48000;
+    Lfo lfo;
+    Allpass1 apL[12], apR[12];
+    Panner panner;
+    float aL = 0, aR = 0, fbL = 0, fbR = 0;
+    int countdown = 0;
+};
+
+// ---------------------------------------------------------------- 6. Flanger
+class Flanger : public Module
+{
+public:
+    void prepare (double s) override { sr = s; dl.prepare ((int) (0.03 * s)); dr.prepare ((int) (0.03 * s)); reset(); }
+    void reset() override { dl.clear(); dr.clear(); }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const float rate = c.p[pFlRate], depth = c.p[pFlDepth], manual = c.p[pFlManual];
+        const float fb = c.p[pFlFeedback], mix = c.p[pFlMix], spread = c.p[pFlSpread] * 0.5f;
+        const float ms = (float) sr * 0.001f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float ph = lfo.advance (rate, sr);
+            const float dL = std::max (0.05f, manual * (1.0f + depth * 0.9f * Lfo::tri (ph))) * ms;
+            const float dR = std::max (0.05f, manual * (1.0f + depth * 0.9f * Lfo::tri (ph + spread))) * ms;
+            const float yl = dl.read (dL), yr = dr.read (dR);
+            dl.push (std::tanh (L[i] + yl * fb));
+            dr.push (std::tanh (R[i] + yr * fb));
+            float wl = yl, wr = yr;
+            panner.apply (wl, wr, c.p[pFlPan]);
+            L[i] = L[i] * (1.0f - mix) + wl * mix;
+            R[i] = R[i] * (1.0f - mix) + wr * mix;
+        }
+    }
+private:
+    double sr = 48000;
+    Lfo lfo;
+    DelayLine dl, dr;
+    Panner panner;
+};
+
+// ---------------------------------------------------------------- 7. Chorus (BBD style, 1-3 voices, stereo)
+class Chorus : public Module
+{
+public:
+    void prepare (double s) override { sr = s; dl.prepare ((int) (0.05 * s)); dr.prepare ((int) (0.05 * s)); reset(); }
+    void reset() override { dl.clear(); dr.clear(); lpL = lpR = 0; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const float rate = c.p[pChRate], depth = c.p[pChDepth], mix = c.p[pChMix], width = c.p[pChWidth];
+        const int voices = std::clamp ((int) c.p[pChVoices], 0, 2) + 1;
+        const float lpc = onePoleCoef (2000.0f * std::exp2 (c.p[pChTone] * 3.0f), sr);
+        const float ms = (float) sr * 0.001f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float ph = lfo.advance (rate, sr);
+            dl.push (L[i]); dr.push (R[i]);
+            float wl = 0, wr = 0;
+            for (int v = 0; v < voices; ++v)
+            {
+                const float vp = ph + (float) v / (float) voices;
+                const float base = (7.0f + 4.0f * (float) v) * ms, mod = depth * 3.0f * ms;
+                wl += dl.read (base + mod * Lfo::tri (vp));
+                wr += dr.read (base + mod * Lfo::tri (vp + 0.5f * width));
+            }
+            wl /= (float) voices; wr /= (float) voices;
+            lpL += (wl - lpL) * lpc; lpR += (wr - lpR) * lpc;
+            const float makeup = 1.0f + 0.8f * mix;
+            float cl = lpL, cr = lpR;
+            panner.apply (cl, cr, c.p[pChPan]);
+            L[i] = (L[i] * (1.0f - mix) + cl * mix) * makeup;
+            R[i] = (R[i] * (1.0f - mix) + cr * mix) * makeup;
+        }
+    }
+private:
+    double sr = 48000;
+    Lfo lfo;
+    DelayLine dl, dr;
+    Panner panner;
+    float lpL = 0, lpR = 0;
+};
+
+// ---------------------------------------------------------------- 8. Tremolo
+class Tremolo : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { lpL = lpR = 0; optoL = optoR = 1; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const int sync = (int) c.p[pTrSync];
+        const float rate = sync > 0 ? (float) (c.bpm / 60.0 / syncBeats (sync, false)) : c.p[pTrRate];
+        const float depth = c.p[pTrDepth], stereo = c.p[pTrStereo] * 0.5f;
+        const int shape = (int) c.p[pTrShape];
+        const float split = onePoleCoef (700.0f, sr);
+        const float optoA = timeCoef (4.0f, sr), optoR_ = timeCoef (35.0f, sr);
+        for (int i = 0; i < n; ++i)
+        {
+            const float ph = lfo.advance (rate, sr);
+            auto wave = [&] (float p)
+            {
+                switch (shape)
+                {
+                    case 1:  return Lfo::tri (p);
+                    case 2:
+                    case 4:  return std::tanh (5.0f * Lfo::sine (p)) / std::tanh (5.0f);
+                    default: return Lfo::sine (p);
+                }
+            };
+            float wl = wave (ph), wr = wave (ph + stereo);
+            if (shape == 4)   // opto: lamp + photocell smear the square
+            {
+                optoL += (wl - optoL) * (wl > optoL ? optoA : optoR_); wl = optoL;
+                optoR += (wr - optoR) * (wr > optoR ? optoA : optoR_); wr = optoR;
+            }
+            if (shape == 3)   // harmonic: bass and treble pulse in opposite phase
+            {
+                lpL += (L[i] - lpL) * split; lpR += (R[i] - lpR) * split;
+                const float hl = L[i] - lpL, hr = R[i] - lpR;
+                L[i] = (lpL * (1.0f - depth * (0.5f - 0.5f * wl)) + hl * (1.0f - depth * (0.5f + 0.5f * wl))) * 1.15f;
+                R[i] = (lpR * (1.0f - depth * (0.5f - 0.5f * wr)) + hr * (1.0f - depth * (0.5f + 0.5f * wr))) * 1.15f;
+            }
+            else
+            {
+                const float makeup = 1.0f + depth * 0.3f;
+                L[i] *= (1.0f - depth * (0.5f - 0.5f * wl)) * makeup;
+                R[i] *= (1.0f - depth * (0.5f - 0.5f * wr)) * makeup;
+            }
+            panner.apply (L[i], R[i], c.p[pTrPan]);
+        }
+    }
+private:
+    double sr = 48000;
+    Lfo lfo;
+    float lpL = 0, lpR = 0, optoL = 1, optoR = 1;
+    Panner panner;
+};
+
+// ---------------------------------------------------------------- 9. Rotary speaker (Leslie)
+class Rotary : public Module
+{
+public:
+    void prepare (double s) override
+    {
+        sr = s;
+        horn.prepare ((int) (0.01 * s)); drum.prepare ((int) (0.01 * s));
+        reset();
+    }
+    void reset() override { horn.clear(); drum.clear(); xover.reset(); hornLpL = hornLpR = 0; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const int mode = (int) c.p[pRtSpeed];
+        const float accel = c.p[pRtAccel];
+        const float hornTarget = mode == 2 ? 6.7f : mode == 1 ? 0.83f : 0.0f;
+        const float drumTarget = mode == 2 ? 5.6f : mode == 1 ? 0.67f : 0.0f;
+        // the light horn spins up fast; the heavy drum takes seconds
+        const float hCoef = timeCoef ((hornTarget > hornSpeed ? 600.0f : 1200.0f) * accel, sr);
+        const float dCoef = timeCoef ((drumTarget > drumSpeed ? 3500.0f : 4500.0f) * accel, sr);
+        const float bal = c.p[pRtBalance];
+        const float hornGain = std::min (1.0f, 1.0f + bal), drumGain = std::min (1.0f, 1.0f - bal);
+        const float micAng = c.p[pRtSpread] * kPi * 0.5f;
+        const float drive = 1.0f + c.p[pRtDrive] * 6.0f, driveNorm = 1.0f / std::tanh (drive);
+        const float mix = c.p[pRtMix];
+        const float ms = (float) sr * 0.001f;
+        xover.set (800.0f, 0.707f, sr);
+        for (int i = 0; i < n; ++i)
+        {
+            hornSpeed += (hornTarget - hornSpeed) * hCoef;
+            drumSpeed += (drumTarget - drumSpeed) * dCoef;
+            hornAng += hornSpeed / (float) sr; hornAng -= std::floor (hornAng);
+            drumAng += drumSpeed / (float) sr; drumAng -= std::floor (drumAng);
+
+            const float in = std::tanh (0.5f * (L[i] + R[i]) * drive) * driveNorm;
+            float lo, bp, hi;
+            xover.process (in, lo, bp, hi);
+            horn.push (hi + bp * 0.5f);
+            drum.push (lo + bp * 0.5f);
+
+            float out[2];
+            for (int m = 0; m < 2; ++m)
+            {
+                const float mic = m == 0 ? -micAng : micAng;
+                const float ch = std::cos (kTwoPi * hornAng - mic);
+                const float cd = std::cos (kTwoPi * drumAng - mic);
+                // Doppler (moving source) + directional loudness + horn beaming brightness
+                float h = horn.read ((1.2f + 0.45f * ch) * ms) * (0.6f + 0.4f * ch);
+                float& lp = m == 0 ? hornLpL : hornLpR;
+                lp += (h - lp) * onePoleCoef (5500.0f + 4500.0f * ch, sr);
+                h = lp;
+                const float d = drum.read ((1.2f + 0.2f * cd) * ms) * (0.75f + 0.25f * cd);
+                out[m] = h * hornGain + d * drumGain;
+            }
+            panner.apply (out[0], out[1], c.p[pRtPan]);
+            L[i] = L[i] * (1.0f - mix) + out[0] * mix * 0.62f;
+            R[i] = R[i] * (1.0f - mix) + out[1] * mix * 0.62f;
+        }
+    }
+private:
+    double sr = 48000;
+    DelayLine horn, drum;
+    Svf xover;
+    float hornSpeed = 0.83f, drumSpeed = 0.67f, hornAng = 0, drumAng = 0.3f;
+    float hornLpL = 0, hornLpR = 0;
+    Panner panner;
+};
+
+// ---------------------------------------------------------------- shared helpers for the new effects
+
+// Pitch shifter: two crossfaded grains reading a delay line at another speed (zero added latency).
+// Each grain keeps its own length, which only changes while that grain is silent: no clicks or pitch blips.
+class Shifter
+{
+public:
+    void prepare (double sr) { buf.prepare ((int) (0.16 * sr) + 16); maxGrain = (float) (0.12 * sr); reset(); }
+    void reset() { buf.clear(); phase = 0.0f; grainA = grainB = -1.0f; }
+    void push (float x) { buf.push (x); }
+    float read (float ratio, float grain)
+    {
+        grain = std::clamp (grain, 32.0f, maxGrain);
+        if (grainA < 0.0f) grainA = grainB = grain;
+        const float prev = phase;
+        phase += std::abs (ratio - 1.0f) / grain;
+        if (phase >= 1.0f) { phase -= std::floor (phase); grainA = grain; }        // tap A restarts (silent)
+        if (prev < 0.5f && phase >= 0.5f) grainB = grain;                          // tap B restarts (silent)
+        const bool up = ratio > 1.0f;
+        auto tap = [&] (float ph, float g)
+        {
+            const float d = up ? g * (1.0f - ph) : g * ph;
+            const float w = std::sin (kPi * ph);
+            return buf.read (d + 2.0f) * w * w;
+        };
+        float p2 = phase + 0.5f; p2 -= std::floor (p2);
+        return tap (phase, grainA) + tap (p2, grainB);
+    }
+private:
+    DelayLine buf;
+    float phase = 0.0f, grainA = -1.0f, grainB = -1.0f, maxGrain = 4800.0f;
+};
+
+// Schroeder allpass diffuser
+struct Diffuser
+{
+    DelayLine d;
+    float len = 100.0f;
+    void prepare (int maxSamples) { d.prepare (maxSamples); }
+    void clear() { d.clear(); }
+    float process (float x, float g)
+    {
+        const float v = d.read (len);
+        const float w = x + v * g;
+        d.push (w);
+        return v - w * g;
+    }
+};
+
+// Monophonic pitch tracker: YIN on an 8 kHz copy, ~8 ms updates, down to ~36 Hz (8-string / drop tunings).
+// The analysis window grows for low notes and shrinks for high ones, so both stay quick and stable.
+class PitchTracker
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        dec = std::max (1, (int) std::lround (sr / 8000.0));
+        dsr = sr / dec;
+        maxTau = std::min (kRing - kMaxW - 4, (int) (dsr / 36.0));
+        minTau = std::max (2, (int) (dsr / 1500.0));
+        aa1.set (1100.0f, 0.541f, sr); aa2.set (1100.0f, 1.307f, sr);   // 4th-order Butterworth anti-alias
+        reset();
+    }
+    void reset()
+    {
+        std::fill (std::begin (ring), std::end (ring), 0.0f);
+        std::fill (std::begin (full), std::end (full), 0.0f);
+        pos = decCount = hopCount = 0; fpos = 0;
+        aa1.reset(); aa2.reset();
+        restart();
+        note = -1; period = 0; midiExact = 0;
+    }
+    // a new pick attack: forget the note so the next one is judged fresh (the old one stays in 'note' until replaced)
+    void restart()
+    {
+        haveNote = false; pendingNote = -1; pendingCount = 0; histCount = 0; voiced = false; lastTau = 0;
+        fresh = 0; fullFresh = 0;
+    }
+    // returns true when a new analysis finished (about every 8 ms)
+    bool push (float x)
+    {
+        full[fpos] = x; fpos = (fpos + 1) & (kFull - 1);
+        if (fullFresh < kFull) ++fullFresh;
+        float lp, bp, hp, y;
+        aa1.process (x, lp, bp, hp); y = lp;
+        aa2.process (y, lp, bp, hp); y = lp;
+        if (++decCount < dec) return false;
+        decCount = 0;
+        ring[pos] = y; pos = (pos + 1) & (kRing - 1);
+        if (fresh < kRing) ++fresh;
+        if (++hopCount < kHop) return false;
+        hopCount = 0;
+        analyze();
+        return true;
+    }
+
+    int note = -1;            // stable detected MIDI note (-1 = none yet)
+    bool haveNote = false;    // a confirmed note since the last restart()
+    bool voiced = false;      // a clear pitch is present right now
+    bool changed = false;     // set when 'note' changed; the caller clears it
+    float period = 0.0f;      // in samples at the full sample rate
+    float midiExact = 0.0f;
+    float confidence = 0.0f;  // 0 = noise .. 1 = perfectly periodic
+    int analyses = 0;
+
+private:
+    static constexpr int kRing = 1024, kMaxW = 480, kMinW = 200, kHop = 64, kFull = 8192;
+
+    // YIN over the newest W samples; returns tau (fractional) or -1, and the aperiodicity
+    float yin (int W, float& aperiodicity)
+    {
+        const int N = W + maxTau;
+        float* x = work;
+        for (int i = 0; i < N; ++i) x[i] = ring[(pos - N + i + 4 * kRing) & (kRing - 1)];
+        double e = 0.0;
+        for (int i = maxTau; i < N; ++i) e += (double) x[i] * x[i];
+        if (std::sqrt (e / W) < 0.002) return -1.0f;           // about -54 dBFS: silence
+        double running = 0.0;
+        d[0] = 1.0f;
+        const int lim = std::min (maxTau, W);
+        for (int tau = 1; tau <= lim; ++tau)
+        {
+            double sum = 0.0;
+            for (int j = 0; j < W; ++j) { const float df = x[j] - x[j + tau]; sum += (double) df * df; }
+            running += sum;
+            d[tau] = running > 0.0 ? (float) (sum * tau / running) : 1.0f;
+        }
+        int best = -1;
+        for (int tau = minTau; tau <= lim; ++tau)
+            if (d[tau] < 0.15f)
+            {
+                while (tau + 1 <= lim && d[tau + 1] < d[tau]) ++tau;
+                best = tau;
+                break;
+            }
+        if (best < 0)
+        {
+            float mn = 1e9f;
+            for (int tau = minTau; tau <= lim; ++tau) if (d[tau] < mn) { mn = d[tau]; best = tau; }
+        }
+        // prefer the higher octave when it fits almost as well (avoids locking an octave low)
+        for (int k = 0; k < 2; ++k)
+        {
+            const int half = (int) std::lround (best * 0.5f);
+            if (half < minTau) break;
+            int h = half;
+            for (int j = std::max (minTau, half - 2); j <= half + 2; ++j) if (d[j] < d[h]) h = j;
+            if (d[h] < 0.2f && d[h] < d[best] + 0.1f) best = h; else break;
+        }
+        aperiodicity = d[best];
+        float t = (float) best;
+        if (best > 1 && best < lim)
+        {
+            const float a = d[best - 1], b = d[best], c = d[best + 1];
+            const float den = a - 2.0f * b + c;
+            if (std::abs (den) > 1e-9f) t += std::clamp (0.5f * (a - c) / den, -0.5f, 0.5f);
+        }
+        return t;
+    }
+
+    void analyze()
+    {
+        ++analyses;
+        // window: ~3 periods of the current note (short for high notes = fast, long for low notes = stable).
+        // Right after a pick attack only audio from after the attack is used, so the old note can't leak in.
+        const int avail = haveNote ? kMaxW : std::min (kMaxW, fresh - maxTau);
+        if (avail < 150) { voiced = false; return; }                     // not enough of the new note yet (~19 ms)
+        int W = lastTau > 0 ? std::clamp ((int) (3.0f * lastTau) + 32, kMinW, kMaxW) : kMinW;
+        W = std::min (W, avail);
+        float ap = 1.0f;
+        float tau = yin (W, ap);
+        if (tau > 0 && (tau * 2.5f > (float) W || ap > 0.2f) && W < avail)   // low note or unsure: longer window
+        {
+            float ap2 = 1.0f;
+            const int W2 = std::min (kMaxW, avail);
+            const float t2 = yin (W2, ap2);
+            const bool lowNote = tau * 2.5f > (float) W;
+            if (t2 > 0 && ap2 < 0.25f && (lowNote || ap2 <= ap)) { tau = t2; ap = ap2; W = W2; }
+        }
+        if (tau <= 0 || ap > 0.25f) { voiced = false; return; }
+        if (! haveNote && tau * 2.2f > (float) W && W < kMaxW) { voiced = false; return; }   // low note: wait for ~2 periods
+        voiced = true;
+        confidence = 1.0f - ap;
+        lastTau = tau;
+        period = refine (tau * (float) dec, W);
+        const float m = 69.0f + 12.0f * std::log2 ((float) sr / period / 440.0f);
+
+        // median of the last 3 readings: ignores single-frame glitches
+        hist[histCount % 3] = m; ++histCount;
+        float med = m;
+        if (histCount >= 3) { float a = hist[0], b = hist[1], c = hist[2]; med = std::max (std::min (a, b), std::min (std::max (a, b), c)); }
+        midiExact = med;
+        const int cand = (int) std::lround (med);
+
+        if (! haveNote)
+        {
+            // fresh note: two readings that agree (or one very clean one) are enough
+            if (cand == pendingNote || ap < 0.06f) { setNote (cand); }
+            else { pendingNote = cand; pendingCount = 1; }
+            return;
+        }
+        // hysteresis: vibrato and slightly flat/sharp notes don't flip the note
+        if (std::abs (med - (float) note) <= 0.68f) { pendingCount = 0; return; }
+        const bool octave = std::abs (std::abs (cand - note) - 12) == 0 || std::abs (cand - note) == 24;
+        const int need = octave ? 7 : 3;   // octave jumps while a note decays are almost always errors
+        if (cand == pendingNote) { if (++pendingCount >= need) setNote (cand); }
+        else { pendingNote = cand; pendingCount = 1; }
+    }
+    // Fine-tune the period on the full-rate signal around the coarse estimate (keeps high notes in tune)
+    float refine (float T0, int W)
+    {
+        const int lo = std::max (2, (int) std::floor (T0) - dec - 1), hi = (int) std::ceil (T0) + dec + 1;
+        const int Wf = std::min ({ std::max (256, (int) (3.0f * T0)), W * dec, fullFresh - hi - 2, kFull - hi - 2 });
+        if (Wf < 64) return T0;
+        float dv[64];
+        const int n = std::min (63, hi - lo);
+        for (int k = 0; k <= n; ++k)
+        {
+            const int L = lo + k;
+            double sum = 0.0;
+            const int start = fpos - Wf - L;
+            for (int j = 0; j < Wf; ++j)
+            {
+                const float a = full[(start + j + 8 * kFull) & (kFull - 1)];
+                const float b = full[(start + j + L + 8 * kFull) & (kFull - 1)];
+                sum += (double) (a - b) * (a - b);
+            }
+            dv[k] = (float) sum;
+        }
+        int best = 0;
+        for (int k = 1; k <= n; ++k) if (dv[k] < dv[best]) best = k;
+        float t = (float) (lo + best);
+        if (best > 0 && best < n)
+        {
+            const float a = dv[best - 1], b = dv[best], c = dv[best + 1];
+            const float den = a - 2.0f * b + c;
+            if (den > 1e-12f) t += std::clamp (0.5f * (a - c) / den, -0.5f, 0.5f);
+        }
+        return std::abs (t - T0) <= (float) dec + 1.0f ? t : T0;
+    }
+
+    void setNote (int n)
+    {
+        if (n != note || ! haveNote) changed = true;
+        note = n; haveNote = true; pendingCount = 0; pendingNote = n;
+    }
+
+    double sr = 48000, dsr = 8000;
+    int dec = 6, maxTau = 222, minTau = 5;
+    float ring[kRing] {}, work[kRing] {}, d[kRing] {};
+    int pos = 0, decCount = 0, hopCount = 0;
+    Svf aa1, aa2;
+    int pendingNote = -1, pendingCount = 0, histCount = 0, fresh = kRing;
+    float full[kFull] {};
+    int fpos = 0, fullFresh = kFull;
+    float hist[3] {}, lastTau = 0;
+};
+
+// Key finder: Krumhansl-Kessler profiles. Returns key 0..11, isMinor; or root-only when one note dominates.
+struct KeyGuess { int key = 0; int minor = -1; };   // minor: -1 = only the root was learned, 0 = major, 1 = minor
+inline KeyGuess guessKey (const double (&hist)[12])
+{
+    static const double maj[12] { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
+    static const double mnr[12] { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
+    double total = 0, top = 0; int topPc = 0;
+    for (int i = 0; i < 12; ++i) { total += hist[i]; if (hist[i] > top) { top = hist[i]; topPc = i; } }
+    KeyGuess g;
+    if (total <= 0) return g;
+    if (top / total > 0.5) { g.key = topPc; g.minor = -1; return g; }   // you played the root note
+    auto corr = [&] (const double* prof, int key)
+    {
+        double mx = 0, my = 0;
+        for (int i = 0; i < 12; ++i) { mx += hist[(i + key) % 12]; my += prof[i]; }
+        mx /= 12; my /= 12;
+        double sxy = 0, sxx = 0, syy = 0;
+        for (int i = 0; i < 12; ++i)
+        {
+            const double a = hist[(i + key) % 12] - mx, b = prof[i] - my;
+            sxy += a * b; sxx += a * a; syy += b * b;
+        }
+        return sxx > 0 ? sxy / std::sqrt (sxx * syy) : 0.0;
+    };
+    double best = -2;
+    for (int k = 0; k < 12; ++k)
+    {
+        const double cm = corr (maj, k), cn = corr (mnr, k);
+        if (cm > best) { best = cm; g.key = k; g.minor = 0; }
+        if (cn > best) { best = cn; g.key = k; g.minor = 1; }
+    }
+    return g;
+}
+
+// ---------------------------------------------------------------- 10. Delay: 8 types, 4 stereo modes, ducking
+class Delay : public Module
+{
+public:
+    bool hasTrails() const override { return true; }
+    void prepare (double s) override
+    {
+        sr = s;
+        dl.prepare ((int) (5.5 * s)); dr.prepare ((int) (5.5 * s));
+        shL.prepare (s); shR.prepare (s);
+        static const float cloudMs[3] { 7.1f, 11.3f, 17.9f };
+        for (int c = 0; c < 2; ++c)
+            for (int k = 0; k < 3; ++k)
+            {
+                cloud[c][k].prepare ((int) (0.03 * s));
+                cloud[c][k].len = cloudMs[k] * (c == 0 ? 1.0f : 1.13f) * 0.001f * (float) s;
+            }
+        reset();
+    }
+    void reset() override
+    {
+        dl.clear(); dr.clear(); shL.reset(); shR.reset();
+        for (auto& c : cloud) for (auto& d : c) d.clear();
+        lpL = lpR = hpL = hpR = 0; revL = revR = 0; curD = -1; drift = 0; duckEnv = 0; holdL = holdR = 0; crushCount = 0;
+    }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const int sync = (int) c.p[pDlSync];
+        const float ms = sync > 0 ? (float) (60000.0 / c.bpm * syncBeats (sync, true)) : c.p[pDlTime];
+        const float target = std::clamp (ms, 20.0f, 2500.0f) * 0.001f * (float) sr;
+        if (curD < 0) curD = target;
+        const int type = (int) c.p[pDlMode], stereo = (int) c.p[pDlStereo];
+        const float fb = c.p[pDlFeedback], mix = c.p[pDlMix], tone = c.p[pDlTone], mod = c.p[pDlMod];
+        const float spread = c.p[pDlSpread], duck = c.p[pDlDuck];
+        float lo, hi, hpHz = 40.0f;
+        switch (type)
+        {
+            case 1:  lo = 1200.0f; hi = 4500.0f; break;                    // analog (BBD): dark
+            case 2:  lo = 2000.0f; hi = 8000.0f; hpHz = 140.0f; break;     // tape
+            case 4:  lo = 700.0f;  hi = 3500.0f; hpHz = 300.0f; break;     // lo-fi: telephone-ish
+            case 5:  lo = 3000.0f; hi = 16000.0f; break;                   // crystal
+            case 7:  lo = 2000.0f; hi = 12000.0f; break;                   // cloud
+            default: lo = 3000.0f; hi = 18000.0f; break;                   // digital, reverse, multi-tap
+        }
+        const float lpc = onePoleCoef (lo * std::pow (hi / lo, tone), sr);
+        const float hpc = onePoleCoef (hpHz, sr);
+        const float glide = timeCoef (type == 0 || type == 6 ? 60.0f : 180.0f, sr);
+        const bool saturate = type == 1 || type == 2 || type == 4;
+        const float ms1 = (float) sr * 0.001f;
+        const float duckA = timeCoef (5.0f, sr), duckR = timeCoef (250.0f, sr);
+        const float wideMul = stereo == 2 ? 1.0f + 0.25f * spread : 1.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            curD += (target - curD) * glide;
+            const float inL = L[i], inR = R[i], mid = 0.5f * (inL + inR);
+
+            float m = 0.0f;
+            const float p1 = wow.advance (type == 2 ? 0.45f : 0.6f, sr);
+            const float p2 = flutter.advance (6.3f, sr);
+            if (type == 2)
+            {
+                drift += (noise() * 0.5f - drift) * 0.0005f;
+                m = mod * (3.0f * Lfo::sine (p1) + 0.25f * Lfo::sine (p2) + 4.0f * drift) * ms1;
+            }
+            else
+                m = mod * (type == 1 ? 2.0f : 1.2f) * Lfo::sine (p1) * ms1;
+            const float dL = std::max (2.0f, curD + m);
+            const float dR = std::max (2.0f, curD * wideMul + m);
+
+            // ---- read the echoes
+            float yl, yr, srcL, srcR;
+            if (type == 3)   // reverse: replay each chunk backwards (two overlapping sin^2 windows)
+            {
+                yl = reverseRead (dl, revL, std::max (64.0f, curD));
+                yr = stereo == 3 ? yl : reverseRead (dr, revR, std::max (64.0f, curD * wideMul));
+                srcL = yl; srcR = yr;
+            }
+            else if (type == 6)   // multi-tap: rhythmic taps at 1/4, 2/4, 3/4 and the full time
+            {
+                const float t1 = dl.read (0.25f * dL), t2 = dl.read (0.5f * dL), t3 = dl.read (0.75f * dL), t4 = dl.read (dL);
+                const float a = 0.6f * t1 + 0.35f * t3 + 0.8f * t4, b = 0.6f * t2 + 0.35f * t3 + 0.8f * t4;
+                const float mm = 0.5f * (a + b);
+                yl = mm + (a - mm) * spread; yr = mm + (b - mm) * spread;
+                srcL = srcR = t4;
+            }
+            else
+            {
+                yl = dl.read (dL);
+                yr = stereo == 3 ? yl : dr.read (dR);
+                srcL = yl; srcR = yr;
+            }
+
+            // ---- feedback path
+            lpL += (srcL - lpL) * lpc; lpR += (srcR - lpR) * lpc;
+            hpL += (lpL - hpL) * hpc; hpR += (lpR - hpR) * hpc;
+            float fL = lpL - hpL, fR = lpR - hpR;
+            if (type == 4)   // lo-fi: crunchy 8-bit and a lower sample rate
+            {
+                if (crushCount-- <= 0) { holdL = std::round (fL * 128.0f) / 128.0f; holdR = std::round (fR * 128.0f) / 128.0f; crushCount = 2; }
+                fL = holdL; fR = holdR;
+            }
+            if (type == 5)   // crystal: every repeat climbs an octave
+            {
+                shL.push (fL); shR.push (fR);
+                fL = 0.25f * fL + 0.9f * shL.read (2.0f, 0.04f * (float) sr);
+                fR = 0.25f * fR + 0.9f * shR.read (2.0f, 0.043f * (float) sr);
+            }
+            if (type == 7)   // cloud: each echo is smeared into a wash
+                for (int k = 0; k < 3; ++k) { fL = cloud[0][k].process (fL, 0.6f); fR = cloud[1][k].process (fR, 0.6f); }
+            fL *= fb; fR *= fb;
+            if (saturate) { fL = std::tanh (fL * 1.3f) / 1.3f; fR = std::tanh (fR * 1.3f) / 1.3f; }
+            else { if (std::abs (fL) > 1.0f) fL = std::tanh (fL); if (std::abs (fR) > 1.0f) fR = std::tanh (fR); }
+
+            // ---- write, according to the stereo mode
+            if (type == 6 || stereo == 3) { dl.push (mid + fL); dr.push (0.0f); }
+            else if (stereo == 1)         { dl.push (mid + fR); dr.push (fL); }                         // ping-pong
+            else if (stereo == 2)         { dl.push (inL + 0.85f * fL + 0.15f * fR); dr.push (inR + 0.85f * fR + 0.15f * fL); }   // wide
+            else                          { dl.push (inL + fL); dr.push (inR + fR); }                   // true stereo
+
+            // ---- output (ping-pong spread sets how hard the bounces pan)
+            float wl = yl, wr = yr;
+            if (stereo == 1 && type != 6)
+            {
+                const float a = 0.5f + 0.5f * spread, b = 0.5f - 0.5f * spread;
+                wl = yl * a + yr * b; wr = yr * a + yl * b;
+            }
+            const float am = std::abs (mid);
+            duckEnv += (am - duckEnv) * (am > duckEnv ? duckA : duckR);
+            const float duckGain = 1.0f - duck * 0.9f * std::min (1.0f, duckEnv * 8.0f);
+            panner.apply (wl, wr, c.p[pDlPan]);
+            L[i] += wl * mix * duckGain;
+            R[i] += wr * mix * duckGain;
+        }
+    }
+private:
+    float reverseRead (const DelayLine& line, float& posState, float T)
+    {
+        posState += 1.0f; if (posState >= T) posState -= T;
+        const float s1 = posState, s2 = std::fmod (posState + 0.5f * T, T);
+        const float w = std::sin (kPi * s1 / T), w1 = w * w;
+        return line.read (2.0f * s1 + 1.0f) * w1 + line.read (2.0f * s2 + 1.0f) * (1.0f - w1);
+    }
+    float noise() { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (float) (int32_t) rng / 2147483648.0f; }
+    double sr = 48000;
+    DelayLine dl, dr;
+    Shifter shL, shR;
+    Panner panner;
+    Diffuser cloud[2][3];
+    Lfo wow, flutter;
+    float lpL = 0, lpR = 0, hpL = 0, hpR = 0, revL = 0, revR = 0, curD = -1, drift = 0, duckEnv = 0, holdL = 0, holdR = 0;
+    int crushCount = 0;
+    uint32_t rng = 0x1234567u;
+};
+
+// ---------------------------------------------------------------- 11. Reverb: 10 types, true stereo, width, low cut
+class Reverb : public Module
+{
+public:
+    bool hasTrails() const override { return true; }
+    void prepare (double s) override
+    {
+        sr = s;
+        const float scale = (float) (s / 48000.0);
+        for (auto* p : { &preL, &preR }) p->prepare ((int) (0.45 * s));
+        for (int c = 0; c < 2; ++c)
+        {
+            for (int i = 0; i < 4; ++i) diff[c][i].prepare ((int) (kDiff[i] * scale * 1.6f) + 8);
+            for (int i = 0; i < 4; ++i) { bloom[c][i].prepare ((int) (0.09 * s)); bloom[c][i].len = kBloomMs[i] * (c ? 1.07f : 1.0f) * 0.001f * (float) s; }
+        }
+        for (int i = 0; i < N; ++i) fdn[i].prepare ((int) (kFdn[i] * 2.2f * scale) + 64);
+        shimmer.prepare ((int) (0.2 * s));
+        revL.prepare ((int) (3.2 * s)); revR.prepare ((int) (3.2 * s));
+        for (auto& sp : springs) sp.prepare (s);
+        reset();
+    }
+    void reset() override
+    {
+        preL.clear(); preR.clear(); shimmer.clear(); revL.clear(); revR.clear();
+        for (auto& c : diff) for (auto& d : c) d.d.clear();
+        for (auto& c : bloom) for (auto& d : c) d.clear();
+        for (auto& f : fdn) f.clear();
+        for (auto& v : damp) v = 0;
+        for (auto& sp : springs) sp.reset();
+        shimPhase = 0; shimFb = 0;
+        for (auto& v : hp) v = 0;
+        gateEnv = 0; gateGain = 0; gateHold = 0; revPos = 0;
+    }
+
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const int type = (int) c.p[pRvMode];
+        const float decay = c.p[pRvDecay], tone = c.p[pRvTone], mix = c.p[pRvMix], modAmt = c.p[pRvMod];
+        const float width = c.p[pRvWidth];
+        pan = c.p[pRvPan];
+        const float hpc = onePoleCoef (c.p[pRvLowCut], sr);
+        const float preD = std::max (1.0f, c.p[pRvPredelay] * 0.001f * (float) sr);
+        const float scale = (float) (sr / 48000.0);
+
+        if (type == 0) { processSpring (L, R, n, decay, tone, mix, width, hpc); return; }
+
+        // per-type character
+        struct Cfg { float size, rtMin, rtMax, damp, diffG, early, modScale, wet; };
+        static const Cfg cfgs[10] {
+            { 1.0f,  1.0f, 1.0f,  2000.0f, 0.6f,  0.0f,  1.0f, 1.0f  },   // (spring handled above)
+            { 0.55f, 0.6f, 5.6f,  2500.0f, 0.7f,  0.0f,  1.0f, 0.75f },   // plate
+            { 0.32f, 0.25f, 2.0f, 3000.0f, 0.6f,  0.9f,  0.5f, 1.0f  },   // room
+            { 0.6f,  0.5f, 4.0f,  3500.0f, 0.65f, 0.45f, 0.7f, 0.9f  },   // chamber
+            { 1.0f,  1.0f, 15.0f, 1500.0f, 0.6f,  0.2f,  1.0f, 1.0f  },   // hall
+            { 1.9f,  4.0f, 22.0f, 1100.0f, 0.65f, 0.15f, 1.5f, 1.0f  },   // cathedral
+            { 1.0f,  1.0f, 15.0f, 1500.0f, 0.6f,  0.0f,  1.0f, 0.55f },   // shimmer
+            { 0.7f,  2.5f, 2.5f,  3000.0f, 0.7f,  0.1f,  0.5f, 1.2f  },   // gated
+            { 0.9f,  1.5f, 6.0f,  2000.0f, 0.65f, 0.0f,  0.8f, 1.0f  },   // reverse
+            { 1.2f,  2.0f, 14.0f, 1400.0f, 0.6f,  0.0f,  1.2f, 1.0f  },   // bloom
+        };
+        const Cfg& cf = cfgs[std::clamp (type, 1, 9)];
+        const float sizeMul = type == 4 || type == 6 ? cf.size + decay * 0.8f : cf.size;
+        const float rt60 = cf.rtMin + (cf.rtMax - cf.rtMin) * decay * decay;
+        const float dampCoef = onePoleCoef (cf.damp * std::exp2 (tone * 3.0f), sr);
+        float len[N], g[N];
+        for (int i = 0; i < N; ++i)
+        {
+            len[i] = std::min ((float) fdn[i].capacity() - 40.0f, kFdn[i] * sizeMul * scale);
+            g[i] = std::pow (10.0f, -3.0f * len[i] / (rt60 * (float) sr));
+        }
+        for (int c2 = 0; c2 < 2; ++c2)
+            for (int d = 0; d < 4; ++d) diff[c2][d].len = kDiff[d] * scale * (type == 1 ? 0.7f : 1.0f) * (c2 ? 1.09f : 1.0f);
+        const float shimAmt = type == 6 ? c.p[pRvShimmer] : 0.0f;
+        const float W = 0.05f * (float) sr;
+        static const float erMsL[5] { 7.0f, 13.0f, 19.0f, 27.0f, 35.0f }, erMsR[5] { 9.0f, 15.0f, 22.0f, 30.0f, 41.0f };
+        static const float erG[5] { 0.8f, 0.6f, 0.5f, 0.38f, 0.3f };
+        const float erScale = std::max (0.4f, sizeMul) * (float) sr * 0.001f;
+        const int holdSamples = (int) ((0.08f + decay * 0.52f) * (float) sr);
+        const float gOpen = timeCoef (2.0f, sr), gClose = timeCoef (15.0f, sr), gEnv = timeCoef (40.0f, sr);
+        const float revT = (0.25f + decay * 1.25f) * (float) sr;
+
+        for (int i = 0; i < n; ++i)
+        {
+            preL.push (L[i] + shimFb * shimAmt * 0.45f);
+            preR.push (R[i] + shimFb * shimAmt * 0.45f);
+            float xl = preL.read (preD), xr = preR.read (preD);
+            if (type == 9)   // bloom: long diffusion smears the attack into a slow swell
+                for (int d = 0; d < 4; ++d) { xl = bloom[0][d].process (xl, 0.62f); xr = bloom[1][d].process (xr, 0.62f); }
+            for (int d = 0; d < 4; ++d) { xl = diff[0][d].process (xl, cf.diffG); xr = diff[1][d].process (xr, cf.diffG); }
+
+            float y[N];
+            for (int k = 0; k < N; ++k)
+            {
+                const float m = k < 4 ? modAmt * cf.modScale * 12.0f * scale * Lfo::sine (modPh[k]) : 0.0f;
+                modPh[k] += (0.3f + 0.17f * (float) k) / (float) sr; modPh[k] -= std::floor (modPh[k]);
+                const float v = fdn[k].read (len[k] + m);
+                damp[k] += (v - damp[k]) * dampCoef;
+                y[k] = damp[k];
+            }
+            float h[N];
+            for (int k = 0; k < N; ++k) h[k] = y[k];
+            for (int s = 1; s < N; s *= 2)
+                for (int a = 0; a < N; a += 2 * s)
+                    for (int b = a; b < a + s; ++b) { const float p = h[b], q = h[b + s]; h[b] = p + q; h[b + s] = p - q; }
+            for (int k = 0; k < N; ++k)
+            {
+                const float in = (k % 2 == 0 ? xl : xr) * ((k / 2) % 2 ? -0.5f : 0.5f);   // true stereo: L feeds even lines, R odd
+                fdn[k].push (in + h[k] * 0.35355339f * g[k]);
+            }
+
+            float wl = (y[0] - y[2] + y[4] - y[6]) * 0.6f;
+            float wr = (y[1] - y[3] + y[5] - y[7]) * 0.6f;
+
+            if (cf.early > 0.0f)   // early reflections: the room's walls
+            {
+                float el = 0, er = 0;
+                for (int t = 0; t < 5; ++t)
+                {
+                    el += preL.read (preD + erMsL[t] * erScale) * erG[t];
+                    er += preR.read (preD + erMsR[t] * erScale) * erG[t];
+                }
+                wl += el * cf.early * 0.5f; wr += er * cf.early * 0.5f;
+            }
+
+            if (type == 6)   // shimmer: +1 octave pitch shift of the tail, fed back in
+            {
+                shimmer.push (0.5f * (wl + wr));
+                shimPhase += 1.0f / W; shimPhase -= std::floor (shimPhase);
+                const float p2 = shimPhase + 0.5f - std::floor (shimPhase + 0.5f);
+                const float sa = std::sin (kPi * shimPhase), sb = std::sin (kPi * p2);
+                shimFb = shimmer.read (W * (1.0f - shimPhase) + 2.0f) * sa * sa + shimmer.read (W * (1.0f - p2) + 2.0f) * sb * sb;
+            }
+            if (type == 7)   // gated: big and dense while you play, chopped off shortly after
+            {
+                const float a = 0.5f * (std::abs (L[i]) + std::abs (R[i]));
+                gateEnv += (a - gateEnv) * (a > gateEnv ? 0.5f : gEnv);
+                if (gateEnv > 0.004f) gateHold = holdSamples; else if (gateHold > 0) --gateHold;
+                const float tgt = gateHold > 0 ? 1.0f : 0.0f;
+                gateGain += (tgt - gateGain) * (tgt > gateGain ? gOpen : gClose);
+                wl *= gateGain; wr *= gateGain;
+            }
+            if (type == 8)   // reverse: the tail swells up backwards
+            {
+                revL.push (wl); revR.push (wr);
+                revPos += 1.0f; if (revPos >= revT) revPos -= revT;
+                const float s1 = revPos, s2 = std::fmod (revPos + 0.5f * revT, revT);
+                const float w = std::sin (kPi * s1 / revT), w1 = w * w;
+                wl = revL.read (2.0f * s1 + 1.0f) * w1 + revL.read (2.0f * s2 + 1.0f) * (1.0f - w1);
+                wr = revR.read (2.0f * s1 + 1.0f) * w1 + revR.read (2.0f * s2 + 1.0f) * (1.0f - w1);
+            }
+
+            finish (wl, wr, width, hpc);
+            panner.apply (wl, wr, pan);
+            L[i] += wl * mix * cf.wet;
+            R[i] += wr * mix * cf.wet;
+        }
+    }
+
+private:
+    // stereo width (mid/side) + 12 dB/oct low cut on the wet signal
+    void finish (float& wl, float& wr, float width, float hpc)
+    {
+        const float m = 0.5f * (wl + wr), s = 0.5f * (wl - wr) * width;
+        wl = m + s; wr = m - s;
+        hp[0] += (wl - hp[0]) * hpc; hp[1] += (wr - hp[1]) * hpc;
+        const float l1 = wl - hp[0], r1 = wr - hp[1];
+        hp[2] += (l1 - hp[2]) * hpc; hp[3] += (r1 - hp[3]) * hpc;
+        wl = l1 - hp[2]; wr = r1 - hp[3];
+    }
+
+    // Spring tank: 3 springs, each = stretched allpass chain (the "drip"/chirp) inside a feedback delay
+    struct Spring
+    {
+        static constexpr int kStages = 24, kStretch = 6;
+        float buf[kStages][kStretch * 2] {};
+        int pos = 0;
+        DelayLine loop;
+        float lp = 0, loopLen = 1000;
+        void prepare (double s) { loop.prepare ((int) (0.1 * s)); reset(); }
+        void reset() { loop.clear(); lp = 0; for (auto& b : buf) for (auto& v : b) v = 0; pos = 0; }
+        float process (float in, float a, float g, float lpc)
+        {
+            const float v = loop.read (loopLen);
+            lp += (v - lp) * lpc;
+            float x = in + lp * g;
+            for (int s = 0; s < kStages; ++s)
+            {
+                const int xi = pos % kStretch, yi = kStretch + pos % kStretch;
+                const float xk = buf[s][xi], yk = buf[s][yi];
+                const float y = a * x + xk - a * yk;
+                buf[s][xi] = x; buf[s][yi] = y;
+                x = y;
+            }
+            pos = (pos + 1) % kStretch;
+            loop.push (std::tanh (x));
+            return v;
+        }
+    };
+
+    void processSpring (float* L, float* R, int n, float decay, float tone, float mix, float width, float hpc)
+    {
+        static const float lens[3] { 0.0337f, 0.0411f, 0.0379f };
+        const float rt = 1.0f + decay * 3.5f;
+        const float lpc = onePoleCoef (2500.0f + tone * 4000.0f, sr);
+        const float springHp = onePoleCoef (std::max (250.0f, 1.0f), sr);
+        float g[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            springs[k].loopLen = lens[k] * (float) sr;
+            g[k] = std::pow (10.0f, -3.0f * lens[k] / rt);
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            // true stereo: left feeds spring 1, right feeds spring 3, both feed the middle spring
+            const float s0 = springs[0].process (std::tanh (L[i] * 1.5f), 0.62f, g[0], lpc);
+            const float s1 = springs[1].process (std::tanh (0.5f * (L[i] + R[i]) * 1.5f), 0.58f, g[1], lpc);
+            const float s2 = springs[2].process (std::tanh (R[i] * 1.5f), 0.65f, g[2], lpc);
+            float wl = s0 + 0.6f * s1, wr = s2 + 0.6f * s1;
+            springLp[0] += (wl - springLp[0]) * springHp; springLp[1] += (wr - springLp[1]) * springHp;   // springs are thin
+            wl -= springLp[0]; wr -= springLp[1];
+            finish (wl, wr, width, hpc);
+            panner.apply (wl, wr, pan);
+            L[i] += wl * mix * 0.9f;
+            R[i] += wr * mix * 0.9f;
+        }
+    }
+
+    static constexpr int N = 8;
+    static constexpr float kFdn[N] { 1031, 1327, 1523, 1871, 2053, 2311, 2683, 2971 };
+    static constexpr float kDiff[4] { 142, 107, 379, 277 };
+    static constexpr float kBloomMs[4] { 23.0f, 37.0f, 53.0f, 71.0f };
+    double sr = 48000;
+    DelayLine preL, preR, fdn[N], shimmer, revL, revR;
+    Diffuser diff[2][4];
+    Diffuser bloom[2][4];
+    float damp[N] {}, modPh[N] {}, hp[4] {}, springLp[2] {};
+    float shimPhase = 0, shimFb = 0, gateEnv = 0, gateGain = 0, revPos = 0;
+    int gateHold = 0;
+    Spring springs[3];
+    Panner panner;
+    float pan = 0.0f;
+};
+
+// ---------------------------------------------------------------- 12. Wah pedal
+class PedalWah : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { fl.reset(); fr.reset(); pos = -1; env = 0; countdown = 0; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        struct Model { float fmin, fmax, q, lpMix; };
+        static const Model models[3] {
+            { 350.0f, 2200.0f, 5.5f, 0.30f },   // Cry Baby
+            { 450.0f, 1700.0f, 3.8f, 0.45f },   // Vox: smoother, more vocal
+            { 250.0f, 3500.0f, 7.0f, 0.20f },   // Wide: modern, extended range
+        };
+        const Model& md = models[std::clamp ((int) c.p[pPwModel], 0, 2)];
+        const int mode = (int) c.p[pPwMode];
+        const float q = md.q * c.p[pPwQ];
+        const float level = dbToGain (c.p[pPwLevel]) / (1.0f + 0.12f * q);
+        const float smooth = timeCoef (15.0f, sr), envA = timeCoef (4.0f, sr), envR = timeCoef (120.0f, sr);
+        if (pos < 0) pos = mode == 0 ? c.p[pPwPedal] : 0.5f;
+        for (int i = 0; i < n; ++i)
+        {
+            float target;
+            if (mode == 1) target = 0.5f + 0.5f * Lfo::sine (lfo.advance (c.p[pPwRate], sr));
+            else if (mode == 2)
+            {
+                const float a = 0.5f * (std::abs (L[i]) + std::abs (R[i]));
+                env += (a - env) * (a > env ? envA : envR);
+                target = std::clamp (env * c.p[pPwSens] * 12.0f, 0.0f, 1.0f);
+            }
+            else target = c.p[pPwPedal];
+            pos += (target - pos) * smooth;
+            if (--countdown <= 0)
+            {
+                const float fc = md.fmin * std::pow (md.fmax / md.fmin, pos);   // wah pots are log-taper
+                fl.set (fc, q, sr); fr.set (fc, q, sr);
+                countdown = 4;
+            }
+            float lp, bp, hp;
+            const float heel = 1.0f - pos;
+            const float g = level * 1.6f * (1.0f + 0.8f * heel * heel);   // keep the heel (bass) position usable
+            fl.process (L[i], lp, bp, hp);
+            L[i] = (bp * fl.k * 2.2f + lp * md.lpMix) * g;
+            fr.process (R[i], lp, bp, hp);
+            R[i] = (bp * fr.k * 2.2f + lp * md.lpMix) * g;
+        }
+    }
+private:
+    double sr = 48000;
+    Svf fl, fr;
+    Lfo lfo;
+    float pos = -1, env = 0;
+    int countdown = 0;
+};
+
+// ---------------------------------------------------------------- 13. Harmonizer (pitch-tracked, in key)
+// At every pick attack the harmony voices duck out until the new note is confirmed, then fade in on the
+// right pitch: no burst of the previous interval, no warble while the tracker makes up its mind.
+class Harmonizer : public Module
+{
+public:
+    void prepare (double s) override
+    {
+        sr = s;
+        tracker.prepare (s);
+        for (auto& v : voices) v.prepare (s);
+        reset();
+    }
+    void reset() override
+    {
+        tracker.reset();
+        for (auto& v : voices) v.reset();
+        ratio[0] = ratio[1] = target[0] = target[1] = 1.0f;
+        gate = 0.0f; gateTarget = 0.0f; switching = false; fastEnv = slowEnv = hfLp = hfFast = hfSlow = 0.0f; cooldown = 0;
+        grain = 0.035f * (float) s_or (sr);
+    }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const int key = (int) c.p[pHmKey], mode = (int) c.p[pHmMode];
+        const int iv[2] { (int) c.p[pHmV1], (int) c.p[pHmV2] };
+        const float lvl[2] { c.p[pHmV1Level], c.p[pHmV2Level] };
+        const float pan[2] { c.p[pHmV1Pan], c.p[pHmV2Pan] };
+        const float dry = c.p[pHmDry], det = c.p[pHmDetune];
+        float gl[2], gr[2];
+        for (int v = 0; v < 2; ++v)
+        {
+            const float a = (std::clamp (pan[v], -1.0f, 1.0f) + 1.0f) * kPi * 0.25f;
+            gl[v] = std::cos (a) * 1.41421356f * lvl[v];
+            gr[v] = std::sin (a) * 1.41421356f * lvl[v];
+        }
+        const float duck = timeCoef (1.5f, sr), rise = timeCoef (8.0f, sr);
+        const float fA = timeCoef (0.5f, sr), fR = timeCoef (25.0f, sr), sA = timeCoef (30.0f, sr), sR = timeCoef (250.0f, sr);
+        const float hfCoef = onePoleCoef (1500.0f, sr);
+        const bool paramsChanged = key != lastKey || mode != lastMode || iv[0] != lastIv[0] || iv[1] != lastIv[1] || det != lastDet;
+        lastKey = key; lastMode = mode; lastIv[0] = iv[0]; lastIv[1] = iv[1]; lastDet = det;
+        if (paramsChanged && tracker.haveNote) retarget (key, mode, iv, det);
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float mid = 0.5f * (L[i] + R[i]);
+
+            // ---- pick attack: duck the voices and judge the next note fresh
+            const float a = std::abs (mid);
+            fastEnv += (a - fastEnv) * (a > fastEnv ? fA : fR);
+            slowEnv += (a - slowEnv) * (a > slowEnv ? sA : sR);
+            hfLp += (mid - hfLp) * hfCoef;                           // the pick's click lives above ~1.5 kHz
+            const float h = std::abs (mid - hfLp);
+            hfFast += (h - hfFast) * (h > hfFast ? fA : fR);
+            hfSlow += (h - hfSlow) * (h > hfSlow ? sA : sR);
+            if (cooldown > 0) --cooldown;
+            const bool levelJump = fastEnv > 0.004f && fastEnv > slowEnv * 1.7f;
+            const bool click = hfFast > 0.002f && hfFast > hfSlow * 2.5f;
+            if (cooldown == 0 && (levelJump || click))
+            {
+                tracker.restart();
+                gateTarget = 0.0f;
+                cooldown = (int) (0.12 * sr);   // one attack = one restart
+            }
+
+            if (tracker.push (mid))
+            {
+                detected.store (tracker.voiced && tracker.haveNote ? tracker.note : -1);
+                if (tracker.voiced && tracker.period > 8.0f)
+                    grain = tracker.period * std::max (2.0f, std::round (0.035f * (float) sr / tracker.period));
+                if (tracker.changed)
+                {
+                    tracker.changed = false;
+                    retarget (key, mode, iv, det);
+                    if (gate > 0.05f) switching = true;     // legato change: dip, jump, come back
+                    else { ratio[0] = target[0]; ratio[1] = target[1]; gateTarget = 1.0f; }
+                }
+                else if (tracker.haveNote && ! switching)
+                    gateTarget = 1.0f;
+            }
+            if (switching)
+            {
+                gateTarget = 0.0f;
+                if (gate < 0.03f) { ratio[0] = target[0]; ratio[1] = target[1]; switching = false; gateTarget = 1.0f; }
+            }
+            gate += (gateTarget - gate) * (gateTarget > gate ? rise : duck);
+
+            float outL = L[i] * dry, outR = R[i] * dry;
+            for (int v = 0; v < 2; ++v)
+            {
+                voices[v].push (mid);
+                if (iv[v] <= 0) continue;
+                const float y = voices[v].read (ratio[v], grain) * gate;
+                outL += y * gl[v]; outR += y * gr[v];
+            }
+            L[i] = outL; R[i] = outR;
+        }
+    }
+
+    std::atomic<int> detected { -1 };                  // note being played (for the display)
+    std::atomic<int> targetSemis[2] { { -999 }, { -999 } };
+private:
+    static double s_or (double v) { return v; }
+    void retarget (int key, int mode, const int* iv, float det)
+    {
+        for (int v = 0; v < 2; ++v)
+        {
+            const int semis = harmonySemitones (tracker.note, key, mode, iv[v]);
+            const float cents = (v == 0 ? det : -det) * (iv[v] > 0 ? 1.0f : 0.0f);
+            target[v] = std::exp2 (((float) semis + cents * 0.01f) / 12.0f);
+            targetSemis[v].store (iv[v] > 0 ? semis : -999);
+        }
+    }
+    double sr = 48000;
+    PitchTracker tracker;
+    Shifter voices[2];
+    float ratio[2] { 1.0f, 1.0f }, target[2] { 1.0f, 1.0f };
+    float grain = 1680.0f, gate = 0.0f, gateTarget = 0.0f, fastEnv = 0, slowEnv = 0, hfLp = 0, hfFast = 0, hfSlow = 0;
+    bool switching = false;
+    int cooldown = 0;
+    int lastKey = -1, lastMode = -1, lastIv[2] { -1, -1 };
+    float lastDet = -1.0f;
+};
+
+// ---------------------------------------------------------------- 14. FX Loop (hosts another plugin)
+// The clean path is delayed by the hosted plugin's latency, so blending (Mix) stays in phase and the chain's
+// total latency is the same whether the loop is on or off: REAPER can compensate it once and forget it.
+class FxLoop : public Module
+{
+public:
+    bool alwaysRun() const override { return true; }
+    void setHost (LoopHost* h) { host = h; }
+    int latency() const { return host != nullptr ? std::clamp (host->loopLatency(), 0, maxLatency) : 0; }
+    void prepare (double s) override
+    {
+        sr = s;
+        maxLatency = (int) (0.5 * s);
+        dl.prepare (maxLatency + 8); dr.prepare (maxLatency + 8);
+        wetL.assign (kChunk, 0.0f); wetR.assign (kChunk, 0.0f);
+        reset();
+    }
+    void reset() override { dl.clear(); dr.clear(); first = true; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const bool on = c.p[pLoopOn] > 0.5f;
+        const float send = dbToGain (c.p[pLpSend]);
+        const float ret = dbToGain (c.p[pLpReturn]) * (c.p[pLpPhase] > 0.5f ? -1.0f : 1.0f);
+        const float mix = c.p[pLpMix];
+        const float fade = 1.0f / (0.015f * (float) sr);
+        const int lat = latency();
+        if (first) { g = on ? 1.0f : 0.0f; first = false; }
+        for (int off = 0; off < n; off += kChunk)
+        {
+            const int m = std::min (kChunk, n - off);
+            float* l = L + off; float* r = R + off;
+            bool ok = false;
+            if (host != nullptr && (on || g > 0.0f))
+            {
+                for (int i = 0; i < m; ++i) { wetL[(size_t) i] = l[i] * send; wetR[(size_t) i] = r[i] * send; }
+                ok = host->processLoop (wetL.data(), wetR.data(), m);
+            }
+            for (int i = 0; i < m; ++i)
+            {
+                dl.push (l[i]); dr.push (r[i]);
+                const float cl = lat > 0 ? dl.read ((float) lat + 1.0f) : l[i];   // clean, delayed to line up with the loop
+                const float cr = lat > 0 ? dr.read ((float) lat + 1.0f) : r[i];
+                g = on ? std::min (1.0f, g + fade) : std::max (0.0f, g - fade);
+                const float yl = ok ? wetL[(size_t) i] * ret : cl;
+                const float yr = ok ? wetR[(size_t) i] * ret : cr;
+                const float ll = cl * (1.0f - mix) + yl * mix, lr = cr * (1.0f - mix) + yr * mix;
+                l[i] = cl + (ll - cl) * g;
+                r[i] = cr + (lr - cr) * g;
+            }
+        }
+    }
+private:
+    static constexpr int kChunk = 2048;
+    double sr = 48000;
+    LoopHost* host = nullptr;
+    DelayLine dl, dr;
+    std::vector<float> wetL, wetR;
+    float g = 1.0f;
+    bool first = true;
+    int maxLatency = 24000;
+};
+
+// ---------------------------------------------------------------- the chain
+class Engine
+{
+public:
+    Engine()
+    {
+        modules[mGate] = &gate;     modules[mSwell] = &swell;     modules[mWah] = &wah;
+        modules[mVibe] = &vibe;     modules[mPhaser] = &phaser;   modules[mFlanger] = &flanger;
+        modules[mChorus] = &chorus; modules[mTrem] = &trem;       modules[mRotary] = &rotary;
+        modules[mDelay] = &delay;   modules[mReverb] = &reverb;   modules[mPedalWah] = &pedalWah;
+        modules[mHarm] = &harm;     modules[mLoop] = &loop;
+        for (int i = 0; i < kNumParams; ++i) params[i] = kParams[i].def;
+        setOrder (kDefaultOrder);
+    }
+
+    float params[kNumParams] {};
+
+    // chain order, packed 4 bits per slot so the UI can change it safely while audio runs
+    void setOrder (const std::array<int, kNumModules>& order)
+    {
+        uint64_t packed = 0;
+        for (int i = 0; i < kNumModules; ++i)
+            packed |= (uint64_t) (order[(size_t) i] & 0xF) << (4 * i);
+        packedOrder.store (packed);
+    }
+    std::array<int, kNumModules> getOrder() const
+    {
+        std::array<int, kNumModules> o {};
+        const uint64_t packed = packedOrder.load();
+        for (int i = 0; i < kNumModules; ++i) o[(size_t) i] = (int) ((packed >> (4 * i)) & 0xF);
+        return o;
+    }
+
+    // ---- key learning (call start/stop from the UI; poll state/result)
+    void startLearn() { learnState.store (1); learnProgress.store (0); learnCmd.store (1); }
+    void stopLearn()  { learnCmd.store (2); }
+    std::atomic<int> learnState { 0 };        // 0 idle, 1 listening, 2 result ready
+    std::atomic<float> learnProgress { 0 };
+    std::atomic<int> learnedKey { 0 }, learnedMinor { -1 };
+    std::atomic<int> learnNote { -1 };        // what the learner hears right now
+    Harmonizer& harmonizer() { return harm; }
+    void setLoopHost (LoopHost* h) { loop.setHost (h); }
+    int latency() const { return loop.latency(); }   // total latency the chain adds (only the hosted plugin's)
+
+    // output meters (peak of the last block)
+    std::atomic<float> peakL { 0 }, peakR { 0 };
+
+    void prepare (double sampleRate, int maxBlock)
+    {
+        sr = sampleRate;
+        for (auto* m : modules) m->prepare (sampleRate);
+        learner.prepare (sampleRate);
+        for (auto* v : { &scratchL, &scratchR, &inCopyL, &inCopyR })
+            v->assign ((size_t) std::max (1, maxBlock), 0.0f);
+        for (int i = 0; i < kNumModules; ++i) enableGain[i] = params[kOnParam[i]] > 0.5f ? 1.0f : 0.0f;
+        inG = dbToGain (params[pInGain]); outG = dbToGain (params[pOutGain]);
+        widthS = params[pWidth]; balS = params[pBalance];
+    }
+
+    void process (float* L, float* R, int n, double bpm)
+    {
+        if ((int) scratchL.size() < n)
+            for (auto* v : { &scratchL, &scratchR, &inCopyL, &inCopyR }) v->resize ((size_t) n);
+        Context ctx;
+        ctx.sr = sr; ctx.bpm = bpm > 20.0 ? bpm : 120.0; ctx.p = params;
+
+        const float inTarget = dbToGain (params[pInGain]);
+        const float sm = timeCoef (20.0f, sr);
+        for (int i = 0; i < n; ++i) { inG += (inTarget - inG) * sm; L[i] *= inG; R[i] *= inG; }
+
+        runLearner (L, R, n);
+
+        const bool trails = params[pTrails] > 0.5f;
+        const float fade = 1.0f / (0.015f * (float) sr);   // 15 ms bypass crossfade
+        for (int m : getOrder())
+        {
+            if (m < 0 || m >= kNumModules) continue;
+            Module* mod = modules[m];
+            const bool on = params[kOnParam[m]] > 0.5f;
+            float& g = enableGain[m];
+            if (mod->alwaysRun()) { mod->process (L, R, n, ctx); continue; }
+
+            if (mod->hasTrails())
+            {
+                // delay/reverb: the dry signal always passes untouched. Switching the pedal fades its INPUT,
+                // so with Trails on, echoes and reverb tails keep ringing after you switch it off.
+                if (! on && g <= 0.0f && (! trails || idle[m])) continue;
+                for (int i = 0; i < n; ++i)
+                {
+                    g = on ? std::min (1.0f, g + fade) : std::max (0.0f, g - fade);
+                    scratchL[(size_t) i] = L[i] * g;
+                    scratchR[(size_t) i] = R[i] * g;
+                    inCopyL[(size_t) i] = scratchL[(size_t) i];
+                    inCopyR[(size_t) i] = scratchR[(size_t) i];
+                }
+                mod->process (scratchL.data(), scratchR.data(), n, ctx);
+                float energy = 0.0f;
+                const float outScale = trails ? 1.0f : g;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float wl = scratchL[(size_t) i] - inCopyL[(size_t) i];
+                    const float wr = scratchR[(size_t) i] - inCopyR[(size_t) i];
+                    L[i] += wl * outScale;
+                    R[i] += wr * outScale;
+                    energy += wl * wl + wr * wr;
+                }
+                // once a switched-off tail has been silent for 3 s (longer than any echo gap), stop spending CPU on it
+                if (on || g > 0.0f || energy > 1e-10f * (float) n) silentFor[m] = 0;
+                else silentFor[m] += n;
+                idle[m] = ! on && silentFor[m] > (int) (3.0 * sr);
+                continue;
+            }
+
+            if (! on && g <= 0.0f) continue;
+            if (on && g >= 1.0f) { mod->process (L, R, n, ctx); continue; }
+            std::copy (L, L + n, scratchL.begin()); std::copy (R, R + n, scratchR.begin());
+            mod->process (scratchL.data(), scratchR.data(), n, ctx);
+            for (int i = 0; i < n; ++i)
+            {
+                g = on ? std::min (1.0f, g + fade) : std::max (0.0f, g - fade);
+                L[i] += (scratchL[(size_t) i] - L[i]) * g;
+                R[i] += (scratchR[(size_t) i] - R[i]) * g;
+            }
+        }
+
+        // master: output gain, stereo width (mid/side), balance
+        const float outTarget = dbToGain (params[pOutGain]);
+        float pl = 0.0f, pr = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            outG += (outTarget - outG) * sm;
+            widthS += (params[pWidth] - widthS) * sm;
+            balS += (params[pBalance] - balS) * sm;
+            const float m = 0.5f * (L[i] + R[i]), s = 0.5f * (L[i] - R[i]) * widthS;
+            float l = (m + s) * outG, r = (m - s) * outG;
+            l *= std::min (1.0f, 1.0f - balS);
+            r *= std::min (1.0f, 1.0f + balS);
+            L[i] = l; R[i] = r;
+            pl = std::max (pl, std::abs (l)); pr = std::max (pr, std::abs (r));
+        }
+        peakL.store (pl); peakR.store (pr);
+    }
+
+private:
+    // Listens to the input while learning and builds a note histogram, then guesses root/key.
+    void runLearner (const float* L, const float* R, int n)
+    {
+        const int cmd = learnCmd.exchange (0);
+        if (cmd == 1) { std::fill (std::begin (hist), std::end (hist), 0.0); voicedFrames = 0; learner.reset(); learnState.store (1); learnProgress.store (0); }
+        const bool listening = learnState.load() == 1;
+        if (! listening) return;
+        const int framesNeeded = 560;   // ~6 s of played notes (the tracker analyses ~94 times a second)
+        for (int i = 0; i < n; ++i)
+            if (learner.push (0.5f * (L[i] + R[i])))
+            {
+                learnNote.store (learner.voiced ? learner.note : -1);
+                if (learner.voiced && learner.note >= 0)
+                {
+                    hist[learner.note % 12] += 1.0;
+                    ++voicedFrames;
+                }
+            }
+        learnProgress.store (std::min (1.0f, (float) voicedFrames / (float) framesNeeded));
+        if (cmd == 2 || voicedFrames >= framesNeeded)
+        {
+            const auto gk = guessKey (hist);
+            learnedKey.store (gk.key); learnedMinor.store (gk.minor);
+            learnState.store (voicedFrames > 0 ? 2 : 0);
+        }
+    }
+
+    double sr = 48000;
+    Gate gate; Swell swell; EnvFilter wah; UniVibe vibe; Phaser phaser; Flanger flanger;
+    Chorus chorus; Tremolo trem; Rotary rotary; Delay delay; Reverb reverb; PedalWah pedalWah; Harmonizer harm;
+    FxLoop loop;
+    Module* modules[kNumModules] {};
+    std::atomic<uint64_t> packedOrder { 0 };
+    float enableGain[kNumModules] {};
+    bool idle[kNumModules] {};
+    int silentFor[kNumModules] {};
+    std::vector<float> scratchL, scratchR, inCopyL, inCopyR;
+    float inG = 1, outG = 1, widthS = 1, balS = 0;
+    PitchTracker learner;
+    std::atomic<int> learnCmd { 0 };
+    double hist[12] {};
+    int voicedFrames = 0;
+};
+} // namespace pedal

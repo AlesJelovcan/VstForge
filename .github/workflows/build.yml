@@ -1,0 +1,76 @@
+# Builds all plugins for Windows and Linux on every push (and on demand from the Actions tab).
+# Download the results: GitHub repo > Actions > the latest run > Artifacts (bottom of the page).
+name: Build plugins
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  engine-tests:
+    name: PedalForge engine tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests (no JUCE needed)
+        run: PedalForge/tests/run.sh --full
+
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          - name: Linux
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev ladspa-sdk \
+            libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
+            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev mesa-common-dev
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            cmake -B build -A x64 -DPLUGINS_INSTALL_AFTER_BUILD=OFF
+          else
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLUGINS_INSTALL_AFTER_BUILD=OFF
+          fi
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Collect plugins
+        shell: bash
+        run: |
+          mkdir -p dist
+          for p in VoxChain PercForge PedalForge; do
+            art="build/$p/${p}_artefacts/Release"
+            [[ -d "$art/VST3" ]] && cp -r "$art/VST3/"*.vst3 dist/
+            [[ -d "$art/LV2" ]] && cp -r "$art/LV2/"*.lv2 dist/
+            if [[ -d "$art/Standalone" ]]; then mkdir -p dist/Standalone && cp -r "$art/Standalone/"* dist/Standalone/; fi
+          done
+          cp -r reaper dist/REAPER-scripts
+          cat > dist/INSTALL.txt <<'TXT'
+          VST3: copy each .vst3 folder into
+            Windows: C:\Program Files\Common Files\VST3
+            Linux:   ~/.vst3
+          LV2 (optional): Windows %APPDATA%\LV2, Linux ~/.lv2
+          Then rescan plugins in your DAW (REAPER: Options > Preferences > Plug-ins > VST > Re-scan).
+          TXT
+          ls -R dist | head -50
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugins-${{ matrix.name }}
+          path: dist

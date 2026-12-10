@@ -1,0 +1,34 @@
+# Builds every plugin in this repo:  cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+# (each plugin folder can also be built on its own the same way)
+cmake_minimum_required(VERSION 3.22)
+project(AudioPlugins VERSION 1.0.0)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+option(PLUGINS_INSTALL_AFTER_BUILD "Copy built plugins into the system plugin folders" ON)
+
+# pick what to build:  -DBUILD_VOXCHAIN=OFF  etc.
+option(BUILD_VOXCHAIN  "Build VoxChain (vocal chain)"        ON)
+option(BUILD_PERCFORGE "Build PercForge (drum synth)"        ON)
+option(BUILD_PEDALFORGE "Build PedalForge (guitar pedals)"   ON)
+
+# JUCE once, for all plugins
+include(FetchContent)
+FetchContent_Declare(
+    JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        8.0.4
+    GIT_SHALLOW    ON
+)
+FetchContent_MakeAvailable(JUCE)
+
+if(BUILD_VOXCHAIN)
+    add_subdirectory(VoxChain)
+endif()
+if(BUILD_PERCFORGE)
+    add_subdirectory(PercForge)
+endif()
+if(BUILD_PEDALFORGE)
+    add_subdirectory(PedalForge)
+endif()

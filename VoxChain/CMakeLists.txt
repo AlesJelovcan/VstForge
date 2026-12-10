@@ -1,0 +1,56 @@
+cmake_minimum_required(VERSION 3.22)
+project(VoxChain VERSION 1.0.0)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Windows: link the Visual C++ runtime statically, so the plugin runs on any PC without installing redistributables
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+# copy the finished plugins into your plugin folders (~/.vst3, ~/.lv2 ...). CI builds switch this off.
+option(PLUGINS_INSTALL_AFTER_BUILD "Copy built plugins into the system plugin folders" ON)
+
+# JUCE is downloaded the first time you configure (once, shared when building from the top folder)
+include(FetchContent)
+FetchContent_Declare(
+    JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG        8.0.4
+    GIT_SHALLOW    ON
+)
+FetchContent_MakeAvailable(JUCE)
+
+juce_add_plugin(VoxChain
+    COMPANY_NAME                "VoxChain"
+    PLUGIN_MANUFACTURER_CODE    Voxc
+    PLUGIN_CODE                 Vxc1
+    FORMATS                     VST3 LV2 AU Standalone   # AU is skipped automatically off macOS
+    LV2URI                      "https://github.com/voxchain/voxchain"
+    PRODUCT_NAME                "VoxChain"
+    IS_SYNTH                    FALSE
+    NEEDS_MIDI_INPUT            FALSE
+    NEEDS_MIDI_OUTPUT           FALSE
+    COPY_PLUGIN_AFTER_BUILD     ${PLUGINS_INSTALL_AFTER_BUILD}
+    VST3_CATEGORIES             Fx Dynamics Reverb Delay
+    AU_MAIN_TYPE                kAudioUnitType_Effect
+)
+
+target_sources(VoxChain PRIVATE
+    Source/PluginProcessor.cpp
+    Source/PluginEditor.cpp
+)
+
+target_compile_definitions(VoxChain PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+)
+
+target_link_libraries(VoxChain
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)

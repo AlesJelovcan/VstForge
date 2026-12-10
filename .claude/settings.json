@@ -1,0 +1,14 @@
+{
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "failIfUnavailable": true,
+    "network": {
+      "allowedDomains": ["github.com", "codeload.github.com", "objects.githubusercontent.com"],
+      "allowAllUnixSockets": true
+    }
+  },
+  "permissions": {
+    "deny": ["Read(~/.ssh/**)", "Read(~/.gnupg/**)"]
+  }
+}

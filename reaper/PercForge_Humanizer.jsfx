@@ -1,0 +1,109 @@
+desc:PercForge Drum Humanizer (live, non-destructive)
+tags:MIDI drums humanize groove
+author:PercForge
+//
+// Put this on your drum track BEFORE the drum instrument.
+// It never edits your MIDI items: bypass it and you're back to the exact original.
+//
+// How notes can land EARLY as well as late: the plugin reports "Lookahead" as latency,
+// REAPER plays the track that much earlier, and every note is then delayed by
+// Lookahead +/- the humanizing. Set Lookahead larger than your biggest early push.
+
+slider1:6<0,30,0.1>Timing randomness (ms)
+slider2:0<-20,20,0.1>Overall feel: - rushes / + lays back (ms)
+slider3:3<-20,20,0.1>Snare drag / push (ms)
+slider4:0<-20,20,0.1>Hats + ride drag / push (ms)
+slider5:0.6<0,1,0.01>Kick tightness (1 = locked to grid)
+slider6:8<0,40,0.1>Velocity randomness (%)
+slider7:5<0,30,0.1>Velocity drift: slow energy changes (%)
+slider8:100<50,150,1>Hit strength (%)
+slider9:6<0,25,0.1>Fast repeats get softer (%)
+slider10:25<0,60,1>Lookahead (ms)
+
+in_pin:none
+out_pin:none
+
+@init
+MAXQ  = 4096;
+qT    = 0;          // scheduled absolute sample time
+qM1   = 4096;
+qM2   = 8192;
+qM3   = 12288;
+delayMem = 16384;   // per channel/note delay used by its note-on (16*128)
+lastHit  = 18432;   // per channel/note last hit time (for fast-repeat softening)
+n = 0;
+pos = 0;
+drift = 0;
+
+function gauss() ( (rand(1) + rand(1) + rand(1) - 1.5) * 1.15 );   // roughly normal, std ~0.57
+
+function push(t, a, b, c) (
+  n < MAXQ ? ( qT[n] = t; qM1[n] = a; qM2[n] = b; qM3[n] = c; n += 1; );
+);
+
+function isSnare(nt) ( nt == 37 || nt == 38 || nt == 39 || nt == 40 );
+function isHats(nt)  ( nt == 42 || nt == 44 || nt == 46 || nt == 51 || nt == 53 || nt == 59 );
+function isKick(nt)  ( nt == 35 || nt == 36 );
+
+@slider
+ms = srate / 1000;
+la = floor(slider10 * ms);
+pdc_delay = la;
+pdc_bot_ch = 0;
+pdc_top_ch = 0;
+pdc_midi = 1;
+
+@block
+while (midirecv(ofs, m1, m2, m3)) (
+  status = m1 & 0xF0;
+  ch = m1 & 0x0F;
+  key = ch * 128 + m2;
+  now = pos + ofs;
+
+  status == 0x90 && m3 > 0 ? (
+    // ---- note on: timing ----
+    rnd = gauss() * slider1;
+    isKick(m2) ? rnd *= (1 - slider5);
+    off = slider2 + rnd;
+    isSnare(m2) ? off += slider3;
+    isHats(m2)  ? off += slider4;
+    d = max(0, floor(la + off * ms));
+    delayMem[key] = d;
+
+    // ---- note on: velocity ----
+    drift += (rand(1) * 2 - 1) * 0.12;
+    drift *= 0.97;
+    v = m3 * slider8 / 100;
+    v *= 1 + drift * slider7 / 100 * 3 + gauss() * slider6 / 100;
+    (now - lastHit[key]) < 0.12 * srate ? v *= 1 - slider9 / 100;   // quick double hits come out softer
+    lastHit[key] = now;
+    v = min(127, max(1, floor(v + 0.5)));
+
+    push(now + d, m1, m2, v);
+  ) : (status == 0x80 || (status == 0x90 && m3 == 0)) ? (
+    // note off follows its own note-on's delay, so nothing gets stuck
+    push(now + delayMem[key] + 1, m1, m2, m3);
+  ) : (
+    // everything else (hi-hat pedal CC4, program changes...) keeps its place relative to the grid
+    push(now + la, m1, m2, m3);
+  );
+);
+
+// send everything due in this block, earliest first
+blockEnd = pos + samplesblock;
+loop_on = 1;
+while (loop_on) (
+  best = -1; bestT = blockEnd;
+  i = 0;
+  loop(n,
+    qT[i] < bestT ? ( bestT = qT[i]; best = i; );
+    i += 1;
+  );
+  best >= 0 ? (
+    midisend(max(0, bestT - pos), qM1[best], qM2[best], qM3[best]);
+    n -= 1;
+    qT[best] = qT[n]; qM1[best] = qM1[n]; qM2[best] = qM2[n]; qM3[best] = qM3[n];
+  ) : loop_on = 0;
+);
+
+pos = blockEnd;
