@@ -1,43 +1,126 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-juce::AudioProcessorValueTreeState::ParameterLayout PedalForgeProcessor::createLayout()
+// ------------------------------------------------------------------ text for a parameter value ("380 ms", "Tape")
+static juce::String valueText (const pedal::ParamSpec& s, float v)
+{
+    if (s.kind == pedal::kChoice)
+    {
+        const auto list = juce::StringArray::fromTokens (s.choices, "|", "");
+        return list[juce::jlimit (0, list.size() - 1, (int) std::lround (v))];
+    }
+    if (s.kind == pedal::kBool) return v > 0.5f ? "On" : "Off";
+    const juce::String unit (s.unit);
+    // sensible precision: 380 ms, 2.5 kHz-ish values, -6.0 dB, 0.35
+    const int dec = unit == "ms" || unit == "ct" || (unit == "Hz" && s.max > 100.0f) ? 0 : unit == "dB" || unit == "st" ? 1 : 2;
+    return juce::String (v, dec) + (unit.isNotEmpty() ? " " + unit : juce::String());
+}
+
+// ------------------------------------------------------------------ SlotParam
+
+SlotParam::SlotParam (int s, int k, const std::atomic<int>& t)
+    : juce::RangedAudioParameter (juce::ParameterID { PedalForgeProcessor::slotParamId (s, k), 1 }, PedalForgeProcessor::slotParamId (s, k)),
+      slot (s), knob (k), type (t)
+{
+}
+
+int SlotParam::spec() const
+{
+    const int t = type.load();
+    if (t < 0 || t >= pedal::kNumModules) return -1;
+    if (knob < 0) return pedal::kOnParam[t];
+    const auto& tk = pedal::typeKnobs()[(size_t) t];
+    return knob < tk.count ? tk.param[knob] : -1;
+}
+
+float SlotParam::getDefaultValue() const
+{
+    const int sp = spec();
+    if (sp < 0) return 0.0f;
+    if (knob < 0) return 1.0f;   // a pedal you put on the board is on
+    return pedal::toNorm (pedal::kParams[sp], pedal::kParams[sp].def);
+}
+
+juce::String SlotParam::getName (int maximumStringLength) const
+{
+    const int t = type.load(), sp = spec();
+    juce::String n = "P" + juce::String (slot + 1) + " ";
+    if (t < 0 || t >= pedal::kNumModules) n << "(empty) " << (knob < 0 ? juce::String ("On") : juce::String (knob + 1));
+    else if (knob < 0) n << pedal::kModules[t].name << " On";
+    else if (sp < 0) n << pedal::kModules[t].name << " (unused " << (knob + 1) << ")";
+    else n << pedal::kModules[t].name << " " << pedal::kParams[sp].name;
+    return maximumStringLength > 0 ? n.substring (0, maximumStringLength) : n;
+}
+
+juce::String SlotParam::getText (float v, int) const
+{
+    const int sp = spec();
+    if (sp < 0) return "-";
+    if (knob < 0) return v > 0.5f ? "On" : "Off";
+    return valueText (pedal::kParams[sp], pedal::fromNorm (pedal::kParams[sp], v));
+}
+
+float SlotParam::getValueForText (const juce::String& text) const
+{
+    const int sp = spec();
+    if (sp < 0) return 0.0f;
+    const auto& s = pedal::kParams[sp];
+    if (knob < 0 || s.kind == pedal::kBool)
+        return text.trim().equalsIgnoreCase ("on") || text.getFloatValue() > 0.5f ? 1.0f : 0.0f;
+    if (s.kind == pedal::kChoice)
+    {
+        const auto list = juce::StringArray::fromTokens (s.choices, "|", "");
+        const int i = list.indexOf (text.trim(), true);
+        return pedal::toNorm (s, (float) (i >= 0 ? i : text.getIntValue()));
+    }
+    return pedal::toNorm (s, text.getFloatValue());
+}
+
+// ------------------------------------------------------------------ parameters
+
+static std::unique_ptr<juce::RangedAudioParameter> makeParam (const juce::String& id, const juce::String& name, const pedal::ParamSpec& s)
 {
     using namespace juce;
-    std::vector<std::unique_ptr<RangedAudioParameter>> params;
-    for (int i = 0; i < pedal::kNumParams; ++i)
+    const ParameterID pid { id, 1 };
+    switch (s.kind)
     {
-        const auto& s = pedal::kParams[i];
-        // automation names: "Delay Time", "Delay On", "Input"...
-        String name (s.name);
-        if (s.module >= 0)
+        case pedal::kBool:
+            return std::make_unique<AudioParameterBool> (pid, name, s.def > 0.5f);
+        case pedal::kChoice:
+            return std::make_unique<AudioParameterChoice> (pid, name, StringArray::fromTokens (s.choices, "|", ""), (int) s.def);
+        case pedal::kFloat:
+        default:
         {
-            const String mod (pedal::kModules[s.module].name);
-            name = i == pedal::kOnParam[s.module] ? mod + " On" : mod + " " + name;
-        }
-        else if (s.module == pedal::kSplitBlock) name = "Split " + name;
-        else if (s.module == pedal::kMergeBlock) name = "Merge " + name;
-        const ParameterID id { s.id, 1 };
-
-        switch (s.kind)
-        {
-            case pedal::kBool:
-                params.push_back (std::make_unique<AudioParameterBool> (id, name, s.def > 0.5f));
-                break;
-            case pedal::kChoice:
-                params.push_back (std::make_unique<AudioParameterChoice> (id, name, StringArray::fromTokens (s.choices, "|", ""),
-                                                                          (int) s.def));
-                break;
-            case pedal::kFloat:
-            default:
-            {
-                NormalisableRange<float> range (s.min, s.max);
-                if (s.centre > 0.0f) range.setSkewForCentre (s.centre);
-                params.push_back (std::make_unique<AudioParameterFloat> (id, name, range, s.def,
-                                                                         AudioParameterFloatAttributes().withLabel (s.unit)));
-            }
+            NormalisableRange<float> range (s.min, s.max);
+            if (s.centre > 0.0f) range.setSkewForCentre (s.centre);
+            // plain text with the unit ("-6.0 dB", "500 Hz"); JUCE's default shows 7 decimals
+            const auto* spec = &s;
+            return std::make_unique<AudioParameterFloat> (pid, name, range, s.def, AudioParameterFloatAttributes()
+                       .withStringFromValueFunction ([spec] (float v, int) { return valueText (*spec, v); }));
         }
     }
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout PedalForgeProcessor::createLayout()
+{
+    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+    // global controls keep their ids from the first version (saved projects and automation use them)
+    for (int i = 0; i < pedal::kNumParams; ++i)
+        if (pedal::kParams[i].module == -1)
+            params.push_back (makeParam (pedal::kParams[i].id, pedal::kParams[i].name, pedal::kParams[i]));
+    params.push_back (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "tuner", 1 }, "Tuner", false));
+    // pedal slots: on switch + generic knobs
+    for (int s = 0; s < pedal::kMaxSlots; ++s)
+        for (int k = -1; k < pedal::kSlotKnobs; ++k)
+            params.push_back (std::make_unique<SlotParam> (s, k, slotTypes[(size_t) s]));
+    // splits: the same controls for each
+    for (int j = 0; j < pedal::kMaxSplits; ++j)
+        for (int k = 0; k < pedal::kSplitParams; ++k)
+        {
+            const auto& s = pedal::kParams[pedal::kSplitFirst + k];
+            const juce::String name = juce::String (s.name).replace ("Split ", "");
+            params.push_back (makeParam (splitParamId (j, k), "Split " + juce::String (j + 1) + " " + name, s));
+        }
     return { params.begin(), params.end() };
 }
 
@@ -47,25 +130,238 @@ PedalForgeProcessor::PedalForgeProcessor()
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
+    for (auto& t : slotTypes) t.store (-1);
     for (int i = 0; i < pedal::kNumParams; ++i)
-        raw[(size_t) i] = apvts.getRawParameterValue (pedal::kParams[i].id);
-    setOrder (pedal::kDefaultOrder);
+        if (pedal::kParams[i].module == -1)
+            globalRaw[(size_t) i] = apvts.getRawParameterValue (pedal::kParams[i].id);
+    tunerParam = apvts.getRawParameterValue ("tuner");
+    for (int s = 0; s < pedal::kMaxSlots; ++s)
+        for (int k = -1; k < pedal::kSlotKnobs; ++k)
+            slotParams[(size_t) (s * (1 + pedal::kSlotKnobs) + k + 1)] = dynamic_cast<SlotParam*> (apvts.getParameter (slotParamId (s, k)));
+    for (int j = 0; j < pedal::kMaxSplits; ++j)
+        for (int k = 0; k < pedal::kSplitParams; ++k)
+            splitRaw[(size_t) (j * pedal::kSplitParams + k)] = apvts.getRawParameterValue (splitParamId (j, k));
+
     // register the VST3 loader explicitly (doesn't depend on what addDefaultFormats() decides for plugin builds)
    #if JUCE_PLUGINHOST_VST3
     pluginFormats.addFormat (new juce::VST3PluginFormat());
    #else
     #error "PedalForge's FX Loop needs JUCE_PLUGINHOST_VST3=1 (it's set in CMakeLists.txt): delete the build folder and build again"
    #endif
-    engine.setLoopHost (&hostedLoop);
+    for (int s = 0; s < pedal::kMaxSlots; ++s) engine.setLoopHost (s, &loops[(size_t) s]);
+    engine.slotMode = true;
+    defaultBoard();
 }
 
 PedalForgeProcessor::~PedalForgeProcessor()
 {
     cancelPendingUpdate();
-    loopWindow.reset();                      // the hosted plugin's window must go before the plugin itself
-    engine.setLoopHost (nullptr);
-    const juce::SpinLock::ScopedLockType sl (hostedLoop.lock);
-    hostedLoop.instance.reset();
+    for (auto& w : loopWindows) w.reset();   // the hosted plugins' windows must go before the plugins themselves
+    for (int s = 0; s < pedal::kMaxSlots; ++s)
+    {
+        engine.setLoopHost (s, nullptr);
+        const juce::SpinLock::ScopedLockType sl (loops[(size_t) s].lock);
+        loops[(size_t) s].instance.reset();
+    }
+}
+
+// ------------------------------------------------------------------ the board
+
+void PedalForgeProcessor::setParam (const juce::String& id, float value, bool normalised)
+{
+    if (auto* p = apvts.getParameter (id))
+        p->setValueNotifyingHost (normalised ? value : p->convertTo0to1 (value));
+}
+
+void PedalForgeProcessor::resetSlot (int slot, int type, bool on)
+{
+    setParam (slotParamId (slot, -1), on ? 1.0f : 0.0f, true);
+    const auto& tk = pedal::typeKnobs()[(size_t) type];
+    for (int k = 0; k < pedal::kSlotKnobs; ++k)
+        setParam (slotParamId (slot, k), k < tk.count ? pedal::toNorm (pedal::kParams[tk.param[k]], pedal::kParams[tk.param[k]].def) : 0.0f, true);
+}
+
+void PedalForgeProcessor::copySlot (int from, int to)
+{
+    for (int k = -1; k < pedal::kSlotKnobs; ++k)
+        setParam (slotParamId (to, k), slotParams[(size_t) (from * (1 + pedal::kSlotKnobs) + k + 1)]->getValue(), true);
+}
+
+void PedalForgeProcessor::applyBoard (board::Chain chain, const Types& types)
+{
+    // a slot only holds a pedal while it is on the board
+    const auto used = board::slotsIn (chain);
+    Types t = types;
+    for (int s = 0; s < pedal::kMaxSlots; ++s)
+        if (std::find (used.begin(), used.end(), s) == used.end()) t[(size_t) s] = -1;
+    for (int s = 0; s < pedal::kMaxSlots; ++s) slotTypes[(size_t) s].store (t[(size_t) s]);
+    engine.setBoard (chain, t);
+    juce::StringArray ts;
+    for (int v : t) ts.add (juce::String (v));
+    apvts.state.setProperty ("board", juce::String (board::format (engine.getBoard())), nullptr);
+    apvts.state.setProperty ("types", ts.joinIntoString (","), nullptr);
+    ++version;
+    updateHostDisplay (ChangeDetails().withParameterInfoChanged (true));   // the generic knobs' names changed
+    triggerAsyncUpdate();                                                    // an FX loop may have come or gone
+}
+
+static PedalForgeProcessor::Types typesNow (const std::array<std::atomic<int>, pedal::kMaxSlots>& a)
+{
+    PedalForgeProcessor::Types t;
+    for (size_t s = 0; s < t.size(); ++s) t[s] = a[s].load();
+    return t;
+}
+
+int PedalForgeProcessor::addPedal (int type, const board::ChainPath& path, int index)
+{
+    if (! juce::isPositiveAndBelow (type, (int) pedal::kNumModules)) return -1;
+    auto c = getBoard();
+    const int s = board::freeSlot (c);
+    if (s < 0) return -1;
+    if (! board::insertNode (c, path, index, board::Node::pedal (s)))
+        c.push_back (board::Node::pedal (s));
+    auto t = typesNow (slotTypes);
+    t[(size_t) s] = type;
+    slotTypes[(size_t) s].store (type);
+    resetSlot (s, type, true);
+    applyBoard (c, t);
+    return s;
+}
+
+int PedalForgeProcessor::duplicatePedal (int slot)
+{
+    const int type = slotType (slot);
+    if (type < 0) return -1;
+    auto c = getBoard();
+    board::ChainPath p; int idx = -1;
+    if (! board::locate (c, slot, -1, p, idx)) return -1;
+    const int s = board::freeSlot (c);
+    if (s < 0) return -1;
+    board::insertNode (c, p, idx + 1, board::Node::pedal (s));
+    auto t = typesNow (slotTypes);
+    t[(size_t) s] = type;
+    slotTypes[(size_t) s].store (type);
+    copySlot (slot, s);
+    applyBoard (c, t);
+    if (type == pedal::mLoop && hasLoopPlugin (slot))   // same plugin, same settings
+    {
+        juce::MemoryBlock state;
+        {
+            const juce::SpinLock::ScopedLockType sl (loops[(size_t) slot].lock);
+            if (loops[(size_t) slot].instance != nullptr) loops[(size_t) slot].instance->getStateInformation (state);
+        }
+        loadLoopPlugin (s, loops[(size_t) slot].desc, &state);
+    }
+    return s;
+}
+
+void PedalForgeProcessor::removePedal (int slot)
+{
+    if (slotType (slot) == pedal::mLoop) unloadLoopPlugin (slot);
+    if (learnSlot == slot && isLearning()) stopLearn();
+    auto c = getBoard();
+    board::removeSlot (c, slot);
+    auto t = typesNow (slotTypes);
+    t[(size_t) slot] = -1;
+    applyBoard (c, t);
+}
+
+int PedalForgeProcessor::addSplit (const board::ChainPath& path, int index)
+{
+    auto c = getBoard();
+    const int j = board::freeSplit (c);
+    if (j < 0 || path.size() >= 3) return -1;   // splits inside splits, 3 deep at most (it has to fit on screen)
+    board::Node n; n.split = j;
+    if (! board::insertNode (c, path, index, n)) return -1;
+    for (int k = 0; k < pedal::kSplitParams; ++k)
+        setParam (splitParamId (j, k), pedal::kParams[pedal::kSplitFirst + k].def, false);
+    applyBoard (c, typesNow (slotTypes));
+    return j;
+}
+
+void PedalForgeProcessor::removeSplit (int split)
+{
+    auto c = getBoard();
+    if (board::dissolveSplit (c, split)) applyBoard (c, typesNow (slotTypes));
+}
+
+void PedalForgeProcessor::wrapInSplit (int slot, int side)
+{
+    auto c = getBoard();
+    board::ChainPath p; int idx = -1;
+    const int j = board::freeSplit (c);
+    if (j < 0 || ! board::locate (c, slot, -1, p, idx) || p.size() >= 3) return;
+    board::Node pedalNode;
+    board::takeNode (c, p, idx, pedalNode);
+    board::Node sp; sp.split = j;
+    (side == 0 ? sp.a : sp.b).push_back (pedalNode);
+    board::insertNode (c, p, idx, sp);
+    for (int k = 0; k < pedal::kSplitParams; ++k)
+        setParam (splitParamId (j, k), pedal::kParams[pedal::kSplitFirst + k].def, false);
+    applyBoard (c, typesNow (slotTypes));
+}
+
+bool PedalForgeProcessor::moveNode (const board::ChainPath& fromPath, int fromIndex, const board::ChainPath& toPath, int toIndex)
+{
+    auto c = getBoard();
+    if (! board::moveNode (c, fromPath, fromIndex, toPath, toIndex) || board::depth (c) > 3) return false;
+    applyBoard (c, typesNow (slotTypes));
+    return true;
+}
+
+bool PedalForgeProcessor::setChain (const board::Chain& c)
+{
+    if (board::depth (c) > 3) return false;
+    const auto before = board::splitsIn (getBoard());
+    for (int j : board::splitsIn (c))
+        if (std::find (before.begin(), before.end(), j) == before.end())
+            for (int k = 0; k < pedal::kSplitParams; ++k)
+                setParam (splitParamId (j, k), pedal::kParams[pedal::kSplitFirst + k].def, false);
+    applyBoard (c, typesNow (slotTypes));
+    return true;
+}
+
+juce::String PedalForgeProcessor::paramIdFor (int slot, int p) const
+{
+    const int t = slotType (slot);
+    if (t < 0) return {};
+    if (p == pedal::kOnParam[t]) return slotParamId (slot, -1);
+    const int k = pedal::knobOf (t, p);
+    return k < 0 ? juce::String() : slotParamId (slot, k);
+}
+
+void PedalForgeProcessor::slotValues (int slot, float* out) const
+{
+    pedal::defaultParams (out);
+    const int t = slotType (slot);
+    if (t < 0) return;
+    float norm[1 + pedal::kSlotKnobs];
+    for (int k = 0; k <= pedal::kSlotKnobs; ++k) norm[k] = slotParams[(size_t) (slot * (1 + pedal::kSlotKnobs) + k)]->getValue();
+    pedal::slotToParams (t, norm, out);
+}
+
+void PedalForgeProcessor::splitValues (int split, float* out) const
+{
+    pedal::defaultParams (out);
+    for (int k = 0; k < pedal::kSplitParams; ++k) out[pedal::kSplitFirst + k] = splitRaw[(size_t) (split * pedal::kSplitParams + k)]->load();
+}
+
+void PedalForgeProcessor::defaultBoard()
+{
+    for (auto& t : slotTypes) t.store (-1);
+    Types t; t.fill (-1);
+    board::Chain c;
+    int s = 0;
+    for (int type : { (int) pedal::mLoop, (int) pedal::mDelay, (int) pedal::mReverb })
+    {
+        t[(size_t) s] = type; slotTypes[(size_t) s].store (type);
+        resetSlot (s, type, true);
+        c.push_back (board::Node::pedal (s++));
+    }
+    for (int j = 0; j < pedal::kMaxSplits; ++j)
+        for (int k = 0; k < pedal::kSplitParams; ++k)
+            setParam (splitParamId (j, k), pedal::kParams[pedal::kSplitFirst + k].def, false);
+    applyBoard (c, t);
 }
 
 // ------------------------------------------------------------------ FX loop hosting
@@ -132,7 +428,7 @@ juce::Array<juce::File> PedalForgeProcessor::findLoopPlugins() const
     return found;
 }
 
-juce::String PedalForgeProcessor::loadLoopPlugin (const juce::File& vst3, const juce::MemoryBlock* state)
+juce::String PedalForgeProcessor::loadLoopPlugin (int slot, const juce::File& vst3, const juce::MemoryBlock* state)
 {
     if (vst3.getFileName().containsIgnoreCase ("PedalForge"))
         return "PedalForge can't load itself into its own loop";
@@ -147,13 +443,15 @@ juce::String PedalForgeProcessor::loadLoopPlugin (const juce::File& vst3, const 
                + juce::String (pluginFormats.getNumFormats()) + ")";
     for (auto* t : types)                       // prefer an effect over an instrument
         if (! t->isInstrument)
-            return loadLoopPlugin (*t, state);
-    return loadLoopPlugin (*types[0], state);
+            return loadLoopPlugin (slot, *t, state);
+    return loadLoopPlugin (slot, *types[0], state);
 }
 
-juce::String PedalForgeProcessor::loadLoopPlugin (const juce::PluginDescription& desc, const juce::MemoryBlock* state)
+juce::String PedalForgeProcessor::loadLoopPlugin (int slot, const juce::PluginDescription& desc, const juce::MemoryBlock* state)
 {
     jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (! juce::isPositiveAndBelow (slot, pedal::kMaxSlots)) return "No such pedal";
+    auto& lp = loops[(size_t) slot];
     juce::String error;
     const double sr = getSampleRate() > 0 ? getSampleRate() : 48000.0;
     const int bs = juce::jmax (32, getBlockSize() > 0 ? getBlockSize() : 512);
@@ -171,33 +469,35 @@ juce::String PedalForgeProcessor::loadLoopPlugin (const juce::PluginDescription&
     if (state != nullptr && state->getSize() > 0)
         inst->setStateInformation (state->getData(), (int) state->getSize());
 
-    loopWindow.reset();
+    loopWindows[(size_t) slot].reset();
     {
-        const juce::SpinLock::ScopedLockType sl (hostedLoop.lock);
-        std::swap (hostedLoop.instance, inst);
-        hostedLoop.latency.store (hostedLoop.instance->getLatencySamples());
+        const juce::SpinLock::ScopedLockType sl (lp.lock);
+        std::swap (lp.instance, inst);
+        lp.latency.store (lp.instance->getLatencySamples());
     }
-    hostedLoop.prepare (sr, bs);
+    lp.prepare (sr, bs);
     if (inst != nullptr) inst->releaseResources();      // the previous plugin, freed at the end of this scope
-    loopDesc = desc;
-    loopPresetName = {};
-    loopLoaded.store (true);
+    lp.desc = desc;
+    lp.presetName = {};
+    lp.loaded.store (true);
     handleAsyncUpdate();
     return {};
 }
 
-void PedalForgeProcessor::unloadLoopPlugin()
+void PedalForgeProcessor::unloadLoopPlugin (int slot)
 {
-    loopWindow.reset();
+    if (! juce::isPositiveAndBelow (slot, pedal::kMaxSlots)) return;
+    auto& lp = loops[(size_t) slot];
+    loopWindows[(size_t) slot].reset();
     std::unique_ptr<juce::AudioPluginInstance> old;
     {
-        const juce::SpinLock::ScopedLockType sl (hostedLoop.lock);
-        std::swap (old, hostedLoop.instance);
-        hostedLoop.latency.store (0);
+        const juce::SpinLock::ScopedLockType sl (lp.lock);
+        std::swap (old, lp.instance);
+        lp.latency.store (0);
     }
-    loopLoaded.store (false);
-    loopDesc = {};
-    loopPresetName = {};
+    lp.loaded.store (false);
+    lp.desc = {};
+    lp.presetName = {};
     handleAsyncUpdate();
 }
 
@@ -205,21 +505,22 @@ void PedalForgeProcessor::unloadLoopPlugin()
 // Two kinds: the hosted plugin's own programs (if it has any), and snapshots you save here. A snapshot is the
 // plugin's complete state (for TONE3000: the model, IR and every knob), stored as a file per preset in
 //   Linux:   ~/.config/PedalForge/LoopPresets/<plugin>/
-//   Windows: %APPDATA%\PedalForge\LoopPresets\<plugin>\
+//   Windows: %APPDATA%\PedalForge\LoopPresets\<plugin>\ (folder)
 //   macOS:   ~/Library/PedalForge/LoopPresets/<plugin>/
 // Loading a preset doesn't lock the audio: VST3 plugins accept state changes while they play (hosts do this
 // all the time), so the amp keeps sounding instead of dropping to the clean signal.
-juce::File PedalForgeProcessor::loopPresetFolder() const
+juce::File PedalForgeProcessor::loopPresetFolder (int slot) const
 {
     const auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+    const auto& name = loops[(size_t) slot].desc.name;
     return base.getChildFile ("PedalForge").getChildFile ("LoopPresets")
-               .getChildFile (juce::File::createLegalFileName (loopDesc.name.isNotEmpty() ? loopDesc.name : "Unknown"));
+               .getChildFile (juce::File::createLegalFileName (name.isNotEmpty() ? name : "Unknown"));
 }
 
-juce::StringArray PedalForgeProcessor::getLoopPrograms() const
+juce::StringArray PedalForgeProcessor::getLoopPrograms (int slot) const
 {
     juce::StringArray out;
-    if (auto* p = hostedLoop.instance.get())
+    if (auto* p = loops[(size_t) slot].instance.get())
         for (int i = 0; i < p->getNumPrograms(); ++i)
         {
             auto n = p->getProgramName (i).trim();
@@ -229,91 +530,96 @@ juce::StringArray PedalForgeProcessor::getLoopPrograms() const
     return out;
 }
 
-void PedalForgeProcessor::setLoopProgram (int index)
+void PedalForgeProcessor::setLoopProgram (int slot, int index)
 {
-    if (auto* p = hostedLoop.instance.get())
+    if (auto* p = loops[(size_t) slot].instance.get())
         if (juce::isPositiveAndBelow (index, p->getNumPrograms()))
         {
             p->setCurrentProgram (index);
-            loopPresetName = getLoopPrograms()[index];
-            afterLoopStateChange();
+            loops[(size_t) slot].presetName = getLoopPrograms (slot)[index];
+            afterLoopStateChange (slot);
         }
 }
 
-juce::StringArray PedalForgeProcessor::getLoopSnapshots() const
+juce::StringArray PedalForgeProcessor::getLoopSnapshots (int slot) const
 {
     juce::StringArray out;
-    if (! hasLoopPlugin()) return out;
-    for (const auto& f : loopPresetFolder().findChildFiles (juce::File::findFiles, false, "*.pfloop"))
+    if (! hasLoopPlugin (slot)) return out;
+    for (const auto& f : loopPresetFolder (slot).findChildFiles (juce::File::findFiles, false, "*.pfloop"))
         out.add (f.getFileNameWithoutExtension());
     out.sortNatural();
     return out;
 }
 
-juce::String PedalForgeProcessor::saveLoopSnapshot (const juce::String& name)
+juce::String PedalForgeProcessor::saveLoopSnapshot (int slot, const juce::String& name)
 {
-    auto* p = hostedLoop.instance.get();
+    auto* p = loops[(size_t) slot].instance.get();
     if (p == nullptr) return "No plugin in the loop";
     const auto clean = juce::File::createLegalFileName (name.trim());
     if (clean.isEmpty()) return "Give the preset a name";
     juce::MemoryBlock mb;
     p->getStateInformation (mb);
-    auto dir = loopPresetFolder();
+    auto dir = loopPresetFolder (slot);
     if (! dir.createDirectory()) return "Couldn't create " + dir.getFullPathName();
     if (! dir.getChildFile (clean + ".pfloop").replaceWithData (mb.getData(), mb.getSize()))
         return "Couldn't write the preset file";
-    loopPresetName = clean;
+    loops[(size_t) slot].presetName = clean;
     return {};
 }
 
-juce::String PedalForgeProcessor::loadLoopSnapshot (const juce::String& name)
+juce::String PedalForgeProcessor::loadLoopSnapshot (int slot, const juce::String& name)
 {
-    auto* p = hostedLoop.instance.get();
+    auto* p = loops[(size_t) slot].instance.get();
     if (p == nullptr) return "No plugin in the loop";
     juce::MemoryBlock mb;
-    if (! loopPresetFolder().getChildFile (name + ".pfloop").loadFileAsData (mb) || mb.getSize() == 0)
+    if (! loopPresetFolder (slot).getChildFile (name + ".pfloop").loadFileAsData (mb) || mb.getSize() == 0)
         return "Couldn't read the preset " + name;
     p->setStateInformation (mb.getData(), (int) mb.getSize());
-    loopPresetName = name;
-    afterLoopStateChange();
+    loops[(size_t) slot].presetName = name;
+    afterLoopStateChange (slot);
     return {};
 }
 
-void PedalForgeProcessor::deleteLoopSnapshot (const juce::String& name)
+void PedalForgeProcessor::deleteLoopSnapshot (int slot, const juce::String& name)
 {
-    loopPresetFolder().getChildFile (name + ".pfloop").deleteFile();
-    if (loopPresetName == name) loopPresetName = {};
+    loopPresetFolder (slot).getChildFile (name + ".pfloop").deleteFile();
+    if (loops[(size_t) slot].presetName == name) loops[(size_t) slot].presetName = {};
 }
 
-void PedalForgeProcessor::afterLoopStateChange()
+void PedalForgeProcessor::afterLoopStateChange (int slot)
 {
-    if (auto* p = hostedLoop.instance.get())
-        hostedLoop.latency.store (p->getLatencySamples());
+    if (auto* p = loops[(size_t) slot].instance.get())
+        loops[(size_t) slot].latency.store (p->getLatencySamples());
     handleAsyncUpdate();
-    if (loopWindow != nullptr) loopWindow->repaint();
+    if (loopWindows[(size_t) slot] != nullptr) loopWindows[(size_t) slot]->repaint();
 }
 
-void PedalForgeProcessor::showLoopWindow()
+void PedalForgeProcessor::showLoopWindow (int slot)
 {
-    if (hostedLoop.instance == nullptr)
+    auto& lp = loops[(size_t) slot];
+    if (lp.instance == nullptr)
         return;
-    if (loopWindow == nullptr)
+    auto& w = loopWindows[(size_t) slot];
+    if (w == nullptr)
     {
-        auto* ed = hostedLoop.instance->createEditorIfNeeded();
+        auto* ed = lp.instance->createEditorIfNeeded();
         if (ed == nullptr)
-            ed = new juce::GenericAudioProcessorEditor (*hostedLoop.instance);
-        loopWindow = std::make_unique<LoopWindow> ("FX Loop: " + loopDesc.name, ed);
+            ed = new juce::GenericAudioProcessorEditor (*lp.instance);
+        w = std::make_unique<LoopWindow> ("FX Loop P" + juce::String (slot + 1) + ": " + lp.desc.name, ed);
     }
-    loopWindow->setVisible (true);
-    loopWindow->toFront (true);
+    w->setVisible (true);
+    w->toFront (true);
 }
 
 void PedalForgeProcessor::handleAsyncUpdate()
 {
+    engine.collectGarbage();
     const int lat = engine.latency();
     reportedLatency.store (lat);
     setLatencySamples (lat);
 }
+
+// ------------------------------------------------------------------ audio
 
 bool PedalForgeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -327,8 +633,8 @@ bool PedalForgeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) co
 void PedalForgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     for (int i = 0; i < pedal::kNumParams; ++i)
-        engine.params[i] = raw[(size_t) i]->load();
-    hostedLoop.prepare (sampleRate, samplesPerBlock);
+        if (globalRaw[(size_t) i] != nullptr) engine.params[i] = globalRaw[(size_t) i]->load();
+    for (auto& lp : loops) lp.prepare (sampleRate, samplesPerBlock);
     engine.prepare (sampleRate, samplesPerBlock);
     monoScratch.setSize (1, juce::jmax (1, samplesPerBlock));
     setLatencySamples (engine.latency());
@@ -342,7 +648,15 @@ void PedalForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const int inCh = getTotalNumInputChannels(), outCh = getTotalNumOutputChannels();
 
     for (int i = 0; i < pedal::kNumParams; ++i)
-        engine.params[i] = raw[(size_t) i]->load();
+        if (globalRaw[(size_t) i] != nullptr) engine.params[i] = globalRaw[(size_t) i]->load();
+    for (int s = 0; s < pedal::kMaxSlots; ++s)
+        if (slotTypes[(size_t) s].load (std::memory_order_relaxed) >= 0)
+            for (int k = 0; k <= pedal::kSlotKnobs; ++k)
+                engine.slotVals[s][k] = slotParams[(size_t) (s * (1 + pedal::kSlotKnobs) + k)]->getValue();
+    for (int j = 0; j < pedal::kMaxSplits; ++j)
+        for (int k = 0; k < pedal::kSplitParams; ++k)
+            engine.splitVals[j][k] = splitRaw[(size_t) (j * pedal::kSplitParams + k)]->load();
+    engine.tunerMute.store (tunerParam->load() > 0.5f && tunerMutes.load());
 
     double bpm = 120.0;
     if (auto* ph = getPlayHead())
@@ -367,126 +681,67 @@ void PedalForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
 
     engine.process (L, R, n, bpm);
     if (engine.latency() != reportedLatency.load())
-        triggerAsyncUpdate();   // the hosted plugin changed its latency
+        triggerAsyncUpdate();   // a hosted plugin changed its latency
 
     if (outCh < 2)   // mono out: fold the stereo effects back down
         for (int i = 0; i < n; ++i)
             L[i] = 0.5f * (L[i] + R[i]);
 }
 
-void PedalForgeProcessor::setOrder (const std::array<int, pedal::kNumModules>& order)
+void PedalForgeProcessor::setTunerOn (bool on)
 {
-    setLayout (order, getLanes());
+    setParam ("tuner", on ? 1.0f : 0.0f, true);
 }
 
-void PedalForgeProcessor::setLayout (const pedal::Engine::Order& order, const pedal::Engine::Lanes& lanes)
+void PedalForgeProcessor::setTunerSetting (const juce::Identifier& id, const juce::var& v)
 {
-    engine.setLayout (order, lanes);
-    juce::StringArray s, l;
-    for (int m : order) s.add (juce::String (m));
-    for (int v : lanes) l.add (juce::String (v));
-    apvts.state.setProperty ("order", s.joinIntoString (","), nullptr);
-    apvts.state.setProperty ("lanes", l.joinIntoString (","), nullptr);
+    apvts.state.setProperty (id, v, nullptr);
+    if (id.toString() == "tunerMute") tunerMutes.store ((bool) v);
 }
 
-std::array<std::vector<int>, 4> PedalForgeProcessor::getLaneLists() const
-{
-    std::array<std::vector<int>, 4> out;
-    const auto lanes = getLanes();
-    for (int m : getOrder())
-        if (juce::isPositiveAndBelow (m, (int) pedal::kNumModules))
-            out[(size_t) lanes[(size_t) m]].push_back (m);
-    return out;
-}
-
-void PedalForgeProcessor::moveModule (int module, int lane, int indexInLane)
-{
-    auto lists = getLaneLists();
-    for (auto& l : lists) l.erase (std::remove (l.begin(), l.end(), module), l.end());
-    auto& dst = lists[(size_t) juce::jlimit (0, 3, lane)];
-    dst.insert (dst.begin() + juce::jlimit (0, (int) dst.size(), indexInLane), module);
-    setLaneLists (lists);
-}
-
-void PedalForgeProcessor::moveToNewPath (int module, int lane, int splitAt)
-{
-    // no paths yet: the first splitAt pedals of the chain stay before the split, the rest go after the merge
-    auto lists = getLaneLists();
-    std::vector<int> main;
-    for (int ln : { pedal::kLanePre, pedal::kLaneA, pedal::kLaneB, pedal::kLanePost })
-        for (int m : lists[(size_t) ln]) if (m != module) main.push_back (m);
-    for (auto& l : lists) l.clear();
-    splitAt = juce::jlimit (0, (int) main.size(), splitAt);
-    lists[pedal::kLanePre].assign (main.begin(), main.begin() + splitAt);
-    lists[pedal::kLanePost].assign (main.begin() + splitAt, main.end());
-    lists[(size_t) (lane == pedal::kLaneA ? pedal::kLaneA : pedal::kLaneB)].push_back (module);
-    setLaneLists (lists);
-}
-
-void PedalForgeProcessor::moveToLane (int module, int lane)
-{
-    if (! hasParallelPaths() && (lane == pedal::kLaneA || lane == pedal::kLaneB))
-    {
-        const auto o = getOrder();
-        moveToNewPath (module, lane, (int) (std::find (o.begin(), o.end(), module) - o.begin()));
-        return;
-    }
-    const auto lists = getLaneLists();
-    moveModule (module, lane, lane == pedal::kLanePost ? 0 : (int) lists[(size_t) lane].size());
-}
-
-void PedalForgeProcessor::setLaneLists (std::array<std::vector<int>, 4> lists)
-{
-    // with both paths empty there's nothing to split: it's one plain chain again
-    if (lists[pedal::kLaneA].empty() && lists[pedal::kLaneB].empty())
-    {
-        lists[pedal::kLanePre].insert (lists[pedal::kLanePre].end(), lists[pedal::kLanePost].begin(), lists[pedal::kLanePost].end());
-        lists[pedal::kLanePost].clear();
-    }
-    pedal::Engine::Order order {};
-    pedal::Engine::Lanes lanes {};
-    size_t k = 0;
-    for (int ln = 0; ln < 4; ++ln)
-        for (int m : lists[(size_t) ln]) { order[k++] = m; lanes[(size_t) m] = ln; }
-    setLayout (order, lanes);
-}
-
-void PedalForgeProcessor::moveModule (int module, int newIndex)
-{
-    auto order = getOrder();
-    std::vector<int> v (order.begin(), order.end());
-    v.erase (std::remove (v.begin(), v.end(), module), v.end());
-    newIndex = juce::jlimit (0, (int) v.size(), newIndex);
-    v.insert (v.begin() + newIndex, module);
-    std::copy (v.begin(), v.end(), order.begin());
-    setOrder (order);
-}
+// ------------------------------------------------------------------ harmonizer
 
 juce::String PedalForgeProcessor::pollLearn()
 {
     if (engine.learnState.load() != 2)
         return {};
     engine.learnState.store (0);
+    if (slotType (learnSlot) != pedal::mHarm) return {};
     static const char* names[12] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     const int key = engine.learnedKey.load(), minor = engine.learnedMinor.load();
-    auto set = [this] (const char* id, float v)
-    {
-        if (auto* p = apvts.getParameter (id)) p->setValueNotifyingHost (p->convertTo0to1 (v));
-    };
-    set ("hmKey", (float) key);
-    const int mode = (int) apvts.getRawParameterValue ("hmMode")->load();
-    if (minor == 1 && ! pedal::scaleIsMinor (mode)) set ("hmMode", 5.0f);        // switch to natural minor
-    if (minor == 0 && (pedal::scaleIsMinor (mode) || mode == 12)) set ("hmMode", 0.0f);   // switch to major
+    auto set = [this] (int p, float v) { setParam (paramIdFor (learnSlot, p), pedal::toNorm (pedal::kParams[p], v), true); };
+    set (pedal::pHmKey, (float) key);
+    float v[pedal::kNumParams];
+    slotValues (learnSlot, v);
+    const int mode = (int) v[pedal::pHmMode];
+    if (minor == 1 && ! pedal::scaleIsMinor (mode)) set (pedal::pHmMode, 5.0f);        // switch to natural minor
+    if (minor == 0 && (pedal::scaleIsMinor (mode) || mode == 12)) set (pedal::pHmMode, 0.0f);   // switch to major
     if (minor < 0)
         return "Learned root: " + juce::String (names[key]) + " (scale unchanged)";
     return "Learned key: " + juce::String (names[key]) + (minor ? " minor" : " major");
 }
+
+int PedalForgeProcessor::detectedNote (int slot) const
+{
+    if (auto* h = dynamic_cast<pedal::Harmonizer*> (engine.module (slot))) return h->detected.load();
+    return -1;
+}
+
+int PedalForgeProcessor::harmonySemis (int slot, int voice) const
+{
+    if (auto* h = dynamic_cast<pedal::Harmonizer*> (engine.module (slot))) return h->targetSemis[voice].load();
+    return -999;
+}
+
+// ------------------------------------------------------------------ presets
 
 const juce::String PedalForgeProcessor::getProgramName (int index)
 {
     return juce::isPositiveAndBelow (index, pedal::kNumPresets) ? juce::String (pedal::kPresets[index].name) : juce::String();
 }
 
+// A preset builds a new board from its pedals (the ones it switches on or places on a path), in its order.
+// The FX Loop pedals stay as they are, with their plugins: changing pedal presets never removes your amp.
 void PedalForgeProcessor::setCurrentProgram (int index)
 {
     if (! juce::isPositiveAndBelow (index, pedal::kNumPresets))
@@ -494,73 +749,163 @@ void PedalForgeProcessor::setCurrentProgram (int index)
     currentPreset = index;
     const auto& pr = pedal::kPresets[index];
 
-    auto set = [this] (int i, float v)
-    {
-        if (auto* p = apvts.getParameter (pedal::kParams[i].id))
-            p->setValueNotifyingHost (p->convertTo0to1 (v));
-    };
-    // everything back to default with all pedals off (input/output/trails are kept)
-    // (the FX loop and its plugin stay as they are: changing pedal presets never removes your amp)
-    for (int i = 0; i < pedal::kNumParams; ++i)
-        if (pedal::kParams[i].module != -1 && pedal::kParams[i].module != pedal::mLoop)
-            set (i, pedal::kParams[i].def);
-    for (int m = 0; m < pedal::kNumModules; ++m)
-        if (m != pedal::mLoop)
-            set (pedal::kOnParam[m], 0.0f);
-
-    pedal::Engine::Lanes lanes {};   // the FX loop goes back into the main chain (a lone amp on a path would sit next to a dry path)
+    std::map<juce::String, float> vals;
+    std::vector<int> pathA, pathB;
     for (const auto& tok : juce::StringArray::fromTokens (pr.settings, " ", ""))
     {
-        const auto key = tok.upToFirstOccurrenceOf ("=", false, false);
+        const auto key = tok.upToFirstOccurrenceOf ("=", false, false), val = tok.fromFirstOccurrenceOf ("=", false, false);
         if (key == "pathA" || key == "pathB")
+            for (const auto& m : juce::StringArray::fromTokens (val, ",", ""))
+                (key == "pathA" ? pathA : pathB).push_back (m.getIntValue());
+        else vals[key] = val.getFloatValue();
+    }
+    auto has = [] (const std::vector<int>& v, int m) { return std::find (v.begin(), v.end(), m) != v.end(); };
+
+    auto t = typesNow (slotTypes);
+    std::vector<int> loopSlots;
+    for (int s : board::slotsIn (getBoard()))
+        if (t[(size_t) s] == pedal::mLoop) loopSlots.push_back (s);
+        else t[(size_t) s] = -1;
+
+    board::Chain pre, a, b, post;
+    bool seenPath = false;
+    for (int m : pr.order)
+    {
+        if (m == pedal::mLoop)
         {
-            for (const auto& m : juce::StringArray::fromTokens (tok.fromFirstOccurrenceOf ("=", false, false), ",", ""))
-                if (juce::isPositiveAndBelow (m.getIntValue(), (int) pedal::kNumModules) && m.getIntValue() != pedal::mLoop)
-                    lanes[(size_t) m.getIntValue()] = key == "pathA" ? pedal::kLaneA : pedal::kLaneB;
+            for (int s : loopSlots) (seenPath ? post : pre).push_back (board::Node::pedal (s));
             continue;
         }
-        const int idx = pedal::paramIndex (tok.upToFirstOccurrenceOf ("=", false, false).toStdString());
-        if (idx >= 0)
-            set (idx, tok.fromFirstOccurrenceOf ("=", false, false).getFloatValue());
+        const bool inA = has (pathA, m), inB = has (pathB, m);
+        const auto onIt = vals.find (pedal::kParams[pedal::kOnParam[m]].id);
+        const bool on = onIt != vals.end() && onIt->second > 0.5f;
+        if (! on && ! inA && ! inB) continue;
+        int s = -1;
+        for (int i = 0; i < pedal::kMaxSlots && s < 0; ++i) if (t[(size_t) i] < 0) s = i;
+        if (s < 0) break;
+        t[(size_t) s] = m;
+        slotTypes[(size_t) s].store (m);
+        resetSlot (s, m, on);
+        for (const auto& [id, v] : vals)
+        {
+            const int p = pedal::paramIndex (id.toStdString());
+            if (p >= 0 && pedal::kParams[p].module == m && p != pedal::kOnParam[m])
+                setParam (slotParamId (s, pedal::knobOf (m, p)), pedal::toNorm (pedal::kParams[p], v), true);
+        }
+        if (inA || inB) { (inA ? a : b).push_back (board::Node::pedal (s)); seenPath = true; }
+        else (seenPath ? post : pre).push_back (board::Node::pedal (s));
     }
-    // apply the preset's order, but keep the FX loop at the position the user gave it
-    auto order = pr.order;
-    const auto current = getOrder();
-    const int loopSlot = (int) (std::find (current.begin(), current.end(), (int) pedal::mLoop) - current.begin());
-    std::vector<int> v;
-    for (int m : order) if (m != pedal::mLoop) v.push_back (m);
-    v.insert (v.begin() + juce::jlimit (0, (int) v.size(), loopSlot), pedal::mLoop);
-    std::copy (v.begin(), v.end(), order.begin());
-    // pedals after the paths go to Post, before them stay Pre (keeps the chain reading left to right)
-    bool seenPath = false;
-    for (int m : order)
+    board::Chain c = pre;
+    if (! a.empty() || ! b.empty())
     {
-        if (lanes[(size_t) m] == pedal::kLaneA || lanes[(size_t) m] == pedal::kLaneB) seenPath = true;
-        else if (seenPath && m != pedal::mLoop) lanes[(size_t) m] = pedal::kLanePost;
+        board::Node sp; sp.split = 0; sp.a = a; sp.b = b;
+        c.push_back (sp);
+        for (int k = 0; k < pedal::kSplitParams; ++k)
+        {
+            const auto& spec = pedal::kParams[pedal::kSplitFirst + k];
+            const auto it = vals.find (spec.id);
+            setParam (splitParamId (0, k), it != vals.end() ? it->second : spec.def, false);
+        }
     }
-    setLayout (order, lanes);
+    for (auto& n : post) c.push_back (n);
+    applyBoard (c, t);
 }
+
+// ------------------------------------------------------------------ state
 
 void PedalForgeProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
-    state.removeChild (state.getChildWithName ("LOOP"), nullptr);
-    if (loopLoaded.load())
+    for (int i = state.getNumChildren(); --i >= 0;)
+        if (state.getChild (i).hasType ("LOOP")) state.removeChild (i, nullptr);
+    for (int s = 0; s < pedal::kMaxSlots; ++s)
     {
+        auto& lp = loops[(size_t) s];
+        if (! lp.loaded.load()) continue;
         juce::MemoryBlock plugState;
         {
-            const juce::SpinLock::ScopedLockType sl (hostedLoop.lock);
-            if (hostedLoop.instance != nullptr) hostedLoop.instance->getStateInformation (plugState);
+            const juce::SpinLock::ScopedLockType sl (lp.lock);
+            if (lp.instance != nullptr) lp.instance->getStateInformation (plugState);
         }
         juce::ValueTree loop ("LOOP");
-        if (auto xml = loopDesc.createXml())
+        loop.setProperty ("slot", s, nullptr);
+        if (auto xml = lp.desc.createXml())
             loop.setProperty ("desc", xml->toString(), nullptr);
         loop.setProperty ("state", plugState.toBase64Encoding(), nullptr);
-        loop.setProperty ("preset", loopPresetName, nullptr);
+        loop.setProperty ("preset", lp.presetName, nullptr);
         state.appendChild (loop, nullptr);
     }
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
+}
+
+// Projects saved by the first version had one pedal of each type with its own parameter ids ("dlTime"...),
+// a chain order and a lane per pedal. They become a board with the same pedals, order, paths and settings.
+// (Automation recorded on those old ids doesn't carry over: the controls are generic slot knobs now.)
+void PedalForgeProcessor::migrateOldSession (const juce::ValueTree& old)
+{
+    std::map<juce::String, float> vals;
+    for (int i = 0; i < old.getNumChildren(); ++i)
+    {
+        const auto c = old.getChild (i);
+        if (c.hasType ("PARAM")) vals[c.getProperty ("id").toString()] = (float) c.getProperty ("value");
+    }
+    // the chain order (missing pedals go in at their place in the default order, as the old version did)
+    std::vector<int> order;
+    for (const auto& tok : juce::StringArray::fromTokens (old.getProperty ("order").toString(), ",", ""))
+    {
+        const int m = tok.getIntValue();
+        if (juce::isPositiveAndBelow (m, (int) pedal::kNumModules) && std::find (order.begin(), order.end(), m) == order.end())
+            order.push_back (m);
+    }
+    for (size_t di = 0; di < pedal::kDefaultOrder.size(); ++di)
+    {
+        const int m = pedal::kDefaultOrder[di];
+        if (std::find (order.begin(), order.end(), m) != order.end()) continue;
+        auto at = order.end();
+        for (size_t later = di + 1; later < pedal::kDefaultOrder.size() && at == order.end(); ++later)
+            at = std::find (order.begin(), order.end(), pedal::kDefaultOrder[later]);
+        order.insert (at, m);
+    }
+    pedal::Engine::Lanes lanes {};
+    const auto lt = juce::StringArray::fromTokens (old.getProperty ("lanes").toString(), ",", "");
+    for (int m = 0; m < (int) pedal::kNumModules && m < lt.size(); ++m) lanes[(size_t) m] = juce::jlimit (0, 3, lt[m].getIntValue());
+
+    Types t; t.fill (-1);
+    board::Chain pre, a, b, post;
+    for (size_t i = 0; i < order.size(); ++i)
+    {
+        const int m = order[i], s = (int) i;
+        t[(size_t) s] = m;
+        slotTypes[(size_t) s].store (m);
+        auto get = [&] (int p) { const auto it = vals.find (pedal::kParams[p].id); return it != vals.end() ? it->second : pedal::kParams[p].def; };
+        setParam (slotParamId (s, -1), get (pedal::kOnParam[m]) > 0.5f ? 1.0f : 0.0f, true);
+        const auto& tk = pedal::typeKnobs()[(size_t) m];
+        for (int k = 0; k < pedal::kSlotKnobs; ++k)
+            setParam (slotParamId (s, k), k < tk.count ? pedal::toNorm (pedal::kParams[tk.param[k]], get (tk.param[k])) : 0.0f, true);
+        const int ln = lanes[(size_t) m];
+        (ln == pedal::kLaneA ? a : ln == pedal::kLaneB ? b : ln == pedal::kLanePost ? post : pre).push_back (board::Node::pedal (s));
+    }
+    for (int k = 0; k < pedal::kSplitParams; ++k)
+    {
+        const auto& spec = pedal::kParams[pedal::kSplitFirst + k];
+        const auto it = vals.find (spec.id);
+        setParam (splitParamId (0, k), it != vals.end() ? it->second : spec.def, false);
+    }
+    board::Chain c = pre;
+    if (! a.empty() || ! b.empty()) { board::Node sp; sp.split = 0; sp.a = a; sp.b = b; c.push_back (sp); }
+    for (auto& n : post) c.push_back (n);
+    applyBoard (c, t);
+
+    // drop the old parameters' entries from the saved state
+    auto& st = apvts.state;
+    for (int i = st.getNumChildren(); --i >= 0;)
+    {
+        const auto ch = st.getChild (i);
+        if (ch.hasType ("PARAM") && apvts.getParameter (ch.getProperty ("id").toString()) == nullptr) st.removeChild (i, nullptr);
+    }
+    st.removeProperty ("order", nullptr);
+    st.removeProperty ("lanes", nullptr);
 }
 
 void PedalForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -569,58 +914,55 @@ void PedalForgeProcessor::setStateInformation (const void* data, int sizeInBytes
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType()))
         return;
     auto tree = juce::ValueTree::fromXml (*xml);
-    const auto loop = tree.getChildWithName ("LOOP").createCopy();
-    tree.removeChild (tree.getChildWithName ("LOOP"), nullptr);
+    std::vector<juce::ValueTree> loopStates;
+    for (int i = tree.getNumChildren(); --i >= 0;)
+        if (tree.getChild (i).hasType ("LOOP"))
+        {
+            loopStates.insert (loopStates.begin(), tree.getChild (i).createCopy());
+            tree.removeChild (i, nullptr);
+        }
+    const bool oldVersion = ! tree.hasProperty ("board");
+    const auto oldTree = tree.createCopy();
     apvts.replaceState (tree);
 
-    // reload the plugin that was in the FX loop, with its settings (plugins must be created on the UI thread)
-    if (loop.isValid())
+    int oldLoopSlot = -1;
+    if (oldVersion)
     {
-        juce::PluginDescription desc;
-        if (auto dxml = juce::parseXML (loop.getProperty ("desc").toString()))
-            desc.loadFromXml (*dxml);
-        juce::MemoryBlock plugState;
-        plugState.fromBase64Encoding (loop.getProperty ("state").toString());
-        juce::WeakReference<PedalForgeProcessor> self (this);
-        const auto presetName = loop.getProperty ("preset").toString();
-        auto doLoad = [self, desc, plugState, presetName]
-        {
-            if (self != nullptr && desc.fileOrIdentifier.isNotEmpty())
-                if (self->loadLoopPlugin (desc, &plugState).isEmpty())
-                    self->loopPresetName = presetName;
-        };
-        if (juce::MessageManager::getInstance()->isThisTheMessageThread()) doLoad();
-        else juce::MessageManager::callAsync (doLoad);
+        migrateOldSession (oldTree);
+        for (int s : board::slotsIn (getBoard())) if (slotType (s) == pedal::mLoop) oldLoopSlot = s;
     }
+    else
+    {
+        Types t; t.fill (-1);
+        const auto ts = juce::StringArray::fromTokens (apvts.state.getProperty ("types").toString(), ",", "");
+        for (int s = 0; s < pedal::kMaxSlots && s < ts.size(); ++s)
+            t[(size_t) s] = juce::isPositiveAndBelow (ts[s].getIntValue(), (int) pedal::kNumModules) ? ts[s].getIntValue() : -1;
+        applyBoard (board::parse (apvts.state.getProperty ("board").toString().toStdString()), t);
+    }
+    tunerMutes.store ((bool) apvts.state.getProperty ("tunerMute", true));
 
-    // restore the chain order (any missing pedals are appended, so old sessions stay valid)
-    std::array<int, pedal::kNumModules> order {};
-    std::vector<int> v;
-    for (const auto& t : juce::StringArray::fromTokens (apvts.state.getProperty ("order").toString(), ",", ""))
+    // the plugins in the FX loops, with their settings (plugins must be created on the UI thread)
+    juce::WeakReference<PedalForgeProcessor> self (this);
+    auto doLoad = [self, loopStates, oldLoopSlot]
     {
-        const int m = t.getIntValue();
-        if (juce::isPositiveAndBelow (m, (int) pedal::kNumModules) && std::find (v.begin(), v.end(), m) == v.end())
-            v.push_back (m);
-    }
-    // pedals added in newer versions go in at their usual place in the default order
-    for (size_t di = 0; di < pedal::kDefaultOrder.size(); ++di)
-    {
-        const int m = pedal::kDefaultOrder[di];
-        if (std::find (v.begin(), v.end(), m) != v.end()) continue;
-        auto insertAt = v.end();
-        for (size_t later = di + 1; later < pedal::kDefaultOrder.size(); ++later)
+        if (self == nullptr) return;
+        for (int s = 0; s < pedal::kMaxSlots; ++s)
+            if (self->hasLoopPlugin (s)) self->unloadLoopPlugin (s);
+        for (const auto& loop : loopStates)
         {
-            auto it = std::find (v.begin(), v.end(), pedal::kDefaultOrder[later]);
-            if (it != v.end()) { insertAt = it; break; }
+            const int slot = loop.hasProperty ("slot") ? (int) loop.getProperty ("slot") : oldLoopSlot;
+            if (self->slotType (slot) != pedal::mLoop) continue;
+            juce::PluginDescription desc;
+            if (auto dxml = juce::parseXML (loop.getProperty ("desc").toString()))
+                desc.loadFromXml (*dxml);
+            juce::MemoryBlock plugState;
+            plugState.fromBase64Encoding (loop.getProperty ("state").toString());
+            if (desc.fileOrIdentifier.isNotEmpty() && self->loadLoopPlugin (slot, desc, &plugState).isEmpty())
+                self->loops[(size_t) slot].presetName = loop.getProperty ("preset").toString();
         }
-        v.insert (insertAt, m);
-    }
-    std::copy (v.begin(), v.end(), order.begin());
-    pedal::Engine::Lanes lanes {};
-    const auto lt = juce::StringArray::fromTokens (apvts.state.getProperty ("lanes").toString(), ",", "");
-    for (int m = 0; m < (int) pedal::kNumModules && m < lt.size(); ++m)
-        lanes[(size_t) m] = juce::jlimit (0, 3, lt[m].getIntValue());
-    setLayout (order, lanes);
+    };
+    if (juce::MessageManager::getInstance()->isThisTheMessageThread()) doLoad();
+    else juce::MessageManager::callAsync (doLoad);
 }
 
 juce::AudioProcessorEditor* PedalForgeProcessor::createEditor() { return new PedalForgeEditor (*this); }

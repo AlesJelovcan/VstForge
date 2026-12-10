@@ -3,6 +3,7 @@
 #include <array>
 #include <string_view>
 #include <cmath>
+#include <algorithm>
 
 namespace pedal
 {
@@ -195,7 +196,7 @@ inline const ParamSpec kParams[] {
     // routing (Helix style): Split -> Path A / Path B -> Merge. module -2 = Split block, -3 = Merge block
     { "spType",      "Split Type",     kSplitBlock, kChoice, 0, 2, 0, 0, "", "Y Split|A/B Route|Crossover" },
     { "spRoute",     "Route To",       kSplitBlock, kFloat, -1, 1, 0, 0, "", nullptr },
-    { "spFreq",      "Crossover",      kSplitBlock, kFloat, 80, 4000, 500, 0.4f, "Hz", nullptr },
+    { "spFreq",      "Crossover",      kSplitBlock, kFloat, 80, 4000, 500, 500, "Hz", nullptr },
     { "mgALevel",    "A Level",        kMergeBlock, kFloat, -24, 12, 0, 0, "dB", nullptr },
     { "mgAPan",      "A Pan",          kMergeBlock, kFloat, -1, 1, 0, 0, "", nullptr },
     { "mgBLevel",    "B Level",        kMergeBlock, kFloat, -24, 12, 0, 0, "dB", nullptr },
@@ -230,6 +231,83 @@ static_assert (sizeof (kParams) / sizeof (kParams[0]) == kNumParams, "param tabl
 // the on/off switch of each module
 inline constexpr int kOnParam[kNumModules] { pGateOn, pSwellOn, pWahOn, pVibeOn, pPhaserOn, pFlangerOn,
                                              pChorusOn, pTremOn, pRotaryOn, pDelayOn, pReverbOn, pPwOn, pHmOn, pLoopOn };
+
+// ---------------------------------------------------------------- the board: pedal slots and splits
+// The board holds up to kMaxSlots pedals. Each slot can hold any pedal type, so a type can be used several
+// times. A slot's automatable controls are generic: knob k of a slot is the k-th control of whatever pedal
+// sits there (typeKnobs). The table above stays the per-type definition (ranges, defaults, names), and the
+// effect code still reads its settings by ParamIndex from a per-pedal copy of the table.
+// Splits ("joints") have fixed parameter blocks: the 8 entries pSpType..pMgBPhase, one block per split.
+inline constexpr int kMaxSlots = 24, kSlotKnobs = 14, kMaxSplits = 8;
+inline constexpr int kSplitFirst = pSpType, kSplitParams = 8;
+static_assert (pMgBPhase - pSpType + 1 == kSplitParams, "split parameters must stay together");
+
+struct TypeKnobs { int count = 0; int param[kSlotKnobs] {}; };
+// knob list of each pedal type: all its parameters except the on switch, in table order
+inline const std::array<TypeKnobs, kNumModules>& typeKnobs()
+{
+    static const std::array<TypeKnobs, kNumModules> t = []
+    {
+        std::array<TypeKnobs, kNumModules> r {};
+        for (int i = 0; i < kNumParams; ++i)
+        {
+            const int m = kParams[i].module;
+            if (m < 0 || i == kOnParam[m]) continue;
+            auto& k = r[(size_t) m];
+            if (k.count < kSlotKnobs) k.param[k.count++] = i;
+        }
+        return r;
+    }();
+    return t;
+}
+
+// normalised (0..1) <-> real value; floats with a centre use the same skew as JUCE's setSkewForCentre
+inline float skewOf (const ParamSpec& s)
+{
+    return std::log (0.5f) / std::log ((s.centre - s.min) / (s.max - s.min));
+}
+inline float toNorm (const ParamSpec& s, float v)
+{
+    const float n = std::clamp ((v - s.min) / (s.max - s.min), 0.0f, 1.0f);
+    if (s.kind != kFloat) return std::round (n * (s.max - s.min)) / (s.max - s.min);
+    return s.centre > 0.0f ? std::pow (n, skewOf (s)) : n;
+}
+inline float fromNorm (const ParamSpec& s, float n)
+{
+    n = std::clamp (n, 0.0f, 1.0f);
+    if (s.kind != kFloat) return s.min + std::round (n * (s.max - s.min));
+    if (s.centre > 0.0f) n = n <= 0.0f ? 0.0f : std::exp (std::log (n) / skewOf (s));
+    return s.min + (s.max - s.min) * n;
+}
+
+// a slot's values (on switch + knobs, normalised) written into a full parameter table (out = kNumParams floats)
+inline void slotToParams (int type, const float* norm, float* out)
+{
+    out[kOnParam[type]] = norm[0] > 0.5f ? 1.0f : 0.0f;
+    const auto& tk = typeKnobs()[(size_t) type];
+    for (int k = 0; k < tk.count; ++k)
+        out[tk.param[k]] = fromNorm (kParams[tk.param[k]], norm[k + 1]);
+}
+inline void defaultParams (float* out) { for (int i = 0; i < kNumParams; ++i) out[i] = kParams[i].def; }
+// which knob of a pedal type a parameter is (-1: none, e.g. the on switch)
+inline int knobOf (int type, int param)
+{
+    const auto& tk = typeKnobs()[(size_t) type];
+    for (int k = 0; k < tk.count; ++k) if (tk.param[k] == param) return k;
+    return -1;
+}
+
+// the pedal library, by category
+struct Category { const char* name; int types[6]; };
+inline const Category kCategories[] {
+    { "Dynamics",        { mGate, mSwell, -1 } },
+    { "Filter & Wah",    { mPedalWah, mWah, -1 } },
+    { "Modulation",      { mChorus, mPhaser, mFlanger, mVibe, mTrem, mRotary } },
+    { "Pitch",           { mHarm, -1 } },
+    { "Delay & Reverb",  { mDelay, mReverb, -1 } },
+    { "Amp & Plugins",   { mLoop, -1 } },
+};
+inline constexpr int kNumCategories = (int) (sizeof (kCategories) / sizeof (kCategories[0]));
 
 // ---------------------------------------------------------------- scales for the harmonizer
 struct Scale { int size; int notes[7]; };

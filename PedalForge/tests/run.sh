@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PedalForge engine tests: plain g++, no JUCE needed. Run from anywhere:
 #   PedalForge/tests/run.sh          quick tests (~1 min)
-#   PedalForge/tests/run.sh --full   + the dimmed-controls scan (~4 min) and AddressSanitizer runs
+#   PedalForge/tests/run.sh --full   + the dimmed-controls scan (~4 min), AddressSanitizer and ThreadSanitizer runs
 #   PedalForge/tests/run.sh --reverb   reverb metrics, new engine vs reference/reverb_v1, + audio A/B renders
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -34,6 +34,8 @@ if [[ "$mode" == "--reverb" ]]; then
     exit 0
 fi
 
+build -pthread boardtest.cpp -o bin/boardtest && run boardtest
+build tunertest.cpp -o bin/tunertest && run tunertest
 build routing.cpp  -o bin/routing   && run routing
 build looptest.cpp -o bin/looptest  && run looptest
 build chain.cpp    -o bin/chain     && run chain
@@ -44,5 +46,7 @@ if [[ "$mode" == "--full" ]]; then
     build verify.cpp -o bin/verify && run verify
     "$CXX" -std=c++17 -O1 -g -fsanitize=address,undefined routing.cpp -o bin/routing_asan && run routing_asan
     "$CXX" -std=c++17 -O1 -g -fsanitize=address,undefined looptest.cpp -o bin/looptest_asan && run looptest_asan
+    "$CXX" -std=c++17 -O1 -g -fsanitize=address,undefined -pthread boardtest.cpp -o bin/boardtest_asan && run boardtest_asan
+    "$CXX" -std=c++17 -O1 -g -fsanitize=thread -pthread boardtest.cpp -o bin/boardtest_tsan && run boardtest_tsan
 fi
 [[ $fail == 0 ]] && echo "ALL OK" || { echo "SOME TESTS FAILED"; exit 1; }

@@ -35,7 +35,7 @@ int main()
         auto L = sig, R = sig; run (*e, L, R);
         float err = 0; for (int i = 0; i < N; ++i) err = std::max (err, std::abs (L[(size_t) i] - sig[(size_t) i]));
         check (err < 1e-5f, "Y split with empty paths is unity");
-        check (e->stereoOut[mChorus].load() < 0.001f && e->stereoMerge.load() < 0.001f, "mono in stays mono");
+        check (e->stereoOut[mChorus].load() < 0.001f && e->stereoMerge[0].load() < 0.001f, "mono in stays mono");
     }
     {   // 2. crossover with empty paths: magnitude flat (allpass) at several frequencies
         bool ok = true;
@@ -72,8 +72,8 @@ int main()
         auto e = fresh(); e->params[pChorusOn] = 1; e->params[pMgAPan] = -1; e->params[pMgBPan] = 1;
         Engine::Lanes ln {}; ln[mChorus] = kLaneA; e->setLanes (ln);
         auto L = sig, R = sig; run (*e, L, R);
-        printf ("      stereo: in %.3f, after chorus %.3f, merge %.3f\n", e->stereoIn.load(), e->stereoOut[mChorus].load(), e->stereoMerge.load());
-        check (e->stereoIn.load() < 0.001f && e->stereoOut[mChorus].load() > 0.01f && e->stereoMerge.load() > 0.01f, "stereo detection");
+        printf ("      stereo: in %.3f, after chorus %.3f, merge %.3f\n", e->stereoIn.load(), e->stereoOut[mChorus].load(), e->stereoMerge[0].load());
+        check (e->stereoIn.load() < 0.001f && e->stereoOut[mChorus].load() > 0.01f && e->stereoMerge[0].load() > 0.01f, "stereo detection");
     }
     {   // 6. default layout = series: compare with an engine run through the same path explicitly
         auto e1 = fresh(); auto e2 = fresh();

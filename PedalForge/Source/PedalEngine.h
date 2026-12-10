@@ -2,6 +2,9 @@
 // PedalForge DSP engine: plain C++ (no JUCE) so it can be tested standalone.
 // Zero latency: every effect works sample by sample, nothing looks ahead.
 #include "PedalParams.h"
+#include "BoardModel.h"
+#include <memory>
+#include <mutex>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -1507,8 +1510,8 @@ class FxLoop : public Module
 {
 public:
     bool alwaysRun() const override { return true; }
-    void setHost (LoopHost* h) { host = h; }
-    int latency() const { return host != nullptr ? std::clamp (host->loopLatency(), 0, maxLatency) : 0; }
+    void setHost (LoopHost* h) { host.store (h); }
+    int latency() const { auto* h = host.load(); return h != nullptr ? std::clamp (h->loopLatency(), 0, maxLatency) : 0; }
     void prepare (double s) override
     {
         sr = s;
@@ -1532,10 +1535,11 @@ public:
             const int m = std::min (kChunk, n - off);
             float* l = L + off; float* r = R + off;
             bool ok = false;
-            if (host != nullptr && (on || g > 0.0f))
+            auto* h = host.load();
+            if (h != nullptr && (on || g > 0.0f))
             {
                 for (int i = 0; i < m; ++i) { wetL[(size_t) i] = l[i] * send; wetR[(size_t) i] = r[i] * send; }
-                ok = host->processLoop (wetL.data(), wetR.data(), m);
+                ok = h->processLoop (wetL.data(), wetR.data(), m);
             }
             for (int i = 0; i < m; ++i)
             {
@@ -1554,7 +1558,7 @@ public:
 private:
     static constexpr int kChunk = 2048;
     double sr = 48000;
-    LoopHost* host = nullptr;
+    std::atomic<LoopHost*> host { nullptr };
     DelayLine dl, dr;
     std::vector<float> wetL, wetR;
     float g = 1.0f;
@@ -1562,49 +1566,218 @@ private:
     int maxLatency = 24000;
 };
 
-// ---------------------------------------------------------------- the chain
+// ---------------------------------------------------------------- the tuner's input feed
+// The audio thread only low-passes, decimates to ~8 kHz and writes a ring buffer. The analysis (FFT, YIN) runs
+// on the UI thread (PolyTuner.h), so the tuner costs the audio almost nothing.
+class TunerFeed
+{
+public:
+    static constexpr int kRing = 1 << 15;   // ~4 s at 8 kHz
+    void prepare (double sr)
+    {
+        dec = std::max (1, (int) std::lround (sr / 8000.0));
+        rate = sr / dec;
+        aa1.set ((float) (rate * 0.4), 0.541f, sr); aa2.set ((float) (rate * 0.4), 1.307f, sr);   // 4th-order Butterworth
+        aa1.reset(); aa2.reset(); cnt = 0;
+    }
+    void push (const float* L, const float* R, int n)
+    {
+        uint32_t w = written.load (std::memory_order_relaxed);
+        for (int i = 0; i < n; ++i)
+        {
+            float lp, bp, hp, y = 0.5f * (L[i] + R[i]);
+            aa1.process (y, lp, bp, hp); y = lp;
+            aa2.process (y, lp, bp, hp);
+            if (++cnt >= dec) { cnt = 0; ring[w & (kRing - 1)].store (lp, std::memory_order_relaxed); ++w; }
+        }
+        written.store (w, std::memory_order_release);
+    }
+    // the newest n samples (UI thread); false until that much has been recorded
+    bool latest (float* out, int n) const
+    {
+        const uint32_t w = written.load (std::memory_order_acquire);
+        if (n > kRing / 2 || w < (uint32_t) n) return false;
+        for (int i = 0; i < n; ++i) out[i] = ring[(w - (uint32_t) n + (uint32_t) i) & (kRing - 1)].load (std::memory_order_relaxed);
+        return true;
+    }
+    double rate = 8000.0;
+    std::atomic<uint32_t> written { 0 };
+private:
+    Svf aa1, aa2;
+    int dec = 6, cnt = 0;
+    std::atomic<float> ring[kRing] {};
+};
+
+// ---------------------------------------------------------------- the board
+inline std::unique_ptr<Module> makeModule (int type)
+{
+    switch (type)
+    {
+        case mGate:     return std::make_unique<Gate>();
+        case mSwell:    return std::make_unique<Swell>();
+        case mWah:      return std::make_unique<EnvFilter>();
+        case mVibe:     return std::make_unique<UniVibe>();
+        case mPhaser:   return std::make_unique<Phaser>();
+        case mFlanger:  return std::make_unique<Flanger>();
+        case mChorus:   return std::make_unique<Chorus>();
+        case mTrem:     return std::make_unique<Tremolo>();
+        case mRotary:   return std::make_unique<Rotary>();
+        case mDelay:    return std::make_unique<Delay>();
+        case mReverb:   return std::make_unique<Reverb>();
+        case mPedalWah: return std::make_unique<PedalWah>();
+        case mHarm:     return std::make_unique<Harmonizer>();
+        case mLoop:     return std::make_unique<FxLoop>();
+        default:        return nullptr;
+    }
+}
+
+// One pedal on the board. Created and destroyed on the UI thread; the audio thread only uses it while a
+// published layout refers to it (see Engine::publish).
+struct Unit
+{
+    explicit Unit (int t) : type (t), mod (makeModule (t)) { defaultParams (p); }
+    const int type;
+    std::unique_ptr<Module> mod;
+    float p[kNumParams];            // this pedal's settings in the table layout, so the effect code reads them as before
+    float enableGain = 0.0f;        // bypass crossfade
+    bool fresh = true, idle = false;
+    int silentFor = 0;
+    int latency() const { return type == mLoop ? static_cast<const FxLoop*> (mod.get())->latency() : 0; }
+};
+
+// A split and its merge: the two paths' buffers, the latency alignment, the crossover and the merge mixer.
+struct SplitState
+{
+    std::vector<float> aL, aR, bL, bR;
+    DelayLine align[4];
+    Svf xover[8];
+    Panner pan[2];
+    float gA = 1, gB = 1, mA = 1, mB = 1, sign = 1, lastX = -1;
+    float p[kSplitParams] {};
+    float acc[3] {};
+    void prepare (double sr, int maxBlock)
+    {
+        for (auto* v : { &aL, &aR, &bL, &bR }) v->assign ((size_t) maxBlock, 0.0f);
+        for (auto& d : align) d.prepare ((int) (0.5 * sr) + 8);
+        for (auto& f : xover) f.reset();
+        for (auto& q : pan) q = Panner {};
+        gA = gB = mA = mB = sign = 1.0f; lastX = -1.0f;
+    }
+};
+
 class Engine
 {
 public:
+    using Types = std::array<int, kMaxSlots>;   // pedal type in each slot, -1 = empty
+
     Engine()
     {
-        modules[mGate] = &gate;     modules[mSwell] = &swell;     modules[mWah] = &wah;
-        modules[mVibe] = &vibe;     modules[mPhaser] = &phaser;   modules[mFlanger] = &flanger;
-        modules[mChorus] = &chorus; modules[mTrem] = &trem;       modules[mRotary] = &rotary;
-        modules[mDelay] = &delay;   modules[mReverb] = &reverb;   modules[mPedalWah] = &pedalWah;
-        modules[mHarm] = &harm;     modules[mLoop] = &loop;
-        for (int i = 0; i < kNumParams; ++i) params[i] = kParams[i].def;
+        defaultParams (params);
+        for (auto& sp : splitVals) for (int k = 0; k < kSplitParams; ++k) sp[k] = kParams[kSplitFirst + k].def;
         setLayout (kDefaultOrder, Lanes {});
     }
 
-    float params[kNumParams] {};
+    // ---- parameter values, written by the plugin (or a test) before each process() call
+    float params[kNumParams] {};                        // global settings; in the older interface, every pedal too
+    float slotVals[kMaxSlots][1 + kSlotKnobs] {};       // slotMode: per slot, on switch + knobs (normalised 0..1)
+    float splitVals[kMaxSplits][kSplitParams] {};       // slotMode: per split, real values (pSpType..pMgBPhase)
+    bool slotMode = false;                              // false: every pedal reads params[] (one pedal per type)
 
-    // ---- layout: chain order + the lane each pedal sits in (Pre / Path A / Path B / Post).
-    // Written by the UI thread, read by the audio thread through a seqlock (never blocks, never tears).
+    // ---- the board (UI thread). The audio thread picks the new layout up at its next block, without locking.
+    void setBoard (board::Chain c, const Types& t)
+    {
+        std::lock_guard<std::mutex> lk (boardMutex);
+        const auto used = board::slotsIn (c);
+        for (int s = 0; s < kMaxSlots; ++s)
+        {
+            const int ty = t[(size_t) s];
+            const bool onBoard = ty >= 0 && ty < kNumModules && std::find (used.begin(), used.end(), s) != used.end();
+            if (! onBoard) { live[(size_t) s].reset(); types[(size_t) s] = -1; continue; }
+            if (live[(size_t) s] == nullptr || live[(size_t) s]->type != ty)
+            {
+                auto u = std::make_shared<Unit> (ty);
+                u->mod->prepare (sr);
+                if (ty == mLoop) static_cast<FxLoop&> (*u->mod).setHost (loopHosts[(size_t) s]);
+                live[(size_t) s] = std::move (u);
+            }
+            types[(size_t) s] = ty;
+        }
+        dropEmpty (c);
+        chain = std::move (c);
+        publish();
+    }
+    board::Chain getBoard() const { std::lock_guard<std::mutex> lk (boardMutex); return chain; }
+    Types getTypes() const { std::lock_guard<std::mutex> lk (boardMutex); return types; }
+    // the effect in a slot, for the UI's displays (UI thread; nullptr = empty)
+    Module* module (int slot) const
+    {
+        std::lock_guard<std::mutex> lk (boardMutex);
+        return slot >= 0 && slot < kMaxSlots && live[(size_t) slot] ? live[(size_t) slot]->mod.get() : nullptr;
+    }
+    void setLoopHost (int slot, LoopHost* h)
+    {
+        std::lock_guard<std::mutex> lk (boardMutex);
+        if (slot < 0 || slot >= kMaxSlots) return;
+        loopHosts[(size_t) slot] = h;
+        if (live[(size_t) slot] && live[(size_t) slot]->type == mLoop) static_cast<FxLoop&> (*live[(size_t) slot]->mod).setHost (h);
+    }
+    // frees layouts the audio thread has moved past (UI thread; also done on every setBoard)
+    void collectGarbage() { std::lock_guard<std::mutex> lk (boardMutex); collect(); }
+
+    // ---- the older interface: one pedal of each type, slot number = module id, one split (Pre/A/B/Post)
     using Order = std::array<int, kNumModules>;
     using Lanes = std::array<int, kNumModules>;   // indexed by module id
     void setLayout (const Order& order, const Lanes& lanes)
     {
-        uint64_t po = 0, pl = 0;
-        for (int i = 0; i < kNumModules; ++i)
+        board::Chain pre, a, b, post;
+        for (int m : order)
         {
-            po |= (uint64_t) (order[(size_t) i] & 0xF) << (4 * i);
-            pl |= (uint64_t) (lanes[(size_t) i] & 0x3) << (2 * i);
+            if (m < 0 || m >= kNumModules) continue;
+            const int ln = lanes[(size_t) m];
+            (ln == kLaneA ? a : ln == kLaneB ? b : ln == kLanePost ? post : pre).push_back (board::Node::pedal (m));
         }
-        seq.fetch_add (1, std::memory_order_acq_rel);   // odd: write in progress
-        packedOrder.store (po, std::memory_order_relaxed);
-        packedLanes.store (pl, std::memory_order_relaxed);
-        seq.fetch_add (1, std::memory_order_acq_rel);   // even: done
+        board::Chain c = pre;
+        if (! a.empty() || ! b.empty())
+        {
+            board::Node sp; sp.split = 0; sp.a = a; sp.b = b;
+            c.push_back (sp);
+        }
+        for (auto& n : post) c.push_back (n);
+        Types t; t.fill (-1);
+        for (int m = 0; m < kNumModules; ++m) t[(size_t) m] = m;
+        setBoard (c, t);
     }
     void setOrder (const Order& order) { setLayout (order, getLanes()); }
     void setLanes (const Lanes& lanes) { setLayout (getOrder(), lanes); }
-    Order getOrder() const { return unpackOrder (packedOrder.load()); }
-    Lanes getLanes() const { return unpackLanes (packedLanes.load()); }
+    Order getOrder() const
+    {
+        Order o {}; size_t k = 0;
+        for (int s : board::slotsIn (getBoard())) if (s < kNumModules && k < o.size()) o[k++] = s;
+        return o;
+    }
+    Lanes getLanes() const
+    {
+        Lanes l {};
+        bool afterSplit = false;
+        for (const auto& n : getBoard())
+        {
+            if (n.isSplit())
+            {
+                for (int s : board::slotsIn (n.a)) if (s < kNumModules) l[(size_t) s] = kLaneA;
+                for (int s : board::slotsIn (n.b)) if (s < kNumModules) l[(size_t) s] = kLaneB;
+                afterSplit = true;
+            }
+            else if (n.slot < kNumModules) l[(size_t) n.slot] = afterSplit ? kLanePost : kLanePre;
+        }
+        return l;
+    }
+    void setLoopHost (LoopHost* h) { setLoopHost (mLoop, h); }
 
-    // ---- live signal info for the UI: is the signal leaving each pedal (and entering the board) stereo?
-    // 0 = mono (L == R), 1 = fully different. Pedals that are off report what passes through them.
-    std::atomic<float> stereoOut[kNumModules] {};
-    std::atomic<float> stereoIn { 0 }, stereoSplitA { 0 }, stereoSplitB { 0 }, stereoMerge { 0 };
+    // ---- live signal info for the UI: is the signal stereo here? 0 = mono (L == R), 1 = fully different.
+    // Pedals that are off report what passes through them.
+    std::atomic<float> stereoOut[kMaxSlots] {};                                   // leaving each pedal
+    std::atomic<float> stereoIn { 0 };                                            // entering the board
+    std::atomic<float> stereoA[kMaxSplits] {}, stereoB[kMaxSplits] {}, stereoMerge[kMaxSplits] {};
 
     // ---- key learning (call start/stop from the UI; poll state/result)
     void startLearn() { learnState.store (1); learnProgress.store (0); learnCmd.store (1); }
@@ -1613,112 +1786,199 @@ public:
     std::atomic<float> learnProgress { 0 };
     std::atomic<int> learnedKey { 0 }, learnedMinor { -1 };
     std::atomic<int> learnNote { -1 };        // what the learner hears right now
-    Harmonizer& harmonizer() { return harm; }
-    void setLoopHost (LoopHost* h) { loop.setHost (h); }
-    int latency() const { return loop.latency(); }   // total latency the chain adds (only the hosted plugin's)
+
+    // ---- tuner: the UI reads tunerFeed while tunerListen is set; tunerMute silences the output (Polytune style)
+    TunerFeed tunerFeed;
+    std::atomic<bool> tunerListen { false }, tunerMute { false };
+
+    int latency() const { return latencyNow.load(); }   // what the chain adds in total (only hosted plugins)
 
     // output meters (peak of the last block)
     std::atomic<float> peakL { 0 }, peakR { 0 };
 
-    void prepare (double sampleRate, int maxBlock)
+    void prepare (double sampleRate, int maxBlockSize)
     {
+        std::lock_guard<std::mutex> lk (boardMutex);
         sr = sampleRate;
-        for (auto* m : modules) m->prepare (sampleRate);
+        maxBlock = std::max (1, maxBlockSize);
+        for (auto& u : live)
+            if (u) { u->mod->prepare (sr); u->fresh = true; u->idle = false; u->silentFor = 0; }
+        for (auto& sp : splits) sp.prepare (sr, maxBlock);
         learner.prepare (sampleRate);
-        for (auto* v : { &scratchL, &scratchR, &inCopyL, &inCopyR, &aL, &aR, &bL, &bR })
-            v->assign ((size_t) std::max (1, maxBlock), 0.0f);
-        for (auto& d : align) d.prepare ((int) (0.5 * sampleRate) + 8);
-        for (auto& f : xover) f.reset();
-        for (auto& p : mergePan) p = Panner {};
-        splitGA = splitGB = 1.0f; mergeGA = mergeGB = 1.0f; mergeSignB = 1.0f; lastXover = -1.0f;
-        for (auto& v : stereoAcc) v = 0.0f;
-        for (int i = 0; i < kNumModules; ++i) enableGain[i] = params[kOnParam[i]] > 0.5f ? 1.0f : 0.0f;
+        tunerFeed.prepare (sampleRate);
+        for (auto* v : { &scratchL, &scratchR, &inCopyL, &inCopyR }) v->assign ((size_t) maxBlock, 0.0f);
+        std::fill (std::begin (stereoAcc), std::end (stereoAcc), 0.0f);
+        inAcc = 0.0f;
         inG = dbToGain (params[pInGain]); outG = dbToGain (params[pOutGain]);
         widthS = params[pWidth]; balS = params[pBalance];
+        muteG = tunerMute.load() ? 0.0f : 1.0f;
+        prepared = true;
+        latencyNow.store (snaps.empty() ? 0 : computeLatency (*snaps.back()));
     }
 
     void process (float* L, float* R, int n, double bpm)
     {
-        if ((int) scratchL.size() < n)
-            for (auto* v : { &scratchL, &scratchR, &inCopyL, &inCopyR, &aL, &aR, &bL, &bR }) v->resize ((size_t) n);
-        Context ctx;
-        ctx.sr = sr; ctx.bpm = bpm > 20.0 ? bpm : 120.0; ctx.p = params;
+        if (! prepared) return;
+        float pl = 0.0f, pr = 0.0f;
+        for (int off = 0; off < n; off += maxBlock)
+            processChunk (L + off, R + off, std::min (maxBlock, n - off), bpm, pl, pr);
+        peakL.store (pl); peakR.store (pr);
+    }
 
+private:
+    struct Op { int kind, id, buf; };   // kind 0: pedal (id = slot), 1: split, 2: merge (id = split).
+                                        // buf: 0 = main line, 1 + 2 * split = its path A, 2 + 2 * split = path B
+    struct Snapshot
+    {
+        std::shared_ptr<Unit> keep[kMaxSlots];   // keeps the pedals alive while the audio thread may use them
+        Unit* unit[kMaxSlots] {};
+        Op ops[kMaxSlots + 2 * kMaxSplits] {};
+        int numOps = 0;
+        uint64_t gen = 0;
+    };
+
+    void dropEmpty (board::Chain& c)
+    {
+        for (size_t i = 0; i < c.size();)
+        {
+            auto& n = c[i];
+            if (n.isSplit()) { dropEmpty (n.a); dropEmpty (n.b); ++i; }
+            else if (n.slot < 0 || n.slot >= kMaxSlots || types[(size_t) n.slot] < 0) c.erase (c.begin() + (long) i);
+            else ++i;
+        }
+    }
+
+    static void compile (const board::Chain& c, int buf, Snapshot& s)
+    {
+        for (const auto& n : c)
+        {
+            if (s.numOps >= (int) (sizeof (s.ops) / sizeof (s.ops[0])) - 1) return;
+            if (n.isSplit())
+            {
+                s.ops[s.numOps++] = { 1, n.split, buf };
+                compile (n.a, 1 + 2 * n.split, s);
+                compile (n.b, 2 + 2 * n.split, s);
+                s.ops[s.numOps++] = { 2, n.split, buf };
+            }
+            else s.ops[s.numOps++] = { 0, n.slot, buf };
+        }
+    }
+
+    // Publishing: the audio thread reads 'next' at the start of each block and reports the generation it uses
+    // in 'ackGen'. Older layouts (and pedals only they refer to) are freed here, on the UI thread.
+    void publish()
+    {
+        auto snap = std::make_unique<Snapshot>();
+        snap->gen = ++genCounter;
+        for (int s = 0; s < kMaxSlots; ++s) { snap->keep[s] = live[(size_t) s]; snap->unit[s] = live[(size_t) s].get(); }
+        compile (chain, 0, *snap);
+        latencyNow.store (computeLatency (*snap));
+        next.store (snap.get(), std::memory_order_release);
+        snaps.push_back (std::move (snap));
+        collect();
+    }
+    void collect()
+    {
+        const uint64_t ack = ackGen.load (std::memory_order_acquire);
+        if (snaps.size() < 2) return;
+        auto newest = snaps.back().get();
+        snaps.erase (std::remove_if (snaps.begin(), snaps.end(),
+                                     [&] (const std::unique_ptr<Snapshot>& s) { return s.get() != newest && s->gen < ack; }),
+                     snaps.end());
+    }
+    static int computeLatency (const Snapshot& s)
+    {
+        int lat[1 + 2 * kMaxSplits] {};
+        for (int i = 0; i < s.numOps; ++i)
+        {
+            const auto& op = s.ops[i];
+            if (op.kind == 0) { if (s.unit[op.id]) lat[op.buf] += s.unit[op.id]->latency(); }
+            else if (op.kind == 1) lat[1 + 2 * op.id] = lat[2 + 2 * op.id] = lat[op.buf];
+            else lat[op.buf] = std::max (lat[1 + 2 * op.id], lat[2 + 2 * op.id]);
+        }
+        return lat[0];
+    }
+
+    void processChunk (float* L, float* R, int n, double bpm, float& pl, float& pr)
+    {
+        if (Snapshot* s = next.load (std::memory_order_acquire); s != cur) cur = s;
+        if (cur != nullptr) ackGen.store (cur->gen, std::memory_order_release);
+
+        if (tunerListen.load (std::memory_order_relaxed)) tunerFeed.push (L, R, n);   // the raw input
+
+        Context ctx;
+        ctx.sr = sr; ctx.bpm = bpm > 20.0 ? bpm : 120.0;
         const float inTarget = dbToGain (params[pInGain]);
         const float sm = timeCoef (20.0f, sr);
         for (int i = 0; i < n; ++i) { inG += (inTarget - inG) * sm; L[i] *= inG; R[i] *= inG; }
 
         runLearner (L, R, n);
+        measure (stereoIn, inAcc, L, R, n);
 
-        // read the layout (seqlock: if the UI is writing right now, keep last block's layout)
-        {
-            const uint32_t s1 = seq.load (std::memory_order_acquire);
-            const uint64_t po = packedOrder.load (std::memory_order_relaxed), pl = packedLanes.load (std::memory_order_relaxed);
-            std::atomic_thread_fence (std::memory_order_acquire);
-            if ((s1 & 1u) == 0 && s1 == seq.load (std::memory_order_relaxed)) { curOrder = unpackOrder (po); curLanes = unpackLanes (pl); }
-        }
-        measure (stereoIn, stereoAcc[kNumModules], L, R, n);
+        int lat[1 + 2 * kMaxSplits] {};
+        if (cur != nullptr)
+            for (int k = 0; k < cur->numOps; ++k)
+            {
+                const auto& op = cur->ops[k];
+                float* bl = L; float* br = R;
+                if (op.buf > 0)
+                {
+                    auto& sp = splits[(size_t) ((op.buf - 1) / 2)];
+                    const bool isA = (op.buf - 1) % 2 == 0;
+                    bl = (isA ? sp.aL : sp.bL).data(); br = (isA ? sp.aR : sp.bR).data();
+                }
+                if (op.kind == 0)
+                {
+                    Unit* u = cur->unit[op.id];
+                    if (u == nullptr) continue;
+                    if (slotMode) slotToParams (u->type, slotVals[op.id], u->p);
+                    else std::copy (params, params + kNumParams, u->p);
+                    processUnit (*u, bl, br, n, ctx);
+                    lat[op.buf] += u->latency();
+                    measure (stereoOut[op.id], stereoAcc[op.id], bl, br, n);
+                }
+                else
+                {
+                    auto& sp = splits[(size_t) op.id];
+                    const int a = 1 + 2 * op.id, b = 2 + 2 * op.id;
+                    if (op.kind == 1)
+                    {
+                        if (slotMode) std::copy (splitVals[op.id], splitVals[op.id] + kSplitParams, sp.p);
+                        else std::copy (params + kSplitFirst, params + kSplitFirst + kSplitParams, sp.p);
+                        split (sp, bl, br, n);
+                        lat[a] = lat[b] = lat[op.buf];
+                        measure (stereoA[op.id], sp.acc[0], sp.aL.data(), sp.aR.data(), n);
+                        measure (stereoB[op.id], sp.acc[1], sp.bL.data(), sp.bR.data(), n);
+                    }
+                    else
+                    {
+                        // a hosted plugin adds latency: delay the other path so both line up again at the merge
+                        alignPath (sp, 0, n, lat[b] - lat[a]);
+                        alignPath (sp, 1, n, lat[a] - lat[b]);
+                        merge (sp, bl, br, n);
+                        lat[op.buf] = std::max (lat[a], lat[b]);
+                        measure (stereoMerge[op.id], sp.acc[2], bl, br, n);
+                    }
+                }
+            }
+        latencyNow.store (lat[0], std::memory_order_relaxed);
 
-        runLane (kLanePre, L, R, n, ctx);
-        bool parallel = false;
-        for (int m = 0; m < kNumModules; ++m) parallel |= curLanes[(size_t) m] == kLaneA || curLanes[(size_t) m] == kLaneB;
-        if (parallel)
-        {
-            split (L, R, n);
-            measure (stereoSplitA, stereoAcc[kNumModules + 1], aL.data(), aR.data(), n);
-            measure (stereoSplitB, stereoAcc[kNumModules + 2], bL.data(), bR.data(), n);
-            runLane (kLaneA, aL.data(), aR.data(), n, ctx);
-            runLane (kLaneB, bL.data(), bR.data(), n, ctx);
-            // the hosted plugin adds latency: delay the other path so both line up again at the merge
-            const int latA = curLanes[mLoop] == kLaneA ? loop.latency() : 0;
-            const int latB = curLanes[mLoop] == kLaneB ? loop.latency() : 0;
-            alignPath (aL.data(), aR.data(), n, latB - latA, 0);
-            alignPath (bL.data(), bR.data(), n, latA - latB, 1);
-            merge (L, R, n);
-            measure (stereoMerge, stereoAcc[kNumModules + 3], L, R, n);
-        }
-        runLane (kLanePost, L, R, n, ctx);
-
-        // master: output gain, stereo width (mid/side), balance
+        // master: output gain, stereo width (mid/side), balance, tuner mute
         const float outTarget = dbToGain (params[pOutGain]);
-        float pl = 0.0f, pr = 0.0f;
+        const float muteTarget = tunerMute.load (std::memory_order_relaxed) ? 0.0f : 1.0f;
         for (int i = 0; i < n; ++i)
         {
             outG += (outTarget - outG) * sm;
             widthS += (params[pWidth] - widthS) * sm;
             balS += (params[pBalance] - balS) * sm;
+            muteG += (muteTarget - muteG) * sm;
             const float m = 0.5f * (L[i] + R[i]), s = 0.5f * (L[i] - R[i]) * widthS;
-            float l = (m + s) * outG, r = (m - s) * outG;
+            float l = (m + s) * outG * muteG, r = (m - s) * outG * muteG;
             l *= std::min (1.0f, 1.0f - balS);
             r *= std::min (1.0f, 1.0f + balS);
             L[i] = l; R[i] = r;
             pl = std::max (pl, std::abs (l)); pr = std::max (pr, std::abs (r));
         }
-        peakL.store (pl); peakR.store (pr);
-    }
-
-private:
-    static Order unpackOrder (uint64_t p)
-    {
-        Order o {};
-        for (int i = 0; i < kNumModules; ++i) o[(size_t) i] = (int) ((p >> (4 * i)) & 0xF);
-        return o;
-    }
-    static Lanes unpackLanes (uint64_t p)
-    {
-        Lanes l {};
-        for (int i = 0; i < kNumModules; ++i) l[(size_t) i] = (int) ((p >> (2 * i)) & 0x3);
-        return l;
-    }
-
-    void runLane (int lane, float* L, float* R, int n, const Context& ctx)
-    {
-        for (int m : curOrder)
-            if (m >= 0 && m < kNumModules && curLanes[(size_t) m] == lane)
-            {
-                processModule (m, L, R, n, ctx);
-                measure (stereoOut[m], stereoAcc[m], L, R, n);
-            }
     }
 
     // how different L and R are (side energy / total), smoothed over ~0.3 s
@@ -1732,41 +1992,49 @@ private:
         out.store (acc, std::memory_order_relaxed);
     }
 
-    void split (const float* L, const float* R, int n)
+    // split parameter k (relative to pSpType)
+    static constexpr int kType = pSpType - kSplitFirst, kRoute = pSpRoute - kSplitFirst, kFreq = pSpFreq - kSplitFirst,
+                         kALevel = pMgALevel - kSplitFirst, kAPan = pMgAPan - kSplitFirst, kBLevel = pMgBLevel - kSplitFirst,
+                         kBPan = pMgBPan - kSplitFirst, kBPhase = pMgBPhase - kSplitFirst;
+
+    void split (SplitState& sp, const float* L, const float* R, int n)
     {
-        const int type = (int) params[pSpType];
-        const float route = params[pSpRoute];
+        const int type = (int) sp.p[kType];
+        const float route = sp.p[kRoute];
         const float tA = type == 1 ? std::min (1.0f, 1.0f - route) : 1.0f;
         const float tB = type == 1 ? std::min (1.0f, 1.0f + route) : 1.0f;
         const float sm = timeCoef (20.0f, sr);
-        if (type == 2 && params[pSpFreq] != lastXover)
+        if (type == 2 && sp.p[kFreq] != sp.lastX)
         {
-            lastXover = params[pSpFreq];
-            for (auto& f : xover) f.set (lastXover, 0.7071f, sr);
+            sp.lastX = sp.p[kFreq];
+            for (auto& f : sp.xover) f.set (sp.lastX, 0.7071f, sr);
         }
+        float* aL = sp.aL.data(); float* aR = sp.aR.data(); float* bL = sp.bL.data(); float* bR = sp.bR.data();
         for (int i = 0; i < n; ++i)
         {
-            splitGA += (tA - splitGA) * sm; splitGB += (tB - splitGB) * sm;
+            sp.gA += (tA - sp.gA) * sm; sp.gB += (tB - sp.gB) * sm;
             if (type == 2)   // Linkwitz-Riley 4th order: lows to A, highs to B, they sum back flat
             {
                 float lp, bp, hp, lp2, hp2;
-                xover[0].process (L[i], lp, bp, hp);  xover[1].process (lp, lp2, bp, hp);  aL[(size_t) i] = lp2;
-                xover[2].process (L[i], lp, bp, hp);  xover[3].process (hp, lp, bp, hp2);  bL[(size_t) i] = hp2;
-                xover[4].process (R[i], lp, bp, hp);  xover[5].process (lp, lp2, bp, hp);  aR[(size_t) i] = lp2;
-                xover[6].process (R[i], lp, bp, hp);  xover[7].process (hp, lp, bp, hp2);  bR[(size_t) i] = hp2;
+                sp.xover[0].process (L[i], lp, bp, hp);  sp.xover[1].process (lp, lp2, bp, hp);  aL[i] = lp2;
+                sp.xover[2].process (L[i], lp, bp, hp);  sp.xover[3].process (hp, lp, bp, hp2);  bL[i] = hp2;
+                sp.xover[4].process (R[i], lp, bp, hp);  sp.xover[5].process (lp, lp2, bp, hp);  aR[i] = lp2;
+                sp.xover[6].process (R[i], lp, bp, hp);  sp.xover[7].process (hp, lp, bp, hp2);  bR[i] = hp2;
             }
             else
             {
-                aL[(size_t) i] = L[i] * splitGA; aR[(size_t) i] = R[i] * splitGA;
-                bL[(size_t) i] = L[i] * splitGB; bR[(size_t) i] = R[i] * splitGB;
+                aL[i] = L[i] * sp.gA; aR[i] = R[i] * sp.gA;
+                bL[i] = L[i] * sp.gB; bR[i] = R[i] * sp.gB;
             }
         }
     }
 
-    void alignPath (float* l, float* r, int n, int delay, int path)
+    static void alignPath (SplitState& sp, int path, int n, int delay)
     {
-        DelayLine& dl = align[path * 2];
-        DelayLine& dr = align[path * 2 + 1];
+        float* l = path == 0 ? sp.aL.data() : sp.bL.data();
+        float* r = path == 0 ? sp.aR.data() : sp.bR.data();
+        DelayLine& dl = sp.align[path * 2];
+        DelayLine& dr = sp.align[path * 2 + 1];
         const int d = std::clamp (delay, 0, dl.capacity() - 4);
         for (int i = 0; i < n; ++i)
         {
@@ -1775,40 +2043,43 @@ private:
         }
     }
 
-    void merge (float* L, float* R, int n)
+    void merge (SplitState& sp, float* L, float* R, int n)
     {
-        const float tA = dbToGain (params[pMgALevel]), tB = dbToGain (params[pMgBLevel]);
-        const float tSign = params[pMgBPhase] > 0.5f ? -1.0f : 1.0f;
+        const float tA = dbToGain (sp.p[kALevel]), tB = dbToGain (sp.p[kBLevel]);
+        const float tSign = sp.p[kBPhase] > 0.5f ? -1.0f : 1.0f;
         const float sm = timeCoef (20.0f, sr);
+        const int type = (int) sp.p[kType];
         for (int i = 0; i < n; ++i)
         {
-            mergeGA += (tA - mergeGA) * sm; mergeGB += (tB - mergeGB) * sm; mergeSignB += (tSign - mergeSignB) * sm;
-            float al = aL[(size_t) i] * mergeGA, ar = aR[(size_t) i] * mergeGA;
-            float bl = bL[(size_t) i] * mergeGB * mergeSignB, br = bR[(size_t) i] * mergeGB * mergeSignB;
-            mergePan[0].apply (al, ar, params[pMgAPan]);
-            mergePan[1].apply (bl, br, params[pMgBPan]);
+            sp.mA += (tA - sp.mA) * sm; sp.mB += (tB - sp.mB) * sm; sp.sign += (tSign - sp.sign) * sm;
+            float al = sp.aL[(size_t) i] * sp.mA, ar = sp.aR[(size_t) i] * sp.mA;
+            float bl = sp.bL[(size_t) i] * sp.mB * sp.sign, br = sp.bR[(size_t) i] * sp.mB * sp.sign;
+            sp.pan[0].apply (al, ar, sp.p[kAPan]);
+            sp.pan[1].apply (bl, br, sp.p[kBPan]);
             // Y split: both paths carry the full signal, so they're summed at half level (dry A + dry B = the dry
-            // signal, unity). Crossover bands already add up to the full signal.
-            const int type = (int) params[pSpType];
-            const float k = type == 2 ? 1.0f : 1.0f / std::max (1e-3f, splitGA + splitGB);   // A/B route: whatever is sent, unity overall
+            // signal, unity). Crossover bands already add up to the full signal. A/B route: unity overall.
+            const float k = type == 2 ? 1.0f : 1.0f / std::max (1e-3f, sp.gA + sp.gB);
             L[i] = (al + bl) * k; R[i] = (ar + br) * k;
         }
     }
 
-    void processModule (int m, float* L, float* R, int n, const Context& ctx)
+    void processUnit (Unit& u, float* L, float* R, int n, const Context& base)
     {
+        Context ctx = base;
+        ctx.p = u.p;
         const bool trails = params[pTrails] > 0.5f;
         const float fade = 1.0f / (0.015f * (float) sr);   // 15 ms bypass crossfade
-        Module* mod = modules[m];
-        const bool on = params[kOnParam[m]] > 0.5f;
-        float& g = enableGain[m];
+        Module* mod = u.mod.get();
+        const bool on = u.p[kOnParam[u.type]] > 0.5f;
+        if (u.fresh) { u.enableGain = on ? 1.0f : 0.0f; u.fresh = false; }
+        float& g = u.enableGain;
         if (mod->alwaysRun()) { mod->process (L, R, n, ctx); return; }
 
         if (mod->hasTrails())
         {
             // delay/reverb: the dry signal always passes untouched. Switching the pedal fades its INPUT,
             // so with Trails on, echoes and reverb tails keep ringing after you switch it off.
-            if (! on && g <= 0.0f && (! trails || idle[m])) return;
+            if (! on && g <= 0.0f && (! trails || u.idle)) return;
             for (int i = 0; i < n; ++i)
             {
                 g = on ? std::min (1.0f, g + fade) : std::max (0.0f, g - fade);
@@ -1829,9 +2100,9 @@ private:
                 energy += wl * wl + wr * wr;
             }
             // once a switched-off tail has been silent for 3 s (longer than any echo gap), stop spending CPU on it
-            if (on || g > 0.0f || energy > 1e-10f * (float) n) silentFor[m] = 0;
-            else silentFor[m] += n;
-            idle[m] = ! on && silentFor[m] > (int) (3.0 * sr);
+            if (on || g > 0.0f || energy > 1e-10f * (float) n) u.silentFor = 0;
+            else u.silentFor += n;
+            u.idle = ! on && u.silentFor > (int) (3.0 * sr);
             return;
         }
 
@@ -1875,25 +2146,29 @@ private:
     }
 
     double sr = 48000;
-    Gate gate; Swell swell; EnvFilter wah; UniVibe vibe; Phaser phaser; Flanger flanger;
-    Chorus chorus; Tremolo trem; Rotary rotary; Delay delay; Reverb reverb; PedalWah pedalWah; Harmonizer harm;
-    FxLoop loop;
-    Module* modules[kNumModules] {};
-    std::atomic<uint64_t> packedOrder { 0 }, packedLanes { 0 };
-    std::atomic<uint32_t> seq { 0 };
-    Order curOrder = kDefaultOrder;
-    Lanes curLanes {};
-    std::vector<float> aL, aR, bL, bR;
-    DelayLine align[4];
-    Svf xover[8];
-    Panner mergePan[2];
-    float splitGA = 1, splitGB = 1, mergeGA = 1, mergeGB = 1, mergeSignB = 1, lastXover = -1;
-    float stereoAcc[kNumModules + 4] {};
-    float enableGain[kNumModules] {};
-    bool idle[kNumModules] {};
-    int silentFor[kNumModules] {};
+    int maxBlock = 512;
+    bool prepared = false;
+
+    // UI side (under boardMutex)
+    mutable std::mutex boardMutex;
+    board::Chain chain;
+    Types types = [] { Types t; t.fill (-1); return t; }();
+    std::array<std::shared_ptr<Unit>, kMaxSlots> live;
+    std::array<LoopHost*, kMaxSlots> loopHosts {};
+    std::vector<std::unique_ptr<Snapshot>> snaps;
+    uint64_t genCounter = 0;
+
+    // shared
+    std::atomic<Snapshot*> next { nullptr };
+    std::atomic<uint64_t> ackGen { 0 };
+    std::atomic<int> latencyNow { 0 };
+
+    // audio side
+    Snapshot* cur = nullptr;
+    std::array<SplitState, kMaxSplits> splits;
+    float stereoAcc[kMaxSlots] {}, inAcc = 0;
     std::vector<float> scratchL, scratchR, inCopyL, inCopyR;
-    float inG = 1, outG = 1, widthS = 1, balS = 0;
+    float inG = 1, outG = 1, widthS = 1, balS = 0, muteG = 1;
     PitchTracker learner;
     std::atomic<int> learnCmd { 0 };
     double hist[12] {};

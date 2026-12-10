@@ -10,11 +10,18 @@ namespace Colours
     const juce::Colour dim     { 0xff8b919c };
     const juce::Colour led     { 0xffff3b30 };
     const juce::Colour accent  { 0xfff5a623 };
+    const juce::Colour stereo  { 0xff3d8bfd };
+    const juce::Colour good    { 0xff4cd964 };
 }
 
 static juce::Font font (float size, bool bold = false)
 {
     return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
+}
+
+static juce::String noteName (int midi)
+{
+    return midi < 0 ? juce::String ("-") : juce::MidiMessage::getMidiNoteName (midi, true, true, 4);
 }
 
 // =====================================================================  PedalTile
@@ -80,23 +87,25 @@ static juce::String displayText (int m, const float* v)
     }
 }
 
-PedalTile::PedalTile (PedalForgeEditor& o, PedalForgeProcessor& p, int m)
-    : module (m), owner (o), proc (p)
+PedalTile::PedalTile (PedalForgeEditor& o, PedalForgeProcessor& p, int s, int t)
+    : slot (s), type (t), owner (o), proc (p)
 {
     footswitch.onStateChange = [this] { repaint(); };
     addAndMakeVisible (footswitch);
-    const char* id = pedal::kParams[pedal::kOnParam[m]].id;
-    attachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, id, footswitch);
-    onValue = proc.apvts.getRawParameterValue (id);
+    attachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PedalForgeProcessor::slotParamId (slot, -1), footswitch);
 }
 
 void PedalTile::paint (juce::Graphics& g)
 {
-    const bool on = onValue != nullptr && onValue->load() > 0.5f;
-    const auto& info = pedal::kModules[module];
     float v[pedal::kNumParams];
-    for (int i = 0; i < pedal::kNumParams; ++i)
-        v[i] = proc.apvts.getRawParameterValue (pedal::kParams[i].id)->load();
+    proc.slotValues (slot, v);
+    const bool on = v[pedal::kOnParam[type]] > 0.5f;
+    const auto& info = pedal::kModules[type];
+    auto norm = [this] (int p)
+    {
+        auto* prm = proc.apvts.getParameter (proc.paramIdFor (slot, p));
+        return prm != nullptr ? prm->getValue() : 0.0f;
+    };
 
     auto r = getLocalBounds().toFloat().reduced (4.0f);
     const float sy = r.getHeight() / 252.0f;                 // layout was designed for a 252 px tall pedal
@@ -107,30 +116,31 @@ void PedalTile::paint (juce::Graphics& g)
     if (dragging) g.setOpacity (0.55f);
     gfx::drawEnclosure (g, r, body, selected);
     gfx::drawLed (g, r.getCentreX(), r.getY() + 13.0f * sy, on);
-    const bool loopEmpty = module == pedal::mLoop && ! proc.hasLoopPlugin();
-    const juce::String shown = module != pedal::mLoop ? displayText (module, v)
-                             : loopEmpty ? juce::String ("EMPTY") : proc.getLoopPluginName().toUpperCase();
+    const bool loopEmpty = type == pedal::mLoop && ! proc.hasLoopPlugin (slot);
+    const juce::String shown = type != pedal::mLoop ? displayText (type, v)
+                             : loopEmpty ? juce::String ("EMPTY") : proc.getLoopPluginName (slot).toUpperCase();
     gfx::drawDisplay (g, { r.getX() + 9.0f, r.getY() + 24.0f * sy, r.getWidth() - 18.0f, 16.0f * sy }, shown, on);
 
-    if (module == pedal::mPedalWah)
+    if (type == pedal::mPedalWah)
     {
         const bool pedalMode = pedal::inactiveReason (pedal::pPwPedal, v) == nullptr;
         gfx::drawTreadle (g, { r.getX() + 10.0f, r.getY() + 48.0f * sy, r.getWidth() - 20.0f, 104.0f * sy },
-                          proc.apvts.getParameter ("pwPedal")->getValue(), on, pedalMode);
+                          norm (pedal::pPwPedal), on, pedalMode);
     }
     else
     {
-        const auto& face = kFaces[module];
+        const auto& face = kFaces[type];
         const float kr = juce::jmin (13.0f * sy, r.getWidth() * 0.15f);
         const juce::Point<float> pos[3] { { r.getX() + r.getWidth() * 0.3f, r.getY() + 66.0f * sy },
-                                    { r.getX() + r.getWidth() * 0.7f, r.getY() + 66.0f * sy },
-                                    { r.getCentreX(),                r.getY() + 112.0f * sy } };
+                                          { r.getX() + r.getWidth() * 0.7f, r.getY() + 66.0f * sy },
+                                          { r.getCentreX(),                r.getY() + 112.0f * sy } };
         for (int k = 0; k < 3; ++k)
         {
             const int p = face.knob[k];
             if (p < 0) continue;
             const bool active = pedal::inactiveReason (p, v) == nullptr && ! loopEmpty;
-            gfx::drawKnob (g, pos[k].x, pos[k].y, kr, proc.apvts.getParameter (pedal::kParams[p].id)->getValue(), active);
+            gfx::drawKnob (g, pos[k].x, pos[k].y, kr, norm (p), active);
+            if (sy < 0.8f) continue;   // small pedals (many rows): the labels would sit on the knobs
             g.setColour (juce::Colours::white.withAlpha (active ? 0.85f : 0.35f));
             g.setFont (gfx::font (juce::jmax (6.5f, 7.5f * sy), true));
             g.drawText (face.label[k], juce::Rectangle<float> (pos[k].x - 24.0f, pos[k].y + kr + 3.0f, 48.0f, 10.0f).toNearestInt(),
@@ -146,13 +156,20 @@ void PedalTile::paint (juce::Graphics& g)
     g.setColour (on ? juce::Colours::white : juce::Colours::white.withAlpha (0.55f));
     g.drawText (info.shortName, nameArea, juce::Justification::centred);
 
+    // slot number (the automation names start with it: "P3 Delay Time")
+    g.setFont (gfx::font (8.0f, true));
+    g.setColour (juce::Colours::black.withAlpha (0.55f));
+    g.fillRoundedRectangle (r.getX() + 6.0f, r.getY() + 7.0f * sy, 19.0f, 11.0f, 5.5f);
+    g.setColour (juce::Colours::white.withAlpha (0.7f));
+    g.drawText ("P" + juce::String (slot + 1), juce::Rectangle<float> (r.getX() + 6.0f, r.getY() + 7.0f * sy, 19.0f, 11.0f).toNearestInt(),
+                juce::Justification::centred);
+
     // what leaves this pedal right now: ST (stereo) or M (mono)
-    const bool st = owner.isStereo (module);
+    const bool st = owner.isStereo (slot);
     const juce::Rectangle<float> pill (r.getRight() - 25.0f, r.getY() + 7.0f * sy, 19.0f, 11.0f);
-    g.setColour (st ? juce::Colour (0xff3d8bfd) : juce::Colours::black.withAlpha (0.45f));
+    g.setColour (st ? Colours::stereo : juce::Colours::black.withAlpha (0.45f));
     g.fillRoundedRectangle (pill, 5.5f);
     g.setColour (st ? juce::Colours::white : juce::Colours::white.withAlpha (0.6f));
-    g.setFont (gfx::font (8.0f, true));
     g.drawText (st ? "ST" : "M", pill.toNearestInt(), juce::Justification::centred);
 }
 
@@ -163,20 +180,22 @@ void PedalTile::resized()
     footswitch.setBounds (juce::Rectangle<int> (d, d).withCentre ({ r.getCentreX(), r.getBottom() - (int) (r.getHeight() * 0.135f) }));
 }
 
-void PedalTile::mouseDown (const juce::MouseEvent&)
+void PedalTile::mouseDown (const juce::MouseEvent& e)
 {
-    owner.selectModule (module);
+    owner.selectSlot (slot);
+    if (e.mods.isPopupMenu()) owner.pedalMenu (slot);
 }
 
 void PedalTile::mouseDrag (const juce::MouseEvent& e)
 {
+    if (e.mods.isPopupMenu()) return;
     if (! dragging && e.getDistanceFromDragStart() > 10)
     {
         dragging = true;
         repaint();
     }
     if (dragging)
-        owner.dragTile (module, e.getEventRelativeTo (&owner).getPosition());
+        owner.dragNode (slot, -1, e.getScreenPosition());
 }
 
 void PedalTile::mouseUp (const juce::MouseEvent&)
@@ -184,55 +203,514 @@ void PedalTile::mouseUp (const juce::MouseEvent&)
     if (dragging)
     {
         dragging = false;
-        owner.dropTile (module);
+        owner.dropNode();
         repaint();
     }
 }
 
-// =====================================================================  RoutingBlock
+// =====================================================================  SplitBlock
 
-void RoutingBlock::paint (juce::Graphics& g)
+SplitBlock::SplitBlock (PedalForgeEditor& o, PedalForgeProcessor& p, int splitId, bool merge)
+    : split (splitId), isMerge (merge), owner (o), proc (p)
+{
+    setTooltip (merge ? "Merge: click to set each path's level, pan and polarity. Right-click to remove the split."
+                      : "Split: click to choose Y, A/B route or crossover. Drag to move it with its paths. Right-click to remove it.");
+}
+
+void SplitBlock::paint (juce::Graphics& g)
 {
     const auto b = getLocalBounds().toFloat();
-    const bool isSplit = block == pedal::kSplitBlock;
-    // the connection between the two rows
+    if (dragging) g.setOpacity (0.5f);
+    // the connection between the two paths
     g.setColour (juce::Colour (0xff0a0a0a));
-    g.fillRoundedRectangle (b.getCentreX() - 3.0f, cableYA, 6.0f, cableYB - cableYA, 3.0f);
-    // the junction box on the upper row
-    auto box = juce::Rectangle<float> (b.getX() + 2.0f, cableYA - 30.0f, b.getWidth() - 4.0f, 60.0f);
+    g.fillRoundedRectangle (b.getCentreX() - 3.0f, yA, 6.0f, yB - yA, 3.0f);
+    // the junction box on path A's row
+    auto box = juce::Rectangle<float> (b.getX() + 2.0f, yA - 30.0f, b.getWidth() - 4.0f, 60.0f);
     juce::ColourGradient grad (juce::Colour (0xff4a505c), 0.0f, box.getY(), juce::Colour (0xff272a31), 0.0f, box.getBottom(), false);
     g.setGradientFill (grad);
     g.fillRoundedRectangle (box, 6.0f);
-    g.setColour (selected ? juce::Colour (0xfff5a623) : juce::Colours::white.withAlpha (0.25f));
+    g.setColour (selected ? Colours::accent : juce::Colours::white.withAlpha (0.25f));
     g.drawRoundedRectangle (box, 6.0f, selected ? 2.0f : 1.0f);
-    // lower junction
-    auto low = juce::Rectangle<float> (b.getCentreX() - 9.0f, cableYB - 9.0f, 18.0f, 18.0f);
+    // the junction on path B's row
+    auto low = juce::Rectangle<float> (b.getCentreX() - 9.0f, yB - 9.0f, 18.0f, 18.0f);
     g.setGradientFill (grad);
     g.fillEllipse (low);
     g.setColour (juce::Colours::white.withAlpha (0.3f));
     g.drawEllipse (low, 1.0f);
 
+    float v[pedal::kNumParams];
+    proc.splitValues (split, v);
     g.setColour (juce::Colours::white);
     g.setFont (gfx::font (9.0f, true));
-    g.drawText (isSplit ? "SPLIT" : "MERGE", box.removeFromTop (22.0f).toNearestInt(), juce::Justification::centred);
+    g.drawText (isMerge ? "MERGE" : "SPLIT", box.removeFromTop (22.0f).toNearestInt(), juce::Justification::centred);
     juce::String sub;
-    if (isSplit)
+    if (! isMerge)
     {
-        const int type = (int) proc.apvts.getRawParameterValue ("spType")->load();
-        sub = type == 0 ? "Y" : type == 1 ? "A/B" : juce::String ((int) proc.apvts.getRawParameterValue ("spFreq")->load()) + "Hz";
+        const int type = (int) v[pedal::pSpType];
+        sub = type == 0 ? "Y" : type == 1 ? "A/B" : juce::String ((int) v[pedal::pSpFreq]) + "Hz";
     }
     else
-        sub = proc.apvts.getRawParameterValue ("mgBPhase")->load() > 0.5f ? "A-B" : "A+B";
-    g.setColour (juce::Colour (0xfff5a623));
+        sub = v[pedal::pMgBPhase] > 0.5f ? "A-B" : "A+B";
+    g.setColour (Colours::accent);
     g.setFont (gfx::font (8.5f, true));
     g.drawText (sub, box.toNearestInt(), juce::Justification::centred);
     g.setColour (juce::Colours::white.withAlpha (0.45f));
     g.setFont (gfx::font (8.0f, true));
-    g.drawText ("A", juce::Rectangle<float> (b.getX(), cableYA - 44.0f, b.getWidth(), 12.0f).toNearestInt(), juce::Justification::centred);
-    g.drawText ("B", juce::Rectangle<float> (b.getX(), cableYB + 11.0f, b.getWidth(), 12.0f).toNearestInt(), juce::Justification::centred);
+    g.drawText ("A", juce::Rectangle<float> (b.getX(), yA - 44.0f, b.getWidth(), 12.0f).toNearestInt(), juce::Justification::centred);
+    g.drawText ("B", juce::Rectangle<float> (b.getX(), yB + 11.0f, b.getWidth(), 12.0f).toNearestInt(), juce::Justification::centred);
 }
 
-void RoutingBlock::mouseDown (const juce::MouseEvent&) { owner.selectModule (block); }
+void SplitBlock::mouseDown (const juce::MouseEvent& e)
+{
+    owner.selectSplit (split);
+    if (e.mods.isPopupMenu()) owner.splitMenu (split);
+}
+
+void SplitBlock::mouseDrag (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu()) return;
+    if (! dragging && e.getDistanceFromDragStart() > 10) dragging = true;
+    if (dragging) owner.dragNode (-1, split, e.getScreenPosition());
+}
+
+void SplitBlock::mouseUp (const juce::MouseEvent&)
+{
+    if (dragging)
+    {
+        dragging = false;
+        owner.dropNode();
+    }
+}
+
+// =====================================================================  BoardView
+
+void BoardView::paint (juce::Graphics& g)
+{
+    const auto& L = owner.boardLayout();
+    auto& proc = owner.processor();
+    const auto area = getLocalBounds().toFloat();
+    juce::ColourGradient bg (juce::Colour (0xff24262c), 0.0f, 0.0f, juce::Colour (0xff17181c), 0.0f, area.getBottom(), false);
+    g.setGradientFill (bg);
+    g.fillRect (area);
+
+    // the strip under the board: drop a pedal here for a parallel path
+    {
+        const juce::Rectangle<float> strip (L.strip.x, L.strip.y, L.strip.w, L.strip.h);
+        const bool hot = owner.isDragging() && owner.currentDrop().newSplit;
+        juce::Path outline; outline.addRoundedRectangle (strip.reduced (2.0f), 8.0f);
+        juce::Path dashed;
+        const float dashes[] { 6.0f, 5.0f };
+        juce::PathStrokeType (1.0f).createDashedStroke (dashed, outline, dashes, 2);
+        g.setColour (hot ? Colours::accent : Colours::outline.brighter (0.3f));
+        g.fillPath (dashed);
+        g.setColour (hot ? Colours::accent : Colours::dim.withAlpha (0.8f));
+        g.setFont (font (12.0f));
+        g.drawText ("Drop a pedal here to run it on a parallel path (a new split: the signal goes through it and around it)",
+                    strip.toNearestInt(), juce::Justification::centred);
+    }
+
+    // empty paths
+    g.setColour (Colours::dim.withAlpha (0.6f));
+    g.setFont (font (10.0f, true));
+    for (const auto& s : L.splits)
+    {
+        const float w = s.innerX1 - s.innerX0;
+        if (s.emptyA) g.drawText ("DRY", juce::Rectangle<float> (s.innerX0, s.yA - 22.0f, w, 14.0f).toNearestInt(), juce::Justification::centred);
+        if (s.emptyB) g.drawText ("DRY", juce::Rectangle<float> (s.innerX0, s.yB - 22.0f, w, 14.0f).toNearestInt(), juce::Justification::centred);
+    }
+
+    const float cy = L.cableY0;
+    g.setFont (font (11.0f, true));
+    g.setColour (Colours::dim);
+    g.drawText ("IN", 4, (int) cy - 34, 40, 14, juce::Justification::centred);
+    g.drawText ("OUT", (int) area.getRight() - 44, (int) cy - 34, 40, 14, juce::Justification::centred);
+    g.setFont (font (9.0f, true));
+    const bool inSt = owner.isStereo (board::kSrcIn);
+    g.setColour (inSt ? Colours::stereo : Colours::dim);
+    g.drawText (inSt ? "STEREO" : "MONO", 2, (int) cy + 12, 44, 12, juce::Justification::centred);
+    const bool outSt = proc.isStereoBus() && owner.isStereo (L.lastSource);
+    g.setColour (outSt ? Colours::stereo : Colours::dim);
+    g.drawText (proc.isStereoBus() ? (outSt ? "STEREO" : "MONO") : "MONO BUS", (int) area.getRight() - 50, (int) cy + 12, 48, 12,
+                juce::Justification::centred);
+
+    for (const auto& c : L.cables)
+        gfx::drawCable (g, c.a.x, c.b.x, c.a.y, owner.isStereo (c.source));
+
+    if (L.chain.empty())
+    {
+        g.setColour (Colours::dim);
+        g.setFont (font (14.0f));
+        g.drawText ("Empty board: click a pedal in the list on the left, or drag it here",
+                    juce::Rectangle<float> (0.0f, L.rowY (0), area.getWidth(), L.rowH).toNearestInt(), juce::Justification::centred);
+    }
+}
+
+void BoardView::paintOverChildren (juce::Graphics& g)
+{
+    const auto& d = owner.currentDrop();
+    if (owner.isDragging() && d.valid())
+    {
+        g.setColour (Colours::accent.withAlpha (d.newSplit ? 0.35f : 1.0f));
+        g.fillRoundedRectangle (d.marker.x, d.marker.y, d.marker.w, d.marker.h, 3.0f);
+    }
+}
+
+void BoardView::mouseDown (const juce::MouseEvent&) { owner.selectNothing(); }
+
+// =====================================================================  LibraryPanel
+
+LibraryPanel::LibraryPanel (PedalForgeEditor& o) : owner (o)
+{
+    setTooltip ("Click a pedal to add it after the selected one, or drag it to any spot on the board. "
+                "Add as many as you like (up to 24 pedals and 8 splits).");
+}
+
+std::vector<LibraryPanel::Row> LibraryPanel::rows() const
+{
+    std::vector<Row> out;
+    int y = 30;
+    const int head = 20, item = 22;
+    for (const auto& c : pedal::kCategories)
+    {
+        out.push_back ({ -1, { 8, y, getWidth() - 16, head }, c.name }); y += head;
+        for (int t : c.types)
+        {
+            if (t < 0) break;
+            out.push_back ({ t, { 8, y, getWidth() - 16, item }, nullptr }); y += item;
+        }
+        y += 4;
+    }
+    out.push_back ({ -1, { 8, y, getWidth() - 16, head }, "Routing" }); y += head;
+    out.push_back ({ kSplitItem, { 8, y, getWidth() - 16, item }, nullptr });
+    return out;
+}
+
+int LibraryPanel::itemAt (juce::Point<int> p) const
+{
+    for (const auto& r : rows())
+        if (r.kind != -1 && r.area.contains (p)) return r.kind;
+    return -100;
+}
+
+void LibraryPanel::paint (juce::Graphics& g)
+{
+    g.setColour (Colours::panel);
+    g.fillRoundedRectangle (getLocalBounds().toFloat(), 10.0f);
+    g.setColour (Colours::text);
+    g.setFont (font (13.0f, true));
+    g.drawText ("PEDALS", 12, 6, getWidth() - 24, 20, juce::Justification::centredLeft);
+    for (const auto& r : rows())
+    {
+        if (r.kind == -1)
+        {
+            g.setColour (Colours::dim);
+            g.setFont (font (10.5f, true));
+            g.drawText (juce::String (r.heading).toUpperCase(), r.area.withTrimmedTop (6), juce::Justification::centredLeft);
+            continue;
+        }
+        if (r.kind == hover)
+        {
+            g.setColour (Colours::accent.withAlpha (0.18f));
+            g.fillRoundedRectangle (r.area.toFloat(), 4.0f);
+        }
+        const auto sw = juce::Rectangle<float> ((float) r.area.getX() + 4.0f, (float) r.area.getCentreY() - 6.0f, 12.0f, 12.0f);
+        if (r.kind == kSplitItem)
+        {
+            g.setColour (Colours::dim);
+            g.drawLine (sw.getX(), sw.getCentreY(), sw.getRight(), sw.getY(), 1.5f);
+            g.drawLine (sw.getX(), sw.getCentreY(), sw.getRight(), sw.getBottom(), 1.5f);
+        }
+        else
+        {
+            g.setColour (juce::Colour (pedal::kModules[r.kind].colour));
+            g.fillRoundedRectangle (sw, 3.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.25f));
+            g.drawRoundedRectangle (sw, 3.0f, 1.0f);
+        }
+        g.setColour (Colours::text);
+        g.setFont (font (12.5f));
+        g.drawText (r.kind == kSplitItem ? juce::String ("Split (two paths)") : juce::String (pedal::kModules[r.kind].name),
+                    r.area.withTrimmedLeft (24), juce::Justification::centredLeft);
+    }
+}
+
+void LibraryPanel::mouseMove (const juce::MouseEvent& e)
+{
+    const int h = itemAt (e.getPosition());
+    if (h != hover) { hover = h; repaint(); }
+    setMouseCursor (h != -100 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+}
+
+void LibraryPanel::mouseExit (const juce::MouseEvent&) { hover = -100; repaint(); }
+
+void LibraryPanel::mouseDown (const juce::MouseEvent& e)
+{
+    pressed = itemAt (e.getPosition());
+    dragging = false;
+}
+
+void LibraryPanel::mouseDrag (const juce::MouseEvent& e)
+{
+    if (pressed == -100) return;
+    if (! dragging && e.getDistanceFromDragStart() > 6) dragging = true;
+    if (dragging) owner.dragNew (pressed, e.getScreenPosition());
+}
+
+void LibraryPanel::mouseUp (const juce::MouseEvent& e)
+{
+    if (pressed != -100)
+    {
+        if (dragging) owner.dropNew (pressed);
+        else if (itemAt (e.getPosition()) == pressed) owner.addFromLibrary (pressed);
+    }
+    pressed = -100;
+    dragging = false;
+}
+
+// =====================================================================  TunerView
+
+static const juce::Identifier kTuningId ("tunerTuning"), kCustomId ("tunerCustom"), kModeId ("tunerMode"),
+                              kRefId ("tunerRef"), kMuteId ("tunerMute");
+
+TunerView::TunerView (PedalForgeProcessor& p) : proc (p)
+{
+    for (int i = 0; i < tuner::kNumTunings; ++i) tuningBox.addItem (tuner::kTunings[i].name, i + 1);
+    tuningBox.addSeparator();
+    tuningBox.addItem ("Custom (click a string's note to change it)", 100);
+    tuningBox.onChange = [this]
+    {
+        const int id = tuningBox.getSelectedId();
+        proc.setTunerSetting (kTuningId, id == 100 ? -1 : id - 1);
+        if (id == 100 && proc.getTunerSetting (kCustomId, {}).toString().isEmpty())
+        {
+            juce::StringArray s;   // start the custom tuning from the one shown before
+            for (int n : currentNotes()) s.add (juce::String (n));
+            proc.setTunerSetting (kCustomId, s.joinIntoString (","));
+        }
+        shown = {}; repaint();
+    };
+    modeBox.addItem ("Auto: strum, or play one string", 1);
+    modeBox.addItem ("Strum: all strings", 2);
+    modeBox.addItem ("Single string (chromatic)", 3);
+    modeBox.onChange = [this] { proc.setTunerSetting (kModeId, modeBox.getSelectedId() - 1); shown = {}; repaint(); };
+    refSlider.setRange (430.0, 450.0, 0.5);
+    refSlider.setTextValueSuffix (" Hz");
+    refSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 66, 20);
+    refSlider.setDoubleClickReturnValue (true, 440.0);
+    refSlider.onValueChange = [this] { proc.setTunerSetting (kRefId, refSlider.getValue()); };
+    refLabel.setText ("A4 =", juce::dontSendNotification);
+    refLabel.setJustificationType (juce::Justification::centredRight);
+    muteButton.setTooltip ("Silence the output while the tuner is on (like a Polytune)");
+    muteButton.onClick = [this] { proc.setTunerSetting (kMuteId, muteButton.getToggleState()); };
+    closeButton.onClick = [this] { proc.setTunerOn (false); if (onClose) onClose(); };
+    for (juce::Component* c : { (juce::Component*) &tuningBox, (juce::Component*) &modeBox, (juce::Component*) &refSlider,
+                                (juce::Component*) &refLabel, (juce::Component*) &muteButton, (juce::Component*) &closeButton })
+        addAndMakeVisible (c);
+    refreshTuning();
+}
+
+TunerView::~TunerView()
+{
+    stopTimer();
+    proc.setTunerListening (false);
+}
+
+void TunerView::refreshTuning()
+{
+    const int t = (int) proc.getTunerSetting (kTuningId, 0);
+    tuningBox.setSelectedId (t < 0 ? 100 : juce::jlimit (0, tuner::kNumTunings - 1, t) + 1, juce::dontSendNotification);
+    modeBox.setSelectedId ((int) proc.getTunerSetting (kModeId, 0) + 1, juce::dontSendNotification);
+    refSlider.setValue ((double) proc.getTunerSetting (kRefId, 440.0), juce::dontSendNotification);
+    muteButton.setToggleState ((bool) proc.getTunerSetting (kMuteId, true), juce::dontSendNotification);
+}
+
+std::vector<int> TunerView::currentNotes() const
+{
+    const int t = (int) proc.getTunerSetting (kTuningId, 0);
+    std::vector<int> notes;
+    if (t < 0)
+        for (const auto& s : juce::StringArray::fromTokens (proc.getTunerSetting (kCustomId, {}).toString(), ",", ""))
+            if (notes.size() < 8) notes.push_back (juce::jlimit (21, 84, s.getIntValue()));
+    if (notes.empty())
+    {
+        const auto& tu = tuner::kTunings[juce::jlimit (0, tuner::kNumTunings - 1, t)];
+        notes.assign (tu.notes, tu.notes + tu.count);
+    }
+    return notes;
+}
+
+void TunerView::visibilityChanged()
+{
+    proc.setTunerListening (isVisible());
+    if (isVisible()) { refreshTuning(); shown = {}; startTimerHz (15); }
+    else stopTimer();
+}
+
+void TunerView::timerCallback()
+{
+    const double rate = proc.tunerRate();
+    const int n = tuner::Analyzer::strumLength (rate);
+    if (! proc.tunerSamples (samples, n)) return;
+    const auto notes = currentNotes();
+    const double a4 = (double) proc.getTunerSetting (kRefId, 440.0);
+    const auto mode = (tuner::Mode) juce::jlimit (0, 2, (int) proc.getTunerSetting (kModeId, 0));
+    reading = analyzer.analyse (samples.data(), n, rate, notes.data(), (int) notes.size(), a4, mode);
+    bool any = reading.noteHeard;
+    for (int s = 0; s < reading.numStrings; ++s) any |= reading.strings[s].heard;
+    if (any) { shown = reading; holdTicks = 22; }           // keep the last reading ~1.5 s after the strings fade
+    else if (holdTicks > 0 && --holdTicks == 0) shown = {};
+    repaint();
+}
+
+void TunerView::resized()
+{
+    auto r = getLocalBounds().reduced (18, 14);
+    auto top = r.removeFromTop (30);
+    closeButton.setBounds (top.removeFromRight (80));
+    top.removeFromRight (12);
+    muteButton.setBounds (top.removeFromRight (160));
+    top.removeFromRight (8);
+    refSlider.setBounds (top.removeFromRight (190));
+    refLabel.setBounds (top.removeFromRight (44));
+    top.removeFromLeft (90);   // the title
+    tuningBox.setBounds (top.removeFromLeft (juce::jmin (260, top.getWidth() / 2)));
+    top.removeFromLeft (8);
+    modeBox.setBounds (top.removeFromLeft (juce::jmin (240, top.getWidth())));
+}
+
+void TunerView::mouseDown (const juce::MouseEvent& e)
+{
+    // custom tuning: click a string to pick its note, add or remove strings
+    if ((int) proc.getTunerSetting (kTuningId, 0) >= 0) return;
+    for (size_t s = 0; s < stringAreas.size(); ++s)
+        if (stringAreas[s].contains (e.getPosition()))
+        {
+            juce::PopupMenu m, notes;
+            auto cur = currentNotes();
+            for (int n = 23; n <= 76; ++n) notes.addItem (n, noteName (n), true, n == cur[s]);
+            m.addSubMenu ("Note", notes);
+            m.addItem (1000, "Add a string above this one", cur.size() < 8);
+            m.addItem (1001, "Remove this string", cur.size() > 1);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(), [this, s] (int id)
+            {
+                auto notesNow = currentNotes();
+                if (id >= 23 && id <= 76) notesNow[s] = id;
+                else if (id == 1000) notesNow.insert (notesNow.begin() + (long) s + 1, juce::jmin (84, notesNow[s] + 5));
+                else if (id == 1001) notesNow.erase (notesNow.begin() + (long) s);
+                else return;
+                juce::StringArray out;
+                for (int n : notesNow) out.add (juce::String (n));
+                proc.setTunerSetting (kCustomId, out.joinIntoString (","));
+                shown = {};
+                repaint();
+            });
+            return;
+        }
+}
+
+void TunerView::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff111216));
+    g.setColour (Colours::outline);
+    g.drawRect (getLocalBounds(), 1);
+    g.setColour (Colours::text);
+    g.setFont (font (20.0f, true));
+    g.drawText ("TUNER", 18, 14, 90, 30, juce::Justification::centredLeft);
+
+    const auto notes = currentNotes();
+    const int count = (int) notes.size();
+    auto area = getLocalBounds().reduced (24, 16).withTrimmedTop (44);
+    const bool custom = (int) proc.getTunerSetting (kTuningId, 0) < 0;
+    auto colourFor = [] (float c) { const float a = std::abs (c); return a < 2.0f ? Colours::good : a < 10.0f ? Colours::accent : Colours::led; };
+
+    // single-note reading (one string played, or single mode)
+    auto big = area.removeFromTop (juce::jmax (120, area.getHeight() / 3));
+    if (shown.single || (int) proc.getTunerSetting (kModeId, 0) == tuner::kSingle)
+    {
+        if (shown.noteHeard)
+        {
+            const bool onString = shown.string >= 0;
+            const float c = onString ? shown.stringCents : shown.noteCents;
+            const int target = onString ? notes[(size_t) shown.string] : shown.note;
+            g.setColour (colourFor (c));
+            g.setFont (font (54.0f, true));
+            g.drawText (noteName (target), big.removeFromTop (64), juce::Justification::centred);
+            // the scale: -50..+50 cents
+            auto sc = big.removeFromTop (34).reduced (big.getWidth() / 6, 6).toFloat();
+            g.setColour (Colours::outline);
+            g.fillRoundedRectangle (sc, 4.0f);
+            g.setColour (Colours::good.withAlpha (0.35f));
+            g.fillRect (sc.getCentreX() - sc.getWidth() * 0.02f, sc.getY(), sc.getWidth() * 0.04f, sc.getHeight());
+            const float x = sc.getCentreX() + juce::jlimit (-50.0f, 50.0f, c) / 50.0f * sc.getWidth() * 0.5f;
+            g.setColour (colourFor (c));
+            g.fillRoundedRectangle (x - 3.0f, sc.getY() - 4.0f, 6.0f, sc.getHeight() + 8.0f, 3.0f);
+            g.setColour (Colours::text);
+            g.setFont (font (15.0f));
+            juce::String t = (c >= 0 ? "+" : "") + juce::String (c, 1) + " cents   (" + juce::String (shown.hz, 2) + " Hz)";
+            if (! onString) t << "   not a string of this tuning";
+            g.drawText (t, big.removeFromTop (24), juce::Justification::centred);
+        }
+        else
+        {
+            g.setColour (Colours::dim);
+            g.setFont (font (16.0f));
+            g.drawText ("Play a single string", big, juce::Justification::centred);
+        }
+    }
+    else
+    {
+        g.setColour (Colours::dim);
+        g.setFont (font (16.0f));
+        bool any = false;
+        for (int s = 0; s < shown.numStrings; ++s) any |= shown.strings[s].heard;
+        g.drawText (any ? "Strum all strings: each bar shows how far that string is off (green = in tune)"
+                        : "Strum all strings, or play one string", big, juce::Justification::centred);
+    }
+
+    // one bar per string (lowest string on the left), like a Polytune
+    stringAreas.clear();
+    const int colW = juce::jmin (90, area.getWidth() / juce::jmax (1, count));
+    auto row = area.withSizeKeepingCentre (colW * count, area.getHeight());
+    for (int s = 0; s < count; ++s)
+    {
+        auto col = row.removeFromLeft (colW).reduced (8, 0);
+        stringAreas.push_back (col);
+        auto label = col.removeFromBottom (30);
+        auto centsText = col.removeFromTop (22);
+        const auto bar = col.reduced (juce::jmax (4, col.getWidth() / 2 - 14), 4).toFloat();
+        g.setColour (Colours::board);
+        g.fillRoundedRectangle (bar, 6.0f);
+        g.setColour (Colours::outline.brighter (0.2f));
+        g.drawHorizontalLine ((int) bar.getCentreY(), bar.getX() - 4.0f, bar.getRight() + 4.0f);
+
+        const bool fromSingle = shown.single && shown.noteHeard;
+        bool heard = false; float c = 0; bool farLow = false, farHigh = false;
+        if (fromSingle) { heard = shown.string == s; c = shown.stringCents; }
+        else if (s < shown.numStrings)
+        {
+            const auto& st = shown.strings[s];
+            heard = st.heard; c = st.cents; farLow = st.farLow; farHigh = st.farHigh;
+        }
+        if (heard)
+        {
+            if (farLow || farHigh) c = farHigh ? 60.0f : -60.0f;
+            const float y = bar.getCentreY() - juce::jlimit (-50.0f, 50.0f, c) / 50.0f * (bar.getHeight() * 0.5f - 6.0f);
+            g.setColour (colourFor (c));
+            g.fillRoundedRectangle (bar.getX() + 2.0f, y - 5.0f, bar.getWidth() - 4.0f, 10.0f, 4.0f);
+            g.setFont (font (13.0f, true));
+            g.drawText (farLow ? "LOW" : farHigh ? "HIGH" : (c >= 0 ? "+" : "") + juce::String ((int) std::lround (c)),
+                        centsText, juce::Justification::centred);
+        }
+        g.setColour (heard ? Colours::text : Colours::dim);
+        g.setFont (font (16.0f, true));
+        g.drawText (noteName (notes[(size_t) s]), label, juce::Justification::centred);
+        if (custom)
+        {
+            g.setColour (Colours::accent.withAlpha (0.6f));
+            g.drawRoundedRectangle (label.toFloat().reduced (2.0f), 4.0f, 1.0f);
+        }
+    }
+}
 
 // =====================================================================  Editor
 
@@ -242,12 +720,15 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
     lnf.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent);
     lnf.setColour (juce::Slider::rotarySliderOutlineColourId, Colours::outline);
     lnf.setColour (juce::Slider::thumbColourId, Colours::text);
+    lnf.setColour (juce::Slider::trackColourId, Colours::accent);
+    lnf.setColour (juce::Slider::backgroundColourId, Colours::outline);
     lnf.setColour (juce::Slider::textBoxTextColourId, Colours::text);
     lnf.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     lnf.setColour (juce::Label::textColourId, Colours::dim);
     lnf.setColour (juce::TextButton::buttonColourId, Colours::panel);
+    lnf.setColour (juce::TextButton::buttonOnColourId, Colours::accent);
     lnf.setColour (juce::TextButton::textColourOffId, Colours::text);
-    lnf.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    lnf.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
     lnf.setColour (juce::ToggleButton::textColourId, Colours::text);
     lnf.setColour (juce::ToggleButton::tickColourId, Colours::accent);
     lnf.setColour (juce::ComboBox::backgroundColourId, Colours::panel);
@@ -257,39 +738,24 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
     lnf.setColour (juce::PopupMenu::backgroundColourId, Colours::panel);
     lnf.setColour (juce::PopupMenu::textColourId, Colours::text);
     lnf.setColour (juce::PopupMenu::highlightedBackgroundColourId, Colours::accent.withAlpha (0.35f));
+    lnf.setColour (juce::ScrollBar::thumbColourId, Colours::dim.withAlpha (0.6f));
     setLookAndFeel (&lnf);
 
-    for (int m = 0; m < pedal::kNumModules; ++m)
-    {
-        tiles[(size_t) m] = std::make_unique<PedalTile> (*this, proc, m);
-        addAndMakeVisible (*tiles[(size_t) m]);
-    }
-
-    addChildComponent (splitBlock);
-    addChildComponent (mergeBlock);
-    splitBlock.setTooltip ("Split: click to choose Y, A/B route or crossover");
-    mergeBlock.setTooltip ("Merge: click to set the level, pan and polarity of each path");
-    positionBox.setTooltip ("Where this pedal sits: in the main chain, or on one of the two parallel paths");
-    positionBox.onChange = [this]
-    {
-        const int id = positionBox.getSelectedId();
-        if (id > 0 && selected >= 0)
-        {
-            proc.moveToLane (selected, id - 1);
-            layoutBoard();
-            refreshPositionBox();
-        }
-    };
-    addAndMakeVisible (positionBox);
+    viewport.setViewedComponent (&boardView, false);
+    viewport.setScrollBarsShown (true, true, true, true);
+    addAndMakeVisible (viewport);
+    addAndMakeVisible (library);
+    addChildComponent (tunerView);
 
     // presets
     for (int i = 0; i < pedal::kNumPresets; ++i)
         presetBox.addItem (pedal::kPresets[i].name, i + 1);
     presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
+    presetBox.setTooltip ("A preset puts its own pedals on the board. Your FX Loop pedals (and the plugins in them) stay.");
     presetBox.onChange = [this]
     {
         const int id = presetBox.getSelectedId();
-        if (id > 0)
+        if (id > 0 && id - 1 != proc.getCurrentProgram())
         {
             proc.setCurrentProgram (id - 1);
             presetHint.setText ("Put this instance: " + juce::String (pedal::kPresets[id - 1].hint), juce::dontSendNotification);
@@ -298,7 +764,10 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
     auto stepPreset = [this] (int d)
     {
         const int n = pedal::kNumPresets;
-        presetBox.setSelectedId ((proc.getCurrentProgram() + d + n) % n + 1, juce::sendNotificationSync);
+        const int next = (proc.getCurrentProgram() + d + n) % n;
+        proc.setCurrentProgram (next);
+        presetBox.setSelectedId (next + 1, juce::dontSendNotification);
+        presetHint.setText ("Put this instance: " + juce::String (pedal::kPresets[next].hint), juce::dontSendNotification);
     };
     presetPrev.onClick = [stepPreset] { stepPreset (-1); };
     presetNext.onClick = [stepPreset] { stepPreset (1); };
@@ -308,17 +777,24 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
                                 (juce::Component*) &presetNext, (juce::Component*) &presetHint })
         addAndMakeVisible (c);
 
+    // tuner
+    tunerButton.setClickingTogglesState (true);
+    tunerButton.setTooltip ("Strum tuner: strum all strings and see which ones are off (mutes the output). "
+                            "It's also a parameter, so you can put it on a footswitch with MIDI learn.");
+    tunerAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "tuner", tunerButton);
+    addAndMakeVisible (tunerButton);
+
     // global in / out / trails
     for (auto* s : { &inGain, &outGain })
     {
         s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
-        s->setTextValueSuffix (" dB");
-        s->setNumDecimalPlacesToDisplay (1);
         addAndMakeVisible (s);
     }
     inLabel.setText ("Input", juce::dontSendNotification);
     outLabel.setText ("Output", juce::dontSendNotification);
-    for (auto* l : { &inLabel, &outLabel })
+    widthLabel.setText ("Width", juce::dontSendNotification);
+    balanceLabel.setText ("Balance", juce::dontSendNotification);
+    for (auto* l : { &inLabel, &outLabel, &widthLabel, &balanceLabel })
     {
         l->setJustificationType (juce::Justification::centred);
         l->setFont (font (11.0f));
@@ -328,30 +804,23 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
     outAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "outGain", outGain);
     widthK.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
     balanceK.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
-    widthK.setNumDecimalPlacesToDisplay (2);
-    balanceK.setNumDecimalPlacesToDisplay (2);
     widthK.setTooltip ("Stereo width of the whole output: 0 = mono, 1 = as is, 2 = extra wide");
     addAndMakeVisible (widthK); addAndMakeVisible (balanceK);
-    widthLabel.setText ("Width", juce::dontSendNotification);
-    balanceLabel.setText ("Balance", juce::dontSendNotification);
-    for (auto* l : { &widthLabel, &balanceLabel })
-    {
-        l->setJustificationType (juce::Justification::centred);
-        l->setFont (font (11.0f));
-        addAndMakeVisible (l);
-    }
     widthAtt   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "width", widthK);
     balanceAtt = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "balance", balanceK);
+    trails.setTooltip ("Delay and reverb tails keep ringing after you switch them off");
+    addAndMakeVisible (trails);
+    trailsAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "trails", trails);
 
-    learnButton.setTooltip ("Play the root note, or a phrase in your key, for a few seconds");
+    // selected-pedal panel
     learnButton.onClick = [this]
     {
         if (proc.isLearning()) proc.stopLearn();
-        else { proc.startLearn(); learnMessage = {}; }
+        else { proc.startLearn (selSlot); learnMessage = {}; }
     };
     loopPicker.setTextWhenNothingSelected ("Choose amp / plugin...");
     loopPicker.onChange = [this] { loopPicked(); };
-    loopOpen.onClick = [this] { proc.showLoopWindow(); };
+    loopOpen.onClick = [this] { proc.showLoopWindow (selSlot); };
     loopOpen.setTooltip ("Open the loaded plugin's own window");
     loopStatus.setFont (font (13.0f));
     loopStatus.setColour (juce::Label::textColourId, Colours::accent);
@@ -361,42 +830,46 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
                               "(the whole plugin state: model, IR and knobs)");
     loopPresetBox.onChange = [this] { loopPresetPicked(); };
     for (juce::Component* c : { (juce::Component*) &loopPicker, (juce::Component*) &loopOpen, (juce::Component*) &loopStatus,
-                                (juce::Component*) &loopPresetBox })
+                                (juce::Component*) &loopPresetBox, (juce::Component*) &learnButton, (juce::Component*) &harmStatus })
         addChildComponent (c);
-
     harmStatus.setFont (font (13.0f));
     harmStatus.setColour (juce::Label::textColourId, Colours::accent);
-    addChildComponent (learnButton);
-    addChildComponent (harmStatus);
 
-    trails.setTooltip ("Delay and reverb tails keep ringing after you switch them off");
-    addAndMakeVisible (trails);
-    trailsAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "trails", trails);
-
-    // selected-pedal panel
     pedalTitle.setFont (font (20.0f, true));
     pedalTitle.setColour (juce::Label::textColourId, Colours::text);
     pedalHint.setFont (font (12.0f));
     auto step = [this] (int d)
     {
-        if (selected < 0) return;
-        const auto lists = proc.getLaneLists();
-        const int lane = proc.getLanes()[(size_t) selected];
-        const auto& v = lists[(size_t) lane];
-        const int idx = (int) (std::find (v.begin(), v.end(), selected) - v.begin());
-        proc.moveModule (selected, lane, idx + d);
-        layoutBoard();
+        if (selSlot < 0 && selSplit < 0) return;
+        const auto c = proc.getBoard();
+        board::ChainPath path; int idx = -1;
+        if (! board::locate (c, selSlot, selSlot >= 0 ? -1 : selSplit, path, idx)) return;
+        const int n = (int) board::chainAt (c, path)->size();
+        if (idx + d < 0 || idx + d >= n) return;
+        proc.moveNode (path, idx, path, d < 0 ? idx - 1 : idx + 2);
     };
     moveLeft.onClick  = [step] { step (-1); };
     moveRight.onClick = [step] { step (1); };
-    for (juce::Component* c : { (juce::Component*) &pedalTitle, (juce::Component*) &pedalHint,
-                                (juce::Component*) &moveLeft, (juce::Component*) &moveRight })
+    moveLeft.setTooltip ("Move it one step earlier in its chain");
+    moveRight.setTooltip ("Move it one step later in its chain");
+    duplicateButton.setTooltip ("Add a copy of this pedal right after it, with the same settings");
+    duplicateButton.onClick = [this] { if (selSlot >= 0) { const int s = proc.duplicatePedal (selSlot); if (s >= 0) selectSlot (s); } };
+    removeButton.onClick = [this]
+    {
+        if (selSlot >= 0) { proc.removePedal (selSlot); selectNothing(); }
+        else if (selSplit >= 0) { proc.removeSplit (selSplit); selectNothing(); }
+    };
+    for (juce::Component* c : { (juce::Component*) &pedalTitle, (juce::Component*) &pedalHint, (juce::Component*) &moveLeft,
+                                (juce::Component*) &moveRight, (juce::Component*) &duplicateButton, (juce::Component*) &removeButton })
         addAndMakeVisible (c);
 
+    setWantsKeyboardFocus (true);
     setResizable (true, true);
-    setResizeLimits (1150, 700, 1950, 1300);
-    setSize (1360, 800);
-    selectModule (selected);
+    setResizeLimits (1150, 700, 2400, 1500);
+    setSize (1400, 820);
+    rebuildBoard();
+    const auto slots = board::slotsIn (proc.getBoard());
+    if (! slots.empty()) selectSlot (slots.back()); else selectNothing();
     startTimerHz (20);
 }
 
@@ -404,46 +877,257 @@ PedalForgeEditor::~PedalForgeEditor()
 {
     stopTimer();
     sliderAtt.clear(); comboAtt.clear(); buttonAtt.clear();
-    inAtt.reset(); outAtt.reset(); trailsAtt.reset(); widthAtt.reset(); balanceAtt.reset();
+    inAtt.reset(); outAtt.reset(); trailsAtt.reset(); widthAtt.reset(); balanceAtt.reset(); tunerAtt.reset();
+    tiles.clear(); splitBlocks.clear();
     setLookAndFeel (nullptr);
 }
 
-void PedalForgeEditor::selectModule (int module)
+// ---------------------------------------------------------------- the board
+
+void PedalForgeEditor::rebuildBoard()
 {
-    selected = module;
-    for (auto& t : tiles)
+    shownVersion = proc.boardVersion();
+    const auto c = proc.getBoard();
+    const auto slots = board::slotsIn (c);
+    const auto splits = board::splitsIn (c);
+    auto has = [] (const std::vector<int>& v, int x) { return std::find (v.begin(), v.end(), x) != v.end(); };
+
+    bool selectionGone = false;
+    for (auto it = tiles.begin(); it != tiles.end();)
+        if (! has (slots, it->first) || proc.slotType (it->first) != it->second->type)
+        {
+            selectionGone |= it->first == selSlot;
+            it = tiles.erase (it);
+        }
+        else ++it;
+    for (int s : slots)
+        if (tiles.count (s) == 0 && proc.slotType (s) >= 0)
+        {
+            auto t = std::make_unique<PedalTile> (*this, proc, s, proc.slotType (s));
+            boardView.addAndMakeVisible (*t);
+            tiles[s] = std::move (t);
+        }
+    for (auto it = splitBlocks.begin(); it != splitBlocks.end();)
+        if (! has (splits, it->first)) { selectionGone |= it->first == selSplit; it = splitBlocks.erase (it); }
+        else ++it;
+    for (int j : splits)
+        if (splitBlocks.count (j) == 0)
+        {
+            auto a = std::make_unique<SplitBlock> (*this, proc, j, false);
+            auto b = std::make_unique<SplitBlock> (*this, proc, j, true);
+            boardView.addAndMakeVisible (*a); boardView.addAndMakeVisible (*b);
+            splitBlocks[j] = { std::move (a), std::move (b) };
+        }
+    if (selSlot >= 0 && ! has (slots, selSlot)) selectionGone = true;
+    if (selSplit >= 0 && ! has (splits, selSplit)) selectionGone = true;
+    layoutBoard();
+    if (selectionGone) selectNothing();
+    else if (selSlot >= 0) selectSlot (selSlot);   // the tile may be new (refresh its highlight and the panel)
+}
+
+void PedalForgeEditor::layoutBoard()
+{
+    const float vw = (float) viewport.getWidth(), vh = (float) viewport.getHeight() - 2.0f;
+    layout.compute (proc.getBoard(), vw, vh, dragSlot, dragSplit);
+    boardView.setSize ((int) layout.width, (int) layout.height);
+    for (auto& [s, t] : tiles)
     {
-        t->selected = t->module == module;
-        t->repaint();
+        if (s == dragSlot) continue;
+        t->setVisible (layout.visible[(size_t) s]);
+        const auto& r = layout.tile[(size_t) s];
+        t->setBounds (juce::Rectangle<float> (r.x, r.y, r.w, r.h).toNearestInt());
     }
-    splitBlock.selected = module == pedal::kSplitBlock;
-    mergeBlock.selected = module == pedal::kMergeBlock;
-    splitBlock.repaint(); mergeBlock.repaint();
+    for (auto& [j, blocks] : splitBlocks)
+    {
+        const board::SplitGeom* g = nullptr;
+        for (const auto& sg : layout.splits) if (sg.id == j) g = &sg;
+        for (auto* b : { blocks.first.get(), blocks.second.get() })
+        {
+            b->setVisible (g != nullptr);
+            if (g == nullptr) continue;
+            const auto& r = b->isMerge ? g->merge : g->split;
+            b->setBounds (juce::Rectangle<float> (r.x, r.y, r.w, r.h).toNearestInt());
+            b->yA = g->yA - (float) b->getY();
+            b->yB = g->yB - (float) b->getY();
+            b->repaint();
+        }
+    }
+    boardView.repaint();
+}
+
+void PedalForgeEditor::setDragPosition (juce::Point<int> screenPos)
+{
+    const auto vp = viewport.getLocalPoint (nullptr, screenPos);
+    viewport.autoScroll (vp.x, vp.y, 40, 14);
+    dragPos = boardView.getLocalPoint (nullptr, screenPos);
+    drop = viewport.getLocalBounds().contains (vp) ? layout.dropAt ((float) dragPos.x, (float) dragPos.y) : board::Drop {};
+}
+
+void PedalForgeEditor::dragNode (int slot, int split, juce::Point<int> screenPos)
+{
+    if (dragSlot != slot || dragSplit != split)
+    {
+        dragSlot = slot; dragSplit = split;
+        layoutBoard();                      // the others close the gap
+        if (slot >= 0 && tiles.count (slot)) tiles[slot]->toFront (false);
+    }
+    setDragPosition (screenPos);
+    if (slot >= 0 && tiles.count (slot))
+    {
+        auto& t = *tiles[slot];
+        t.setBounds (t.getBounds().withCentre (dragPos));
+    }
+    boardView.repaint();
+}
+
+void PedalForgeEditor::dropNode()
+{
+    if (drop.valid())
+    {
+        auto c = proc.getBoard();
+        const int newSplit = board::freeSplit (c);
+        board::ChainPath p; int idx = -1; board::Node n;
+        if (board::locate (c, dragSlot, dragSplit, p, idx) && board::takeNode (c, p, idx, n))
+        {
+            bool ok = true;
+            if (drop.newSplit)
+            {
+                if (newSplit >= 0) { board::Node sp; sp.split = newSplit; sp.b.push_back (n); ok = board::insertNode (c, {}, drop.index, sp); }
+                else ok = false;
+            }
+            else ok = board::insertNode (c, drop.path, drop.index, n);
+            if (ok) proc.setChain (c);
+        }
+    }
+    dragSlot = dragSplit = -1;
+    drop = {};
+    layoutBoard();
+}
+
+void PedalForgeEditor::dragNew (int kind, juce::Point<int> screenPos)
+{
+    dragKind = kind;
+    setDragPosition (screenPos);
+    boardView.repaint();
+    repaint();
+}
+
+void PedalForgeEditor::dropNew (int kind)
+{
+    const auto d = drop;
+    dragKind = kNoKind;
+    drop = {};
+    if (d.valid())
+    {
+        if (kind == LibraryPanel::kSplitItem)
+        {
+            const int j = proc.addSplit (d.newSplit ? board::ChainPath {} : d.path, d.index);
+            if (j >= 0) selectSplit (j);
+        }
+        else
+        {
+            const int s = proc.addPedal (kind, d.newSplit ? board::ChainPath {} : d.path, d.index);
+            if (s >= 0 && d.newSplit) proc.wrapInSplit (s, 1);
+            if (s >= 0) selectSlot (s);
+        }
+    }
+    boardView.repaint();
+    repaint();
+}
+
+void PedalForgeEditor::addFromLibrary (int kind)
+{
+    auto c = proc.getBoard();
+    board::ChainPath path; int idx = (int) c.size();
+    int i = -1;
+    if ((selSlot >= 0 || selSplit >= 0) && board::locate (c, selSlot, selSlot >= 0 ? -1 : selSplit, path, i)) idx = i + 1;
+    if (kind == LibraryPanel::kSplitItem)
+    {
+        const int j = proc.addSplit (path, idx);
+        if (j >= 0) selectSplit (j);
+        else pedalHint.setText ("No room for another split (8 at most, 3 inside each other)", juce::dontSendNotification);
+        return;
+    }
+    const int s = proc.addPedal (kind, path, idx);
+    if (s >= 0) selectSlot (s);
+    else pedalHint.setText ("The board is full (24 pedals): remove one first", juce::dontSendNotification);
+}
+
+void PedalForgeEditor::pedalMenu (int slot)
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Duplicate (same settings)");
+    m.addItem (2, "Remove");
+    m.addSeparator();
+    m.addItem (3, "Run it on a parallel path A (new split)");
+    m.addItem (4, "Run it on a parallel path B (new split)");
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [this, slot] (int id)
+    {
+        if (id == 1) { const int s = proc.duplicatePedal (slot); if (s >= 0) selectSlot (s); }
+        if (id == 2) { proc.removePedal (slot); selectNothing(); }
+        if (id == 3 || id == 4) proc.wrapInSplit (slot, id - 3);
+    });
+}
+
+void PedalForgeEditor::splitMenu (int split)
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Remove the split (its pedals stay, in a row)");
+    m.addItem (2, "Remove the split and its pedals");
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [this, split] (int id)
+    {
+        if (id == 1) proc.removeSplit (split);
+        if (id == 2)
+        {
+            const auto c = proc.getBoard();
+            board::ChainPath p; int idx = -1;
+            if (board::locate (c, -1, split, p, idx))
+            {
+                const auto& n = (*board::chainAt (c, p))[(size_t) idx];
+                std::vector<int> inside, js;
+                board::collect (n.a, inside, js); board::collect (n.b, inside, js);
+                for (int s : inside) proc.removePedal (s);
+            }
+            proc.removeSplit (split);
+        }
+        selectNothing();
+    });
+}
+
+bool PedalForgeEditor::keyPressed (const juce::KeyPress& k)
+{
+    if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey)
+    {
+        removeButton.triggerClick();
+        return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- selection and the panel
+
+void PedalForgeEditor::selectSlot (int slot)
+{
+    selSlot = slot; selSplit = -1;
+    for (auto& [s, t] : tiles) { t->selected = s == slot; t->repaint(); }
+    for (auto& [j, b] : splitBlocks) { b.first->selected = b.second->selected = false; b.first->repaint(); b.second->repaint(); }
     buildControls();
 }
 
-void PedalForgeEditor::refreshPositionBox()
+void PedalForgeEditor::selectSplit (int split)
 {
-    positionBox.clear (juce::dontSendNotification);
-    const bool par = proc.hasParallelPaths();
-    if (par)
-    {
-        positionBox.addItem ("Before the split", 1);
-        positionBox.addItem ("Path A (top)", 2);
-        positionBox.addItem ("Path B (bottom)", 3);
-        positionBox.addItem ("After the merge", 4);
-    }
-    else
-    {
-        positionBox.addItem ("Main chain", 1);
-        positionBox.addItem ("Path A: split here into two paths", 2);
-        positionBox.addItem ("Path B: split here into two paths", 3);
-    }
-    if (selected >= 0)
-    {
-        const int lane = proc.getLanes()[(size_t) selected];
-        positionBox.setSelectedId (par ? lane + 1 : 1, juce::dontSendNotification);
-    }
+    selSlot = -1; selSplit = split;
+    for (auto& [s, t] : tiles) { t->selected = false; t->repaint(); }
+    for (auto& [j, b] : splitBlocks) { b.first->selected = b.second->selected = j == split; b.first->repaint(); b.second->repaint(); }
+    buildControls();
+}
+
+void PedalForgeEditor::selectNothing()
+{
+    selSlot = selSplit = -1;
+    for (auto& [s, t] : tiles) { t->selected = false; t->repaint(); }
+    for (auto& [j, b] : splitBlocks) { b.first->selected = b.second->selected = false; b.first->repaint(); b.second->repaint(); }
+    buildControls();
 }
 
 void PedalForgeEditor::buildControls()
@@ -451,39 +1135,60 @@ void PedalForgeEditor::buildControls()
     sliderAtt.clear(); comboAtt.clear(); buttonAtt.clear();
     controls.clear(); controlLabels.clear(); controlParam.clear();
 
-    const bool isBlock = selected < 0;
-    const auto& info = pedal::kModules[isBlock ? 0 : selected];
-    pedalTitle.setText (selected == pedal::kSplitBlock ? "Split" : selected == pedal::kMergeBlock ? "Merge" : info.name, juce::dontSendNotification);
-    juce::String hint = "Usually: " + juce::String (info.placement)
-                      + "   (drag pedals to reorder; drop one on the lower row to run two parallel paths)";
-    if (selected == pedal::kSplitBlock)
-        hint = "Y: both paths get the full signal.  A/B Route: send it to A, B or both.  Crossover: lows to Path A, highs to Path B.";
-    if (selected == pedal::kMergeBlock)
-        hint = "Level and pan for each path, and B's polarity. Y-split paths are mixed at half level each, so two dry paths = unity.";
-    moveLeft.setVisible (! isBlock); moveRight.setVisible (! isBlock); positionBox.setVisible (! isBlock);
-    if (! isBlock) refreshPositionBox();
-    if (selected == pedal::mPedalWah)
-        hint = "Rock it with your expression pedal: in REAPER click the Pedal knob, then the FX window's Param > Learn, and move your pedal.";
-    if (selected == pedal::mHarm)
-        hint = "Play single notes. Pick Key and Scale, or press Learn key and play the root note (or a phrase) for a few seconds.";
-    learnButton.setVisible (selected == pedal::mHarm);
-    harmStatus.setVisible (selected == pedal::mHarm);
-    if (selected == pedal::mLoop)
-        hint = "Load your amp plugin (e.g. TONE3000) here. Pedals left of LOOP go into the amp, pedals right of it come after. "
-               "Mix below 100% blends in the clean signal (kept in time with the amp).";
+    const int type = proc.slotType (selSlot);
+    const bool isSplit = selSplit >= 0;
+    const bool any = type >= 0 || isSplit;
+    juce::String title, hint;
+    if (type >= 0)
+    {
+        title = juce::String (pedal::kModules[type].name) + "   P" + juce::String (selSlot + 1);
+        hint = "Usually: " + juce::String (pedal::kModules[type].placement)
+             + ".  Drag pedals to reorder; drop one on the strip under the board for a parallel path; right-click for more.";
+        if (type == pedal::mPedalWah)
+            hint = "Rock it with your expression pedal: in REAPER click the Pedal knob, then the FX window's Param > Learn, and move your pedal.";
+        if (type == pedal::mHarm)
+            hint = "Play single notes. Pick Key and Scale, or press Learn key and play the root note (or a phrase) for a few seconds.";
+        if (type == pedal::mLoop)
+            hint = "Load your amp plugin (e.g. TONE3000) here. Pedals before it go into the amp, pedals after it come after. "
+                   "Mix below 100% blends in the clean signal (kept in time with the amp).";
+    }
+    else if (isSplit)
+    {
+        title = "Split " + juce::String (selSplit + 1);
+        hint = "Y: both paths get the full signal.  A/B Route: send it to A, B or both.  Crossover: lows to path A, highs to path B.  "
+               "Merge: level and pan for each path, and B's polarity. Drop pedals into either path; paths can hold splits too.";
+    }
+    else
+    {
+        title = "Your pedalboard";
+        hint = "Click a pedal on the board to edit it. Add pedals from the list on the left (click, or drag to a spot). "
+               "Delete removes the selected one.";
+    }
+    pedalTitle.setText (title, juce::dontSendNotification);
+    pedalHint.setText (hint, juce::dontSendNotification);
+    for (auto* b : { &moveLeft, &moveRight, &removeButton }) b->setVisible (any);
+    duplicateButton.setVisible (type >= 0);
+    learnButton.setVisible (type == pedal::mHarm);
+    harmStatus.setVisible (type == pedal::mHarm);
     for (juce::Component* c : { (juce::Component*) &loopPicker, (juce::Component*) &loopOpen, (juce::Component*) &loopStatus,
                                 (juce::Component*) &loopPresetBox })
-        c->setVisible (selected == pedal::mLoop);
-    if (selected == pedal::mLoop) { refreshLoopPicker(); refreshLoopPresets(); }
-    pedalHint.setText (hint, juce::dontSendNotification);
-    const juce::Colour col (isBlock ? 0xff8a93a3 : info.colour);
+        c->setVisible (type == pedal::mLoop);
+    if (type == pedal::mLoop) { loopMessage = {}; refreshLoopPicker(); refreshLoopPresets(); }
+    const juce::Colour col (type >= 0 ? pedal::kModules[type].colour : 0xff8a93a3);
 
-    for (int i = 0; i < pedal::kNumParams; ++i)
+    std::vector<int> params;
+    if (type >= 0)
+    {
+        const auto& tk = pedal::typeKnobs()[(size_t) type];
+        params.assign (tk.param, tk.param + tk.count);
+    }
+    else if (isSplit)
+        for (int k = 0; k < pedal::kSplitParams; ++k) params.push_back (pedal::kSplitFirst + k);
+
+    for (int i : params)
     {
         const auto& s = pedal::kParams[i];
-        if (s.module != selected || (! isBlock && i == pedal::kOnParam[selected]))
-            continue;
-
+        const juce::String id = isSplit ? proc.paramIdForSplit (selSplit, i) : proc.paramIdFor (selSlot, i);
         auto label = std::make_unique<juce::Label> (juce::String(), s.name);
         label->setJustificationType (juce::Justification::centred);
         label->setFont (font (12.0f));
@@ -494,14 +1199,14 @@ void PedalForgeEditor::buildControls()
             auto box = std::make_unique<juce::ComboBox>();
             box->addItemList (juce::StringArray::fromTokens (s.choices, "|", ""), 1);
             addAndMakeVisible (*box);
-            comboAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, s.id, *box));
+            comboAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, id, *box));
             controls.push_back (std::move (box));
         }
         else if (s.kind == pedal::kBool)
         {
             auto t = std::make_unique<juce::ToggleButton> ("On");
             addAndMakeVisible (*t);
-            buttonAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, s.id, *t));
+            buttonAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, id, *t));
             controls.push_back (std::move (t));
         }
         else
@@ -509,14 +1214,8 @@ void PedalForgeEditor::buildControls()
             auto k = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
             k->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 16);
             k->setColour (juce::Slider::rotarySliderFillColourId, col.brighter (0.4f));
-            if (juce::String (s.unit).isNotEmpty())
-                k->setTextValueSuffix (" " + juce::String (s.unit));
-            // sensible precision: 380 ms, 2.5 kHz-ish values, -6.0 dB, 0.35
-            const juce::String unit (s.unit);
-            k->setNumDecimalPlacesToDisplay (unit == "ms" || unit == "ct" || (unit == "Hz" && s.max > 100.0f) ? 0
-                                             : unit == "dB" || unit == "st" ? 1 : 2);
             addAndMakeVisible (*k);
-            sliderAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, s.id, *k));
+            sliderAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, id, *k));
             controls.push_back (std::move (k));
         }
         controlLabels.push_back (std::move (label));
@@ -527,106 +1226,17 @@ void PedalForgeEditor::buildControls()
     repaint();
 }
 
-void PedalForgeEditor::layoutBoard()
-{
-    shownOrder = proc.getOrder();
-    shownLanes = proc.getLanes();
-    const auto area = boardArea.reduced (0, 12).toFloat();
-    layout.compute (proc.getLaneLists(), { area.getX(), area.getY(), area.getWidth(), area.getHeight() }, dragging);
-    for (int m = 0; m < pedal::kNumModules; ++m)
-    {
-        if (m == dragging) continue;
-        const auto& t = layout.tile[m];
-        tiles[(size_t) m]->setBounds (juce::Rectangle<float> (t.x, t.y, t.w, t.h).toNearestInt());
-    }
-    for (auto* blk : { &splitBlock, &mergeBlock })
-    {
-        const auto& r = blk == &splitBlock ? layout.split : layout.merge;
-        blk->setVisible (layout.parallel);
-        blk->setBounds (juce::Rectangle<float> (r.x, r.y, r.w, r.h).toNearestInt());
-        blk->cableYA = layout.cableYA - (float) blk->getY();
-        blk->cableYB = layout.cableYB - (float) blk->getY();
-    }
-    if (! layout.parallel && (selected == pedal::kSplitBlock || selected == pedal::kMergeBlock))
-        selectModule (pedal::mReverb);
-    if (selected >= 0) refreshPositionBox();
-    repaint();
-}
-
-void PedalForgeEditor::dragTile (int module, juce::Point<int> pos)
-{
-    if (dragging != module)
-    {
-        dragging = module;
-        layoutBoard();                      // the others close the gap
-        tiles[(size_t) module]->toFront (false);
-    }
-    dragPos = pos;
-    auto& t = *tiles[(size_t) module];
-    t.setBounds (t.getBounds().withCentre (pos));
-    drop = layout.dropAt ((float) pos.x, (float) pos.y);
-    repaint();
-}
-
-void PedalForgeEditor::dropTile (int module)
-{
-    if (drop.lane >= 0)
-    {
-        if (drop.splitAt >= 0) proc.moveToNewPath (module, pedal::kLaneB, drop.splitAt);
-        else proc.moveModule (module, drop.lane, drop.index);
-    }
-    dragging = -1;
-    drop = {};
-    layoutBoard();
-}
-
-bool PedalForgeEditor::isStereo (int source) const
-{
-    if (source >= 0 && source < pedal::kNumModules) return stereo[(size_t) source];
-    switch (source)
-    {
-        case board::kSrcIn:     return stereo[pedal::kNumModules];
-        case board::kSrcSplitA: return stereo[pedal::kNumModules + 1];
-        case board::kSrcSplitB: return stereo[pedal::kNumModules + 2];
-        case board::kSrcMerge:  return stereo[pedal::kNumModules + 3];
-        default:                return false;
-    }
-}
-
-void PedalForgeEditor::updateStereo()
-{
-    bool changed = false;
-    auto upd = [&changed] (bool& state, float amount)
-    {
-        const bool next = state ? amount > 0.0015f : amount > 0.004f;   // hysteresis: no flicker on the edge
-        changed |= next != state;
-        state = next;
-    };
-    for (int m = 0; m < pedal::kNumModules; ++m) upd (stereo[(size_t) m], proc.stereoOut (m));
-    upd (stereo[pedal::kNumModules], proc.stereoIn());
-    upd (stereo[pedal::kNumModules + 1], proc.stereoPathA());
-    upd (stereo[pedal::kNumModules + 2], proc.stereoPathB());
-    upd (stereo[pedal::kNumModules + 3], proc.stereoMerge());
-    if (changed) repaint (boardArea);
-}
-
-void PedalForgeEditor::drawCables (juce::Graphics& g)
-{
-    for (const auto& c : layout.cables)
-        if (c.pts.size() == 2)
-            gfx::drawCable (g, c.pts[0].x, c.pts[1].x, c.pts[0].y, isStereo (c.source));
-}
-
 // Dim and disable controls that have no effect in the current setting, with the reason as a tooltip
 void PedalForgeEditor::updateActiveControls()
 {
     float v[pedal::kNumParams];
-    for (int i = 0; i < pedal::kNumParams; ++i)
-        v[i] = proc.apvts.getRawParameterValue (pedal::kParams[i].id)->load();
+    if (selSplit >= 0) proc.splitValues (selSplit, v);
+    else proc.slotValues (selSlot, v);
+    const int type = proc.slotType (selSlot);
     for (size_t k = 0; k < controls.size(); ++k)
     {
         const char* why = pedal::inactiveReason (controlParam[k], v);
-        if (why == nullptr && pedal::kParams[controlParam[k]].module == pedal::mLoop && ! proc.hasLoopPlugin())
+        if (why == nullptr && type == pedal::mLoop && ! proc.hasLoopPlugin (selSlot))
             why = "No plugin loaded: pick one below";
         const bool active = why == nullptr;
         auto* c = controls[k].get();
@@ -642,17 +1252,50 @@ void PedalForgeEditor::updateActiveControls()
         if (controlLabels[k]->getTooltip() != tip) controlLabels[k]->setTooltip (tip);
     }
 
-    // Learn key only matters when the key does
-    const char* why = pedal::inactiveReason (pedal::pHmKey, v);
-    const bool learnActive = why == nullptr || proc.isLearning();
-    if (learnButton.isEnabled() != learnActive)
+    if (type == pedal::mHarm)   // Learn key only matters when the key does
     {
-        learnButton.setEnabled (learnActive);
-        learnButton.setAlpha (learnActive ? 1.0f : 0.35f);
+        const char* why = pedal::inactiveReason (pedal::pHmKey, v);
+        const bool learnActive = why == nullptr || proc.isLearning();
+        if (learnButton.isEnabled() != learnActive)
+        {
+            learnButton.setEnabled (learnActive);
+            learnButton.setAlpha (learnActive ? 1.0f : 0.35f);
+        }
+        learnButton.setTooltip (learnActive ? juce::String ("Play the root note, or a phrase in your key, for a few seconds")
+                                            : juce::String (why));
     }
-    learnButton.setTooltip (learnActive ? juce::String ("Play the root note, or a phrase in your key, for a few seconds")
-                                        : juce::String (why));
 }
+
+bool PedalForgeEditor::isStereo (int source) const
+{
+    if (source >= 0) return source < pedal::kMaxSlots && stereo[(size_t) source];
+    if (source == board::kSrcIn) return stereoInput;
+    const int q = -100 - source;
+    if (q < 0 || q / 3 >= pedal::kMaxSplits) return false;
+    return stereoSplit[(size_t) (q / 3)][(size_t) (q % 3)];
+}
+
+void PedalForgeEditor::updateStereo()
+{
+    bool changed = false;
+    auto upd = [&changed] (bool& state, float amount)
+    {
+        const bool next = state ? amount > 0.0015f : amount > 0.004f;   // hysteresis: no flicker on the edge
+        changed |= next != state;
+        state = next;
+    };
+    for (int s = 0; s < pedal::kMaxSlots; ++s) upd (stereo[(size_t) s], proc.stereoOut (s));
+    upd (stereoInput, proc.stereoIn());
+    for (int j = 0; j < pedal::kMaxSplits; ++j)
+    {
+        upd (stereoSplit[(size_t) j][0], proc.stereoPathA (j));
+        upd (stereoSplit[(size_t) j][1], proc.stereoPathB (j));
+        upd (stereoSplit[(size_t) j][2], proc.stereoMerge (j));
+    }
+    if (changed) boardView.repaint();
+}
+
+// ---------------------------------------------------------------- FX loop
 
 void PedalForgeEditor::refreshLoopPicker()
 {
@@ -662,25 +1305,27 @@ void PedalForgeEditor::refreshLoopPicker()
         loopPicker.addItem (loopFiles[i].getFileNameWithoutExtension(), i + 1);
     if (! loopFiles.isEmpty()) loopPicker.addSeparator();
     loopPicker.addItem ("Browse for a .vst3...", 1000);
-    if (proc.hasLoopPlugin()) loopPicker.addItem ("Unload " + proc.getLoopPluginName(), 1001);
-    loopPicker.setText (proc.hasLoopPlugin() ? proc.getLoopPluginName() : juce::String(), juce::dontSendNotification);
+    if (proc.hasLoopPlugin (selSlot)) loopPicker.addItem ("Unload " + proc.getLoopPluginName (selSlot), 1001);
+    loopPicker.setText (proc.hasLoopPlugin (selSlot) ? proc.getLoopPluginName (selSlot) : juce::String(), juce::dontSendNotification);
 }
 
 void PedalForgeEditor::loopPicked()
 {
     const int id = loopPicker.getSelectedId();
-    auto finish = [this] (const juce::String& error)
+    const int slot = selSlot;
+    auto finish = [this, slot] (const juce::String& error)
     {
         loopMessage = error;
+        if (selSlot != slot) return;
         refreshLoopPicker();
         refreshLoopPresets();
-        if (error.isEmpty() && proc.hasLoopPlugin()) proc.showLoopWindow();
+        if (error.isEmpty() && proc.hasLoopPlugin (slot)) proc.showLoopWindow (slot);
     };
     if (id >= 1 && id <= loopFiles.size())
-        finish (proc.loadLoopPlugin (loopFiles[id - 1]));
+        finish (proc.loadLoopPlugin (slot, loopFiles[id - 1]));
     else if (id == 1001)
     {
-        proc.unloadLoopPlugin();
+        proc.unloadLoopPlugin (slot);
         finish ({});
     }
     else if (id == 1000)
@@ -688,10 +1333,10 @@ void PedalForgeEditor::loopPicked()
         loopChooser = std::make_unique<juce::FileChooser> ("Choose a VST3 plugin", juce::File::getSpecialLocation (juce::File::userHomeDirectory), "*.vst3");
         loopChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                                     | juce::FileBrowserComponent::canSelectDirectories,
-                                  [this, finish] (const juce::FileChooser& fc)
+                                  [this, finish, slot] (const juce::FileChooser& fc)
                                   {
                                       const auto f = fc.getResult();
-                                      if (f != juce::File()) finish (proc.loadLoopPlugin (f));
+                                      if (f != juce::File() && proc.slotType (slot) == pedal::mLoop) finish (proc.loadLoopPlugin (slot, f));
                                       else refreshLoopPicker();
                                   });
     }
@@ -701,19 +1346,19 @@ void PedalForgeEditor::loopPicked()
 void PedalForgeEditor::refreshLoopPresets()
 {
     loopPresetBox.clear (juce::dontSendNotification);
-    loopPrograms = proc.getLoopPrograms();
-    loopSnapshots = proc.getLoopSnapshots();
-    if (! proc.hasLoopPlugin()) return;
+    loopPrograms = proc.getLoopPrograms (selSlot);
+    loopSnapshots = proc.getLoopSnapshots (selSlot);
+    if (! proc.hasLoopPlugin (selSlot)) return;
     if (! loopPrograms.isEmpty())
     {
-        loopPresetBox.addSectionHeading (proc.getLoopPluginName() + " programs");
+        loopPresetBox.addSectionHeading (proc.getLoopPluginName (selSlot) + " programs");
         for (int i = 0; i < loopPrograms.size() && i < 190; ++i) loopPresetBox.addItem (loopPrograms[i], 1 + i);
     }
     loopPresetBox.addSectionHeading ("Saved in PedalForge");
     for (int i = 0; i < loopSnapshots.size() && i < 600; ++i) loopPresetBox.addItem (loopSnapshots[i], 200 + i);
     loopPresetBox.addSeparator();
     loopPresetBox.addItem ("Save current settings as preset...", 900);
-    const auto cur = proc.getLoopPresetName();
+    const auto cur = proc.getLoopPresetName (selSlot);
     if (loopSnapshots.contains (cur))
     {
         loopPresetBox.addItem ("Update '" + cur + "' with current settings", 903);
@@ -726,14 +1371,15 @@ void PedalForgeEditor::refreshLoopPresets()
 void PedalForgeEditor::loopPresetPicked()
 {
     const int id = loopPresetBox.getSelectedId();
-    const auto cur = proc.getLoopPresetName();
-    if (id >= 1 && id < 200) proc.setLoopProgram (id - 1);
-    else if (id >= 200 && id < 900) loopMessage = proc.loadLoopSnapshot (loopSnapshots[id - 200]);
-    else if (id == 901) proc.deleteLoopSnapshot (cur);
-    else if (id == 903) loopMessage = proc.saveLoopSnapshot (cur);
+    const int slot = selSlot;
+    const auto cur = proc.getLoopPresetName (slot);
+    if (id >= 1 && id < 200) proc.setLoopProgram (slot, id - 1);
+    else if (id >= 200 && id < 900) loopMessage = proc.loadLoopSnapshot (slot, loopSnapshots[id - 200]);
+    else if (id == 901) proc.deleteLoopSnapshot (slot, cur);
+    else if (id == 903) loopMessage = proc.saveLoopSnapshot (slot, cur);
     else if (id == 902)
     {
-        const auto dir = proc.loopPresetFolder();
+        const auto dir = proc.loopPresetFolder (slot);
         dir.createDirectory();
         dir.startAsProcess();
     }
@@ -745,10 +1391,10 @@ void PedalForgeEditor::loopPresetPicked()
         saveDialog->addTextEditor ("name", cur.isNotEmpty() ? cur : juce::String ("My tone"), "Name:");
         saveDialog->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
         saveDialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        saveDialog->enterModalState (true, juce::ModalCallbackFunction::create ([this] (int result)
+        saveDialog->enterModalState (true, juce::ModalCallbackFunction::create ([this, slot] (int result)
         {
             if (result == 1 && saveDialog != nullptr)
-                loopMessage = proc.saveLoopSnapshot (saveDialog->getTextEditorContents ("name"));
+                loopMessage = proc.saveLoopSnapshot (slot, saveDialog->getTextEditorContents ("name"));
             saveDialog.reset();
             refreshLoopPresets();
         }), false);
@@ -758,13 +1404,17 @@ void PedalForgeEditor::loopPresetPicked()
     refreshLoopPresets();
 }
 
-static juce::String noteName (int midi)
-{
-    return midi < 0 ? juce::String ("-") : juce::MidiMessage::getMidiNoteName (midi, true, true, 4);
-}
+// ---------------------------------------------------------------- timer, paint, layout
 
 void PedalForgeEditor::timerCallback()
 {
+    if (proc.boardVersion() != shownVersion && ! isDragging())
+        rebuildBoard();
+    if (tunerView.isVisible() != proc.tunerOn())
+    {
+        tunerView.setVisible (proc.tunerOn());
+        if (tunerView.isVisible()) tunerView.toFront (false);
+    }
     updateActiveControls();
 
     // meters: fast attack, slow fall
@@ -772,23 +1422,24 @@ void PedalForgeEditor::timerCallback()
     meterR = std::max (proc.peakR(), meterR * 0.85f);
     repaint (meterArea);
 
-    if (selected == pedal::mLoop)
+    const int type = proc.slotType (selSlot);
+    if (type == pedal::mLoop)
     {
         juce::String txt = loopMessage.isNotEmpty() ? loopMessage
-                         : proc.hasLoopPlugin() ? "Loaded: " + proc.getLoopPluginName() + "   latency "
-                                                  + juce::String (proc.getLoopLatency()) + " samples (REAPER compensates it)"
-                                                : juce::String ("No plugin loaded: the loop passes your signal straight through");
+                         : proc.hasLoopPlugin (selSlot) ? "Loaded: " + proc.getLoopPluginName (selSlot) + "   latency "
+                                                          + juce::String (proc.getLoopLatency (selSlot)) + " samples (REAPER compensates it)"
+                                                        : juce::String ("No plugin loaded: the loop passes your signal straight through");
         if (loopStatus.getText() != txt) loopStatus.setText (txt, juce::dontSendNotification);
-        loopOpen.setEnabled (proc.hasLoopPlugin());
+        loopOpen.setEnabled (proc.hasLoopPlugin (selSlot));
     }
 
     // harmonizer: learning + what it hears
     const auto learned = proc.pollLearn();
     if (learned.isNotEmpty()) { learnMessage = learned; learnMessageTicks = 20 * 6; }
-    if (selected == pedal::mHarm)
+    if (type == pedal::mHarm)
     {
         juce::String txt;
-        if (proc.isLearning())
+        if (proc.isLearning() && proc.learningSlot() == selSlot)
         {
             learnButton.setButtonText ("Stop");
             txt = "Listening... " + juce::String ((int) (proc.learnProgress() * 100.0f)) + "%   hearing: " + noteName (proc.learnHearing());
@@ -796,11 +1447,11 @@ void PedalForgeEditor::timerCallback()
         else
         {
             learnButton.setButtonText ("Learn key");
-            const int n = proc.detectedNote();
+            const int n = proc.detectedNote (selSlot);
             txt = "Playing: " + noteName (n);
             for (int v = 0; v < 2; ++v)
             {
-                const int st = proc.harmonySemis (v);
+                const int st = proc.harmonySemis (selSlot, v);
                 if (n >= 0 && st > -999) txt << "    Voice " << (v + 1) << ": " << noteName (n + st);
             }
             if (learnMessageTicks > 0) { --learnMessageTicks; txt = learnMessage + "      " + txt; }
@@ -809,10 +1460,8 @@ void PedalForgeEditor::timerCallback()
     }
 
     updateStereo();
-    if (dragging < 0 && (proc.getOrder() != shownOrder || proc.getLanes() != shownLanes))
-        layoutBoard();
-    for (auto& t : tiles)
-        t->repaint();
+    for (auto& [s, t] : tiles) t->repaint();
+    for (auto& [j, b] : splitBlocks) { b.first->repaint(); b.second->repaint(); }
     if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
         presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
 }
@@ -825,7 +1474,7 @@ void PedalForgeEditor::paint (juce::Graphics& g)
     g.drawText ("PEDALFORGE", 18, 10, 220, 34, juce::Justification::centredLeft);
     g.setColour (Colours::dim);
     g.setFont (font (12.0f));
-    g.drawText ("modulation + time pedals, zero latency, chain them any way you like", 18, 40, 420, 16, juce::Justification::centredLeft);
+    g.drawText ("build your own board: any pedals, any order, parallel paths", 18, 40, 420, 16, juce::Justification::centredLeft);
 
     // output meters
     if (! meterArea.isEmpty())
@@ -839,7 +1488,7 @@ void PedalForgeEditor::paint (juce::Graphics& g)
             g.fillRoundedRectangle (bar, 2.0f);
             const float v = juce::jlimit (0.0f, 1.0f, (juce::Decibels::gainToDecibels (c == 0 ? meterL : meterR, -60.0f) + 60.0f) / 60.0f);
             auto fill = bar.withTrimmedTop (bar.getHeight() * (1.0f - v));
-            g.setColour (v > 0.95f ? Colours::led : v > 0.8f ? Colours::accent : juce::Colour (0xff4cd964));
+            g.setColour (v > 0.95f ? Colours::led : v > 0.8f ? Colours::accent : Colours::good);
             g.fillRoundedRectangle (fill, 2.0f);
         }
         g.setColour (Colours::dim);
@@ -847,64 +1496,15 @@ void PedalForgeEditor::paint (juce::Graphics& g)
         g.drawText ("L  R", meterArea.withY (meterArea.getBottom()).withHeight (12), juce::Justification::centred);
     }
 
-    // the board, with patch cables between the pedals in chain order
-    {
-        juce::ColourGradient bg (juce::Colour (0xff24262c), 0.0f, (float) boardArea.getY(), juce::Colour (0xff17181c), 0.0f, (float) boardArea.getBottom(), false);
-        g.setGradientFill (bg);
-        g.fillRoundedRectangle (boardArea.toFloat(), 12.0f);
-        g.setColour (Colours::outline);
-        g.drawRoundedRectangle (boardArea.toFloat(), 12.0f, 1.0f);
-
-        if (! layout.parallel)
-        {
-            // the empty lower row: drop a pedal here to create two parallel paths
-            const auto& rb = layout.rowB;
-            const juce::Rectangle<float> strip (rb.x, rb.y, rb.w, rb.h);
-            const bool hot = dragging >= 0 && drop.splitAt >= 0;
-            juce::Path outline; outline.addRoundedRectangle (strip.reduced (2.0f), 8.0f);
-            juce::Path dashed;
-            const float dashes[] { 6.0f, 5.0f };
-            juce::PathStrokeType (1.0f).createDashedStroke (dashed, outline, dashes, 2);
-            g.setColour (hot ? Colours::accent : Colours::outline.brighter (0.3f));
-            g.fillPath (dashed);
-            g.setColour (hot ? Colours::accent : Colours::dim.withAlpha (0.8f));
-            g.setFont (font (12.0f));
-            g.drawText ("Drop a pedal here to split the chain into two parallel paths (like Helix): it goes on Path B, "
-                        "the main line becomes Path A", strip.toNearestInt(), juce::Justification::centred);
-        }
-        else
-        {
-            g.setColour (Colours::dim.withAlpha (0.6f));
-            g.setFont (font (10.0f, true));
-            if (layout.lists[pedal::kLaneA].empty())
-                g.drawText ("PATH A: DRY", juce::Rectangle<float> (layout.split.r(), layout.cableYA - 22.0f,
-                                                                   layout.merge.x - layout.split.r(), 14.0f).toNearestInt(), juce::Justification::centred);
-            if (layout.lists[pedal::kLaneB].empty())
-                g.drawText ("PATH B: DRY", juce::Rectangle<float> (layout.split.r(), layout.cableYB - 22.0f,
-                                                                   layout.merge.x - layout.split.r(), 14.0f).toNearestInt(), juce::Justification::centred);
-        }
-
-        const float cy = layout.cableYA;
-        g.setFont (font (11.0f, true));
-        g.setColour (Colours::dim);
-        g.drawText ("IN", boardArea.getX() + 4, (int) cy - 34, 40, 14, juce::Justification::centred);
-        g.drawText ("OUT", boardArea.getRight() - 44, (int) cy - 34, 40, 14, juce::Justification::centred);
-        g.setFont (font (9.0f, true));
-        const bool inSt = isStereo (board::kSrcIn);
-        g.setColour (inSt ? juce::Colour (0xff3d8bfd) : Colours::dim);
-        g.drawText (inSt ? "STEREO" : "MONO", boardArea.getX() + 2, (int) cy + 12, 44, 12, juce::Justification::centred);
-        const int lastSrc = layout.cables.empty() ? board::kSrcIn : layout.cables.back().source;
-        const bool outSt = proc.isStereoBus() && isStereo (lastSrc);
-        g.setColour (outSt ? juce::Colour (0xff3d8bfd) : Colours::dim);
-        g.drawText (proc.isStereoBus() ? (outSt ? "STEREO" : "MONO") : "MONO BUS", boardArea.getRight() - 50, (int) cy + 12, 48, 12,
-                    juce::Justification::centred);
-        drawCables (g);
-    }
+    // board frame
+    g.setColour (Colours::outline);
+    g.drawRoundedRectangle (boardArea.toFloat().expanded (1.0f), 10.0f, 1.0f);
 
     // selected pedal panel
     g.setColour (Colours::panel);
     g.fillRoundedRectangle (panelArea.toFloat(), 10.0f);
-    g.setColour (selected < 0 ? juce::Colour (0xff8a93a3) : juce::Colour (pedal::kModules[selected].colour));
+    const int type = proc.slotType (selSlot);
+    g.setColour (type >= 0 ? juce::Colour (pedal::kModules[type].colour) : juce::Colour (0xff8a93a3));
     g.fillRoundedRectangle (panelArea.toFloat().removeFromLeft (8.0f), 4.0f);
 }
 
@@ -912,16 +1512,23 @@ void PedalForgeEditor::paintOverChildren (juce::Graphics& g)
 {
     // stereo / mono legend
     {
-        auto lg = juce::Rectangle<int> (boardArea.getRight() - 300, boardArea.getBottom() + 1, 290, 12);
+        auto lg = juce::Rectangle<int> (boardArea.getRight() - 300, boardArea.getBottom() + 2, 290, 12);
         g.setFont (font (9.5f));
         g.setColour (Colours::dim);
         g.drawText ("ST = stereo signal (double cable)    M = mono (single cable)", lg, juce::Justification::centredRight);
     }
-    if (dragging < 0 || drop.lane < 0)
-        return;
-    // show where the dragged pedal will land
-    g.setColour (Colours::accent.withAlpha (drop.splitAt >= 0 ? 0.35f : 1.0f));
-    g.fillRoundedRectangle (drop.marker.x, drop.marker.y, drop.marker.w, drop.marker.h, 3.0f);
+    // a pedal or split being dragged in from the library
+    if (dragKind != kNoKind)
+    {
+        const auto p = getLocalPoint (nullptr, juce::Desktop::getMousePosition());
+        const bool isSplit = dragKind == LibraryPanel::kSplitItem;
+        const auto r = juce::Rectangle<float> (70.0f, isSplit ? 50.0f : 110.0f).withCentre (p.toFloat());
+        g.setColour ((isSplit ? juce::Colour (0xff4a505c) : juce::Colour (pedal::kModules[dragKind].colour)).withAlpha (0.8f));
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (juce::Colours::white);
+        g.setFont (font (10.0f, true));
+        g.drawText (isSplit ? juce::String ("SPLIT") : juce::String (pedal::kModules[dragKind].shortName), r.toNearestInt(), juce::Justification::centred);
+    }
 }
 
 void PedalForgeEditor::resized()
@@ -946,32 +1553,44 @@ void PedalForgeEditor::resized()
     auto inA = io.removeFromRight (70);
     inLabel.setBounds (inA.removeFromTop (14));
     inGain.setBounds (inA);
+    header.removeFromRight (12);
+    tunerButton.setBounds (header.removeFromRight (84).withSizeKeepingCentre (84, 34));
 
     // presets in the middle
-    auto pr = header.withTrimmedLeft (440).removeFromTop (30).withSizeKeepingCentre (juce::jmin (380, header.getWidth() - 440), 28);
+    auto mid = header.withTrimmedLeft (440);
+    auto pr = mid.removeFromTop (30).withSizeKeepingCentre (juce::jmin (380, mid.getWidth()), 28);
     presetPrev.setBounds (pr.removeFromLeft (30));
     presetNext.setBounds (pr.removeFromRight (30));
     presetBox.setBounds (pr.reduced (4, 0));
-    presetHint.setBounds (header.withTrimmedLeft (440).removeFromBottom (24));
+    presetHint.setBounds (mid);
 
     area.removeFromTop (8);
-    boardArea = area.removeFromTop (juce::jmax (330, (int) (area.getHeight() * 0.6f)));
-    area.removeFromTop (14);
+    libraryArea = area.removeFromLeft (184);
+    area.removeFromLeft (10);
+    boardArea = area.removeFromTop (juce::jmax (330, (int) (area.getHeight() * 0.62f)));
+    area.removeFromTop (16);
     panelArea = area;
+    library.setBounds (libraryArea);
+    viewport.setBounds (boardArea);
+    tunerView.setBounds (libraryArea.getUnion (boardArea));
     layoutBoard();
 
-    auto pnl = panelArea.reduced (20, 12);
+    auto pnl = panelArea.reduced (20, 10);
     auto top = pnl.removeFromTop (30);
-    moveRight.setBounds (top.removeFromRight (80));
+    removeButton.setBounds (top.removeFromRight (80));
     top.removeFromRight (6);
-    moveLeft.setBounds (top.removeFromRight (80));
+    duplicateButton.setBounds (top.removeFromRight (90));
+    top.removeFromRight (12);
+    moveRight.setBounds (top.removeFromRight (34));
+    top.removeFromRight (4);
+    moveLeft.setBounds (top.removeFromRight (34));
     top.removeFromRight (10);
-    positionBox.setBounds (top.removeFromRight (250));
     pedalTitle.setBounds (top);
     pedalHint.setBounds (pnl.removeFromTop (20));
-    pnl.removeFromTop (8);
+    pnl.removeFromTop (6);
 
-    if (selected == pedal::mLoop)
+    const int type = proc.slotType (selSlot);
+    if (type == pedal::mLoop)
     {
         auto bottom = pnl.removeFromBottom (30);
         loopPicker.setBounds (bottom.removeFromLeft (240));
@@ -983,7 +1602,7 @@ void PedalForgeEditor::resized()
         loopStatus.setBounds (bottom);
         pnl.removeFromBottom (6);
     }
-    if (selected == pedal::mHarm)
+    if (type == pedal::mHarm)
     {
         auto bottom = pnl.removeFromBottom (30);
         learnButton.setBounds (bottom.removeFromLeft (110));

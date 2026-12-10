@@ -13,12 +13,18 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
 - `PercForge/Source`: `Params.h` (parameters), `Sounds.h` (sound library / kits), `DrumEngine.h` (synthesis, modal
   body model, sample buckets; plain C++), processor, editor.
 - `PedalForge/Source` (most active):
-  - `PedalParams.h`: modules, the parameter table `kParams` + `ParamIndex` enum, `inactiveReason()` rules, presets.
-  - `PedalEngine.h`: every effect + the chain/routing `Engine`. Plain C++, no JUCE, real-time safe.
-  - `BoardLayout.h`: pedalboard geometry (two rows, split/merge, cables, drop targets). Plain C++.
+  - `PedalParams.h`: modules (pedal types), the per-type parameter table `kParams` + `ParamIndex` enum,
+    `inactiveReason()` rules, presets, the library `kCategories`, slot knob mapping (`typeKnobs`, `toNorm`/`fromNorm`).
+  - `BoardModel.h`: the board tree (`board::Chain` of pedals and splits; splits nest), its text form
+    (`"0 3 [1: 4 5 | 7] 2"` = slots, `[split: path A | path B]`) and edits. Plain C++.
+  - `PedalEngine.h`: every effect + the `Engine` (compiles the board into a flat program; snapshots swapped
+    lock-free). Plain C++, no JUCE, real-time safe. Also `TunerFeed` (decimated input ring for the tuner).
+  - `PolyTuner.h`: strum tuner analysis (all strings at once, or single note) and the tunings list. UI thread only.
+  - `BoardLayout.h`: pedalboard geometry for any split tree (rows, cables, drop targets, scrolling). Plain C++.
   - `PedalGraphics.h`: drawing helpers (enclosures, knobs, cables, footswitch).
-  - `PluginProcessor.*`: parameters (APVTS), state, presets, lanes/routing, FX-loop plugin hosting, amp presets.
-  - `PluginEditor.*`: the pedalboard UI.
+  - `PluginProcessor.*`: parameters (APVTS), board edits, state + old-session migration, presets, FX-loop
+    hosting (one per FX Loop slot), amp presets, tuner settings.
+  - `PluginEditor.*`: the pedalboard UI (library panel, drag and drop, tuner screen).
   - `tests/`: engine tests (g++ only), `tests/reference/reverb_v1` = previous reverb for A/B measurements.
 - `reaper/`: `PercForge_Humanizer.jsfx`, `Keep odd/even notes in MIDI selection.lua`.
 
@@ -34,22 +40,31 @@ Show compile errors compactly: `cmake --build build 2>&1 | grep -E "error" -A3 |
 Linux build deps are listed in README.md. If JUCE can't be downloaded in a sandbox, the engine tests still run.
 
 ## PedalForge rules (things that break silently)
-- `kParams` order must match `ParamIndex` (there is a static_assert). Never rename or remove a parameter **id**:
-  saved REAPER projects and automation use them. New parameters can go anywhere in the table (state is saved by id).
-- `ModuleId`: append new modules **at the end only** (saved chain orders store module numbers). Then update
-  `kModules`, `kOnParam`, `kDefaultOrder`, the editor's `kFaces` and `displayText`, the Engine's `modules[]`.
-  The layout is packed 4 bits per module (order) and 2 bits (lane): **max 16 modules**.
-- Lanes: 0 Pre, 1 Path A, 2 Path B, 3 Post. Split/merge params belong to pseudo-modules
-  `kSplitBlock` (-2) / `kMergeBlock` (-3). With A and B both empty, `setLaneLists` folds Post back into Pre.
+- The board is **generic slots**: up to 24 slots (`kMaxSlots`), each holds any pedal type, and 8 splits
+  (`kMaxSplits`, nesting depth 3 in the UI). Host parameters are `s{n}on`, `s{n}k{k}` (14 knobs per slot,
+  normalised 0..1, `SlotParam`: name/text follow the slot's type, e.g. "P3 Delay Time") and `j{n}_<splitParamId>`.
+  Never rename or remove these ids or the global ones (`inGain`, `outGain`, `width`, `balance`, `trails`, `tuner`).
+- The state stores `board` (text form) and `types` (one module number per slot). `kParams` order must match
+  `ParamIndex` (static_assert); its ids are still used inside presets and for migrating old sessions
+  (`migrateOldSession`: the old one-pedal-per-type sessions with `order`/`lanes`), so never rename them.
+  A knob's position in `typeKnobs()` is its slot knob number: append new params of a type at the end of that type.
+- `ModuleId`: append new pedal types **at the end only** (saved `types` store module numbers). Then update
+  `kModules`, `kOnParam`, `kCategories`, the editor's `kFaces` and `displayText`, `makeModule()`. A type has at
+  most 14 knobs (`kSlotKnobs`). Split/merge params belong to pseudo-modules `kSplitBlock` (-2) / `kMergeBlock` (-3).
+- All board edits go through `applyBoard()` (processor) -> `Engine::setBoard()`. The old `setLayout`/`setOrder`/
+  `setLanes` API remains for the old tests only.
+- Tuner: the `tuner` parameter mutes the output (if "Mute while tuning") and the editor analyses `TunerFeed`.
+  `tests/tunertest.cpp` checks every string of several tunings within about 1 cent; keep it passing.
 - Every control that has no effect in some setting needs a rule in `inactiveReason()`; the UI dims it and shows
   the reason. `tests/verify.cpp` (in `--full`) proves the rules: it must report 0 mismatches.
 - Audio thread (`Engine::process`, module `process`): no allocation, no locks, no logging. UI -> audio via atomics;
-  the chain layout via the seqlock in `Engine::setLayout`.
+  the board via immutable snapshots (`Engine::setBoard`: atomic pointer swap, the UI frees old ones after the audio
+  thread acknowledges them, `collectGarbage`).
 - Zero added latency except the hosted plugin in the FX Loop. Its latency is reported to the host, applied to the
   loop's own dry path, and compensated on the other path when the loop sits on Path A/B.
 - FX Loop hosting: `JUCE_PLUGINHOST_VST3=1` must stay a directory-level `add_compile_definitions` in
   PedalForge/CMakeLists.txt (a target-level define wasn't enough). The audio thread only `tryLock`s the hosted
-  plugin; close `loopWindow` before destroying the instance. Amp presets call `setStateInformation` without the
+  plugin; close a slot's loop window before destroying its instance. Amp presets call `setStateInformation` without the
   lock on purpose (VST3 allows it; locking would blast the clean signal during the swap).
 - Levels: effects are calibrated to unity / matched wet levels (`tests/unity.cpp`). Keep new types level-matched
   to existing ones (the reverb types were matched to the previous engine with `rvmetrics`).

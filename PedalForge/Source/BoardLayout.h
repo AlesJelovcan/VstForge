@@ -1,15 +1,19 @@
 #pragma once
-// Pedalboard geometry, Helix style:
+// Pedalboard geometry, Helix style, for any tree of splits:
 //
-//   IN ─ [pre] [pre] ─┬─ [A] [A] [A] ─┬─ [post] ─ OUT        row 1: main line + Path A
-//                   SPLIT            MERGE
-//                     └─ [B] [B] ─────┘                       row 2: Path B
+//   IN ─ [p] [p] ─┬─ [A] [A] ──────────┬─ [p] ─ OUT       a split's path A continues on its own row,
+//               SPLIT                MERGE                 path B goes on the row(s) below it.
+//                 └─ [B] ─┬─ [B] ─┬─────┘                  Paths can hold splits again.
+//                       SPLIT   MERGE
+//                         └─ [B] ─┘
+//   ┌ - - - - - - - - - - - - - - - - - - - - - - - ┐
+//     drop a pedal here: a new split, pedal on path B         the strip under the board
+//   └ - - - - - - - - - - - - - - - - - - - - - - - ┘
 //
-// Pure C++ (no JUCE) so it can be unit-tested and drawn in a test harness.
-// With no parallel paths there's one row of pedals, plus a thin "drop here for Path B" strip under it.
-#include "PedalParams.h"
+// Pure C++ (no JUCE) so it can be unit-tested. Rows have a minimum height and pedals a minimum width: a big
+// board gets bigger than the window and the editor scrolls it.
+#include "BoardModel.h"
 #include <algorithm>
-#include <array>
 #include <vector>
 
 namespace board
@@ -18,173 +22,197 @@ struct Rect { float x = 0, y = 0, w = 0, h = 0; float cx() const { return x + w 
               bool contains (float px, float py) const { return px >= x && px < x + w && py >= y && py < y + h; } };
 struct Pt { float x, y; };
 
-// what signal a cable carries (for the mono/stereo look)
-enum Source { kSrcIn = -10, kSrcSplitA, kSrcSplitB, kSrcMerge };   // otherwise: a module id (its output)
+// what signal a cable carries (for the mono/stereo look): a slot number (that pedal's output), or one of these
+inline constexpr int kSrcIn = -1;
+inline int srcSplitA (int j) { return -100 - 3 * j; }
+inline int srcSplitB (int j) { return -101 - 3 * j; }
+inline int srcMerge (int j)  { return -102 - 3 * j; }
 
-struct Cable { std::vector<Pt> pts; int source; };
+struct Cable { Pt a, b; int source; };
+
+struct SplitGeom
+{
+    int id = -1;
+    Rect split, merge;            // the two junction blocks (each as tall as all the rows the split spans)
+    float yA = 0, yB = 0;         // cable heights of path A and path B
+    float innerX0 = 0, innerX1 = 0;
+    bool emptyA = false, emptyB = false;
+};
+
+// a chain's drop area: a row band and the x range it owns (inner chains own the space between split and merge)
+struct ChainBox
+{
+    ChainPath path;
+    float x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+    std::vector<float> nodeMid;   // centre of each node, for "insert before"
+    std::vector<float> gapX;      // where the insert marker goes for index 0..n
+};
 
 struct Drop
 {
-    int lane = -1, index = 0;
-    int splitAt = -1;         // dropping into the empty Path B strip: main pedals before this index go Pre, the rest Post
-    Rect marker;              // where to draw the insert marker
+    ChainPath path;
+    int index = -1;
+    bool newSplit = false;        // dropped on the strip: a new split at 'index' of the main chain, pedal on path B
+    Rect marker;
+    bool valid() const { return index >= 0; }
 };
-
-using Lists = std::array<std::vector<int>, 4>;   // pedals per lane (Pre, A, B, Post), in chain order
 
 class Layout
 {
 public:
-    Rect tile[pedal::kNumModules] {};
-    bool visible[pedal::kNumModules] {};
-    Rect split, merge, rowA, rowB, area;
-    bool parallel = false;
-    float cableYA = 0, cableYB = 0;
+    static constexpr float kBlock = 0.5f;       // split/merge blocks, in pedal widths
+    static constexpr float kEmpty = 0.8f;       // an empty path still takes this much room (to drop into)
+    static constexpr float kMargin = 46.0f, kPad = 8.0f, kGap = 10.0f, kStrip = 44.0f;
+
+    std::vector<Rect> tile = std::vector<Rect> (pedal::kMaxSlots);
+    std::vector<bool> visible = std::vector<bool> (pedal::kMaxSlots, false);
+    std::vector<SplitGeom> splits;
     std::vector<Cable> cables;
-    Lists lists;
+    std::vector<ChainBox> boxes;
+    Rect strip;
+    Chain chain;                     // what was laid out (the dragged pedal or split left out)
+    float width = 0, height = 0;     // content size (at least the view size)
+    float rowH = 0, unit = 0, cableY0 = 0;
+    int rows = 1;
+    int lastSource = kSrcIn;         // what reaches OUT
 
-    // dragged = pedal being dragged (left out of the layout so the others close the gap), -1 = none
-    void compute (const Lists& l, Rect board, int dragged = -1)
+    // dragSlot / dragSplit: the node being dragged, left out so the others close the gap (-1 = none)
+    void compute (const Chain& full, float viewW, float viewH, int dragSlot = -1, int dragSplit = -1)
     {
-        lists = l;
-        area = board;
-        for (auto& v : lists) v.erase (std::remove (v.begin(), v.end(), dragged), v.end());
-        parallel = ! l[pedal::kLaneA].empty() || ! l[pedal::kLaneB].empty();   // keep the paths while dragging out of them
-        std::fill (std::begin (visible), std::end (visible), false);
-
-        const float margin = 44.0f;
-        const float x0 = board.x + margin, usable = board.w - 2.0f * margin;
-        const float gap = 10.0f;
-        const float hA = parallel ? (board.h - gap) * 0.5f : (board.h - gap) * 0.76f;
-        rowA = { x0, board.y, usable, hA };
-        rowB = { x0, board.y + hA + gap, usable, board.h - hA - gap };
-
-        const auto& pre = lists[pedal::kLanePre];
-        const auto& pa = lists[pedal::kLaneA];
-        const auto& pb = lists[pedal::kLaneB];
-        const auto& post = lists[pedal::kLanePost];
-        const int mid = parallel ? std::max ({ (int) pa.size(), (int) pb.size(), 1 }) : 0;
-        const float blockUnits = parallel ? 0.55f : 0.0f;   // split and merge blocks are narrower than pedals
-        const float units = (float) (pre.size() + post.size() + (size_t) mid) + 2.0f * blockUnits;
-        float u = usable / std::max (1.0f, units);
-        u = std::min (u, hA * 0.44f);                         // keep the pedal shape
-        float x = x0 + (usable - u * units) * 0.5f;             // centre the whole board
-        cableYA = rowA.y + hA * 0.36f;
-        cableYB = rowB.y + rowB.h * (parallel ? 0.36f : 0.5f);
-
-        auto place = [&] (int m, float px, const Rect& row) { tile[m] = { px + 2.0f, row.y, u - 4.0f, row.h }; visible[m] = true; };
-        for (int m : pre) { place (m, x, rowA); x += u; }
-        if (parallel)
+        chain = full;
+        if (dragSlot >= 0 || dragSplit >= 0)
         {
-            split = { x, rowA.y, u * blockUnits, rowB.b() - rowA.y };
-            x += u * blockUnits;
-            const float midX = x;
-            for (size_t i = 0; i < pa.size(); ++i) place (pa[i], midX + (float) i * u, rowA);
-            for (size_t i = 0; i < pb.size(); ++i) place (pb[i], midX + (float) i * u, rowB);
-            x += u * (float) mid;
-            merge = { x, rowA.y, u * blockUnits, rowB.b() - rowA.y };
-            x += u * blockUnits;
+            ChainPath p; int idx = -1; Node n;
+            if (locate (chain, dragSlot, dragSplit, p, idx)) takeNode (chain, p, idx, n);
         }
-        else split = merge = {};
-        for (int m : post) { place (m, x, rowA); x += u; }
-        unit = u;
-        buildCables();
+        std::fill (visible.begin(), visible.end(), false);
+        splits.clear(); cables.clear(); boxes.clear();
+
+        rows = rowsOf (chain);
+        const float units = std::max (1.0f, widthOf (chain));
+        rowH = std::clamp ((viewH - 2.0f * kPad - kStrip - kGap * (float) rows) / (float) rows, 150.0f, 290.0f);
+        unit = std::clamp (rowH * 0.46f, 78.0f, std::max (78.0f, (viewW - 2.0f * kMargin) / units));
+        unit = std::min (unit, rowH * 0.46f);
+        width = std::max (viewW, units * unit + 2.0f * kMargin);
+        height = std::max (viewH, 2.0f * kPad + (float) rows * rowH + (float) rows * kGap + kStrip);
+        cableY0 = cableY (0);
+
+        const float x0 = kMargin + (width - 2.0f * kMargin - units * unit) * 0.5f;
+        Pt cur { 14.0f, cableY0 };
+        int src = kSrcIn;
+        ChainBox mainBox;
+        mainBox.x0 = 0; mainBox.x1 = width;
+        place (chain, {}, 0, x0, cur, src, mainBox);
+        cables.push_back ({ cur, { width - 14.0f, cableY0 }, src });
+        lastSource = src;
+        strip = { kMargin, rowY (rows), width - 2.0f * kMargin, kStrip };
     }
 
-    // where a pedal dropped at (px, py) would go
     Drop dropAt (float px, float py) const
     {
         Drop d;
-        auto countBefore = [&] (const std::vector<int>& v) { int n = 0; for (int m : v) if (tile[m].cx() < px) ++n; return n; };
-        auto markerBefore = [&] (const std::vector<int>& v, int idx, const Rect& row, float fallbackX)
+        if (strip.contains (px, py + 4.0f))
         {
-            const float mx = idx < (int) v.size() ? tile[v[(size_t) idx]].x - 2.0f
-                           : v.empty() ? fallbackX : tile[v.back()].r() + 2.0f;
-            return Rect { mx - 3.0f, row.y + 6.0f, 6.0f, row.h - 12.0f };
-        };
-        if (py >= rowB.y - 5.0f)   // lower row: Path B
-        {
-            d.lane = pedal::kLaneB;
-            if (parallel)
-            {
-                d.index = countBefore (lists[pedal::kLaneB]);
-                d.marker = markerBefore (lists[pedal::kLaneB], d.index, rowB, split.r() + 4.0f);
-            }
-            else
-            {
-                // create the paths here: pedals left of the drop point stay before the split, the rest go after the merge
-                d.splitAt = countBefore (lists[pedal::kLanePre]) + 0;
-                d.marker = { px - 30.0f, rowB.y + 4.0f, 60.0f, rowB.h - 8.0f };
-            }
+            d.newSplit = true;
+            d.index = 0;
+            for (const auto& b : boxes)
+                if (b.path.empty())
+                    for (float m : b.nodeMid) if (m < px) ++d.index;
+            d.marker = { px - 30.0f, strip.y + 4.0f, 60.0f, strip.h - 8.0f };
             return d;
         }
-        if (parallel && px >= split.cx() && px < merge.cx())
-        {
-            d.lane = pedal::kLaneA;
-            d.index = countBefore (lists[pedal::kLaneA]);
-            d.marker = markerBefore (lists[pedal::kLaneA], d.index, rowA, split.r() + 4.0f);
-        }
-        else if (parallel && px >= merge.cx())
-        {
-            d.lane = pedal::kLanePost;
-            d.index = countBefore (lists[pedal::kLanePost]);
-            d.marker = markerBefore (lists[pedal::kLanePost], d.index, rowA, merge.r() + 4.0f);
-        }
-        else
-        {
-            d.lane = pedal::kLanePre;
-            d.index = countBefore (lists[pedal::kLanePre]);
-            d.marker = markerBefore (lists[pedal::kLanePre], d.index, rowA, rowA.x + 4.0f);
-        }
+        const ChainBox* best = nullptr;
+        for (const auto& b : boxes)
+            if (py >= b.y0 - 5.0f && py < b.y1 + 5.0f && px >= b.x0 && px <= b.x1)
+                if (best == nullptr || b.x1 - b.x0 < best->x1 - best->x0) best = &b;
+        if (best == nullptr) return d;
+        d.path = best->path;
+        d.index = 0;
+        for (float m : best->nodeMid) if (m < px) ++d.index;
+        const float gx = best->gapX[(size_t) d.index];
+        d.marker = { gx - 3.0f, best->y0 + 6.0f, 6.0f, best->y1 - best->y0 - 12.0f };
         return d;
     }
 
-    float unit = 0;
+    float rowY (int r) const { return kPad + (float) r * (rowH + kGap); }
+    float cableY (int r) const { return rowY (r) + rowH * 0.36f; }
 
 private:
-    void buildCables()
+    static int rowsOf (const Chain& c)
     {
-        cables.clear();
-        auto jackIn  = [&] (int m, float y) { return Pt { tile[m].x + 4.0f, y }; };
-        auto jackOut = [&] (int m, float y) { return Pt { tile[m].r() - 4.0f, y }; };
-        auto add = [&] (std::vector<Pt> p, int src) { cables.push_back ({ std::move (p), src }); };
+        int r = 1;
+        for (const auto& n : c) if (n.isSplit()) r = std::max (r, rowsOf (n.a) + rowsOf (n.b));
+        return r;
+    }
+    static float widthOf (const Chain& c)
+    {
+        float w = 0;
+        for (const auto& n : c) w += n.isSplit() ? 2.0f * kBlock + std::max ({ widthOf (n.a), widthOf (n.b), kEmpty }) : 1.0f;
+        return w;
+    }
 
-        Pt cur { area.x + 14.0f, cableYA };
-        int src = kSrcIn;
-        auto chain = [&] (const std::vector<int>& v, float y)
+    // lays a chain out on row r from x; cur/src = the cable end and signal coming in, updated to what leaves
+    float place (const Chain& c, const ChainPath& path, int r, float x, Pt& cur, int& src, ChainBox box)
+    {
+        const float y = cableY (r);
+        box.path = path;
+        box.y0 = rowY (r); box.y1 = box.y0 + rowH;
+        std::vector<float> nodeX0, nodeX1;
+        for (int i = 0; i < (int) c.size(); ++i)
         {
-            for (int m : v) { add ({ cur, jackIn (m, y) }, src); cur = jackOut (m, y); src = m; }
-        };
-        chain (lists[pedal::kLanePre], cableYA);
-        if (parallel)
-        {
-            const Pt sIn { split.x + 3.0f, cableYA };
-            add ({ cur, sIn }, src);
-            const Pt sOutA { split.r() - 3.0f, cableYA }, sOutB { split.cx(), cableYB };
-            const Pt mInA { merge.x + 3.0f, cableYA }, mInB { merge.cx(), cableYB };
-            // path A
-            cur = sOutA; src = kSrcSplitA;
-            chain (lists[pedal::kLaneA], cableYA);
-            add ({ cur, mInA }, src);
-            // path B: down from the split, along the lower row, up into the merge
-            cur = sOutB; src = kSrcSplitB;
-            if (! lists[pedal::kLaneB].empty())
+            const auto& n = c[(size_t) i];
+            if (! n.isSplit())
             {
-                const int first = lists[pedal::kLaneB].front();
-                add ({ sOutB, jackIn (first, cableYB) }, src);
-                cur = jackOut (first, cableYB); src = first;
-                for (size_t i = 1; i < lists[pedal::kLaneB].size(); ++i)
-                {
-                    const int m = lists[pedal::kLaneB][i];
-                    add ({ cur, jackIn (m, cableYB) }, src);
-                    cur = jackOut (m, cableYB); src = m;
-                }
+                const Rect t { x + 2.0f, rowY (r), unit - 4.0f, rowH };
+                tile[(size_t) n.slot] = t; visible[(size_t) n.slot] = true;
+                cables.push_back ({ cur, { t.x + 4.0f, y }, src });
+                cur = { t.r() - 4.0f, y }; src = n.slot;
+                nodeX0.push_back (x); nodeX1.push_back (x + unit);
+                x += unit;
+                continue;
             }
-            add ({ cur, mInB }, src);
-            cur = { merge.r() - 3.0f, cableYA }; src = kSrcMerge;
+            SplitGeom g;
+            g.id = n.split;
+            const int ra = rowsOf (n.a), rb = rowsOf (n.b);
+            const float spanH = rowY (r + ra + rb - 1) + rowH - rowY (r);
+            const float bw = kBlock * unit;
+            g.split = { x, rowY (r), bw, spanH };
+            cables.push_back ({ cur, { g.split.x + 3.0f, y }, src });
+            nodeX0.push_back (x);
+            x += bw;
+            const float inner = std::max ({ widthOf (n.a), widthOf (n.b), kEmpty }) * unit;
+            g.innerX0 = x; g.innerX1 = x + inner;
+            g.yA = y; g.yB = cableY (r + ra);
+            g.emptyA = n.a.empty(); g.emptyB = n.b.empty();
+
+            ChainBox inBox; inBox.x0 = x; inBox.x1 = x + inner;
+            auto sub = path; sub.push_back ({ i, 0 });
+            Pt ca { g.split.r() - 3.0f, y }; int sa = srcSplitA (n.split);
+            place (n.a, sub, r, x, ca, sa, inBox);
+            sub.back().side = 1;
+            Pt cb { g.split.cx(), g.yB }; int sb = srcSplitB (n.split);
+            place (n.b, sub, r + ra, x, cb, sb, inBox);
+
+            x += inner;
+            g.merge = { x, rowY (r), bw, spanH };
+            cables.push_back ({ ca, { g.merge.x + 3.0f, y }, sa });
+            cables.push_back ({ cb, { g.merge.cx(), g.yB }, sb });
+            x += bw;
+            cur = { g.merge.r() - 3.0f, y }; src = srcMerge (n.split);
+            nodeX1.push_back (x);
+            splits.push_back (g);
         }
-        chain (lists[pedal::kLanePost], cableYA);
-        add ({ cur, { area.r() - 14.0f, cableYA } }, src);
+        for (size_t i = 0; i < nodeX0.size(); ++i) box.nodeMid.push_back (0.5f * (nodeX0[i] + nodeX1[i]));
+        // insert positions: between nodes, or at the ends (an empty chain: its middle)
+        if (nodeX0.empty()) box.gapX.push_back (0.5f * (box.x0 + box.x1));
+        else
+        {
+            box.gapX.push_back (nodeX0.front());
+            for (size_t i = 1; i < nodeX0.size(); ++i) box.gapX.push_back (0.5f * (nodeX1[i - 1] + nodeX0[i]));
+            box.gapX.push_back (nodeX1.back());
+        }
+        boxes.push_back (box);
+        return x;
     }
 };
 } // namespace board

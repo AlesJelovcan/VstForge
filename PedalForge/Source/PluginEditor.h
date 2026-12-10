@@ -3,14 +3,15 @@
 #include "PluginProcessor.h"
 #include "PedalGraphics.h"
 #include "BoardLayout.h"
+#include "PolyTuner.h"
 
 class PedalForgeEditor;
 
-// One stomp box on the board: click to select, footswitch toggles it, drag sideways to move it in the chain.
+// One stomp box on the board: click to select, footswitch toggles it, drag to move it, right-click for more.
 class PedalTile : public juce::Component
 {
 public:
-    PedalTile (PedalForgeEditor& owner, PedalForgeProcessor& proc, int module);
+    PedalTile (PedalForgeEditor& owner, PedalForgeProcessor& proc, int slot, int type);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -18,7 +19,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
 
-    const int module;
+    const int slot, type;
     bool selected = false;
     bool dragging = false;
 
@@ -27,22 +28,85 @@ private:
     PedalForgeProcessor& proc;
     gfx::Footswitch footswitch;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachment;
-    std::atomic<float>* onValue = nullptr;
 };
 
-// The Split / Merge junctions between the paths (click to edit their settings)
-class RoutingBlock : public juce::Component, public juce::SettableTooltipClient
+// The split or the merge junction of a split (click to edit its settings, drag the split to move it with its paths)
+class SplitBlock : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    RoutingBlock (PedalForgeEditor& o, PedalForgeProcessor& p, int which) : block (which), owner (o), proc (p) {}
+    SplitBlock (PedalForgeEditor& o, PedalForgeProcessor& p, int splitId, bool merge);
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
-    const int block;          // pedal::kSplitBlock or pedal::kMergeBlock
-    bool selected = false;
-    float cableYA = 0, cableYB = 0;   // in local coordinates
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    const int split;
+    const bool isMerge;
+    bool selected = false, dragging = false;
+    float yA = 0, yB = 0;     // cable heights in local coordinates
 private:
     PedalForgeEditor& owner;
     PedalForgeProcessor& proc;
+};
+
+// The board itself (inside a scrolling viewport): cables, labels and the drop marker; tiles are its children.
+class BoardView : public juce::Component
+{
+public:
+    explicit BoardView (PedalForgeEditor& o) : owner (o) {}
+    void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+private:
+    PedalForgeEditor& owner;
+};
+
+// The pedal library: every pedal type by category, plus the split. Click to add, or drag onto the board.
+class LibraryPanel : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit LibraryPanel (PedalForgeEditor& o);
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    static constexpr int kSplitItem = -2;
+private:
+    struct Row { int kind; juce::Rectangle<int> area; const char* heading; };   // kind: a pedal type, kSplitItem, or -1 = heading
+    std::vector<Row> rows() const;
+    int itemAt (juce::Point<int>) const;
+    PedalForgeEditor& owner;
+    int hover = -100, pressed = -100;
+    bool dragging = false;
+};
+
+// Strum tuner screen (Polytune style), shown over the board while the tuner is on.
+class TunerView : public juce::Component, private juce::Timer
+{
+public:
+    explicit TunerView (PedalForgeProcessor& p);
+    ~TunerView() override;
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void visibilityChanged() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    std::function<void()> onClose;
+private:
+    void timerCallback() override;
+    void refreshTuning();
+    std::vector<int> currentNotes() const;
+    PedalForgeProcessor& proc;
+    tuner::Analyzer analyzer;
+    tuner::Reading reading, shown;
+    std::vector<float> samples;
+    int holdTicks = 0;
+    juce::ComboBox tuningBox, modeBox;
+    juce::Slider refSlider { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    juce::ToggleButton muteButton { "Mute while tuning" };
+    juce::TextButton closeButton { "Done" };
+    juce::Label refLabel;
+    std::vector<juce::Rectangle<int>> stringAreas;
 };
 
 class PedalForgeEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -54,54 +118,72 @@ public:
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
 
-    // called by the tiles
-    void selectModule (int module);
-    void dragTile (int module, juce::Point<int> posInEditor);
-    void dropTile (int module);
-    bool isStereo (int source) const;   // the signal leaving a pedal (module id) or a board::Source point
+    // ---- called by the tiles, split blocks, board and library
+    void selectSlot (int slot);
+    void selectSplit (int split);
+    void selectNothing();
+    void pedalMenu (int slot);
+    void splitMenu (int split);
+    void dragNode (int slot, int split, juce::Point<int> screenPos);   // moving a pedal (slot) or a split
+    void dropNode();
+    void dragNew (int kind, juce::Point<int> screenPos);               // from the library: a pedal type or a split
+    void dropNew (int kind);
+    void addFromLibrary (int kind);                                    // click: after the selected pedal, or at the end
+    bool isStereo (int source) const;                                  // a slot, or a board::Source point
+    const board::Layout& boardLayout() const { return layout; }
+    const board::Drop& currentDrop() const { return drop; }
+    bool isDragging() const { return dragSlot >= 0 || dragSplit >= 0 || dragKind != kNoKind; }
+    PedalForgeProcessor& processor() { return proc; }
+    static constexpr int kNoKind = -100;
 
 private:
     void timerCallback() override;
+    void rebuildBoard();          // tiles and split blocks for the current board
     void layoutBoard();
     void buildControls();
     void updateStereo();
-    void drawCables (juce::Graphics&);
+    void updateActiveControls();
+    void setDragPosition (juce::Point<int> screenPos);
 
     PedalForgeProcessor& proc;
     gfx::PedalLook lnf;
 
-    std::array<std::unique_ptr<PedalTile>, pedal::kNumModules> tiles;
-    std::array<int, pedal::kNumModules> shownOrder {};
-    pedal::Engine::Lanes shownLanes {};
-    int selected = pedal::mDelay;     // a module id, or pedal::kSplitBlock / pedal::kMergeBlock
+    juce::Viewport viewport;
+    BoardView boardView { *this };
+    LibraryPanel library { *this };
+    TunerView tunerView { proc };
+    std::map<int, std::unique_ptr<PedalTile>> tiles;                   // by slot
+    std::map<int, std::pair<std::unique_ptr<SplitBlock>, std::unique_ptr<SplitBlock>>> splitBlocks;   // by split
     board::Layout layout;
-    RoutingBlock splitBlock { *this, proc, pedal::kSplitBlock }, mergeBlock { *this, proc, pedal::kMergeBlock };
-    int dragging = -1;
-    juce::Point<int> dragPos;
+    int shownVersion = -1;
+    int selSlot = -1, selSplit = -1;
+    int dragSlot = -1, dragSplit = -1, dragKind = kNoKind;
+    juce::Point<int> dragPos;     // in board coordinates
     board::Drop drop;
-    // live mono/stereo state per signal point, with hysteresis: [0..13] pedals, then IN, split A, split B, merge
-    std::array<bool, pedal::kNumModules + 4> stereo {};
-    juce::ComboBox positionBox;
-    void refreshPositionBox();
-    juce::Rectangle<int> boardArea, panelArea;
+    std::array<bool, pedal::kMaxSlots> stereo {};
+    std::array<std::array<bool, 3>, pedal::kMaxSplits> stereoSplit {};
+    bool stereoInput = false;
+    juce::Rectangle<int> boardArea, libraryArea, panelArea;
 
-    // controls for the selected pedal (rebuilt on selection)
+    // controls for the selected pedal or split (rebuilt on selection)
     std::vector<std::unique_ptr<juce::Component>> controls;
     std::vector<std::unique_ptr<juce::Label>> controlLabels;
     std::vector<int> controlParam;
     juce::TooltipWindow tooltips { this, 500 };
-    void updateActiveControls();
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> sliderAtt;
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>> comboAtt;
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>> buttonAtt;
 
     juce::Label pedalTitle, pedalHint;
-    juce::TextButton moveLeft { "< Move" }, moveRight { "Move >" };
+    juce::TextButton moveLeft { "<" }, moveRight { ">" }, duplicateButton { "Duplicate" }, removeButton { "Remove" };
 
     juce::ComboBox presetBox;
     juce::TextButton presetPrev { "<" }, presetNext { ">" };
     juce::Label presetHint;
+    juce::TextButton tunerButton { "TUNER" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> tunerAtt;
     juce::Slider inGain { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
     juce::Slider outGain { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
     juce::Label inLabel, outLabel;
@@ -109,11 +191,12 @@ private:
     juce::Slider widthK { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
     juce::Slider balanceK { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
     juce::Label widthLabel, balanceLabel;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> widthAtt, balanceAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> widthAtt, balanceAtt, inAtt, outAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> trailsAtt;
     juce::Rectangle<int> meterArea;
     float meterL = 0, meterR = 0;
 
-    // FX loop extras
+    // FX loop extras (for the selected FX Loop pedal)
     juce::ComboBox loopPicker;
     juce::TextButton loopOpen { "Open plugin" };
     juce::Label loopStatus;
@@ -133,8 +216,6 @@ private:
     juce::Label harmStatus;
     juce::String learnMessage;
     int learnMessageTicks = 0;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> inAtt, outAtt;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> trailsAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PedalForgeEditor)
 };
