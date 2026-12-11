@@ -19,6 +19,7 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
     (`"0 3 [1: 4 5 | 7] 2"` = slots, `[split: path A | path B]`) and edits. Plain C++.
   - `PedalEngine.h`: every effect + the `Engine` (compiles the board into a flat program; snapshots swapped
     lock-free). Plain C++, no JUCE, real-time safe. Also `TunerFeed` (decimated input ring for the tuner).
+  - `Snapshots.h`: MIDI assignment of the 8 snapshot footswitches (lock-free match for the audio thread). Plain C++.
   - `PolyTuner.h`: strum tuner analysis (all strings at once, or single note) and the tunings list. UI thread only.
   - `BoardLayout.h`: pedalboard geometry for any split tree (rows, cables, drop targets, scrolling). Plain C++.
   - `PedalGraphics.h`: drawing helpers (enclosures, knobs, cables, footswitch).
@@ -68,6 +69,10 @@ Linux build deps are listed in README.md. If JUCE can't be downloaded in a sandb
   lock on purpose (VST3 allows it; locking would blast the clean signal during the swap).
 - Levels: effects are calibrated to unity / matched wet levels (`tests/unity.cpp`). Keep new types level-matched
   to existing ones (the reverb types were matched to the previous engine with `rvmetrics`).
+- Snapshots (8): stored in the state under `SNAPSHOTS` (normalised values per param id + `t<slot>` = pedal type;
+  a slot whose type changed is skipped on recall). Host parameter `snapshot` is appended last in `createLayout()`
+  (keep it last). MIDI/automation only set atomics; switching happens on the message thread (processor `Timer`).
+  New pedals/splits are written into every stored snapshot (`snapshotsAdopt`), duplicates copy theirs.
 - Keep presets' `settings` strings using real param ids; `pathA=` / `pathB=` list module numbers for routing.
 
 ## Style

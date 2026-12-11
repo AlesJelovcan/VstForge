@@ -24,6 +24,130 @@ static juce::String noteName (int midi)
     return midi < 0 ? juce::String ("-") : juce::MidiMessage::getMidiNoteName (midi, true, true, 4);
 }
 
+// =====================================================================  SnapshotBar
+
+SnapshotBar::SnapshotBar (PedalForgeProcessor& p) : proc (p)
+{
+    setTooltip ("Snapshots: each footswitch remembers which pedals are on and how every knob is set. "
+                "Click (or keys 1-8, or MIDI) to switch. Right-click to rename, save or assign a MIDI footswitch.");
+}
+
+juce::Rectangle<int> SnapshotBar::buttonArea (int i) const
+{
+    auto r = getLocalBounds().withTrimmedLeft (110);
+    const int w = juce::jmin (150, r.getWidth() / snap::kCount);
+    return juce::Rectangle<int> (r.getX() + i * w, r.getY(), w, r.getHeight()).reduced (4, 2);
+}
+
+int SnapshotBar::buttonAt (juce::Point<int> p) const
+{
+    for (int i = 0; i < snap::kCount; ++i)
+        if (buttonArea (i).contains (p)) return i;
+    return -1;
+}
+
+void SnapshotBar::paint (juce::Graphics& g)
+{
+    g.setColour (Colours::dim);
+    g.setFont (font (12.0f, true));
+    g.drawText ("SNAPSHOTS", getLocalBounds().withWidth (104).withTrimmedBottom (14), juce::Justification::centredLeft);
+    g.setFont (font (10.0f));
+    g.drawText (proc.remembersTweaks() ? "tweaks stick" : "tweaks reset", getLocalBounds().withWidth (104).withTrimmedTop (22),
+                juce::Justification::centredLeft);
+
+    const int active = proc.activeSnapshot(), learning = proc.snapshotMidiLearning();
+    for (int i = 0; i < snap::kCount; ++i)
+    {
+        const auto r = buttonArea (i).toFloat();
+        const bool on = i == active, stored = proc.snapshotStored (i);
+        g.setColour (on ? Colours::accent.withAlpha (0.22f) : i == hover ? Colours::panel.brighter (0.08f) : Colours::panel);
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (on ? Colours::accent : Colours::outline);
+        g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, on ? 1.6f : 1.0f);
+
+        // the LED
+        const auto led = juce::Rectangle<float> (8.0f, 8.0f).withCentre ({ r.getX() + 12.0f, r.getCentreY() - 6.0f });
+        g.setColour (on ? Colours::led : Colours::led.withAlpha (0.18f));
+        g.fillEllipse (led);
+        if (on) { g.setColour (Colours::led.withAlpha (0.3f)); g.fillEllipse (led.expanded (3.0f)); }
+
+        auto text = r.toNearestInt().withTrimmedLeft (22).withTrimmedRight (4);
+        const auto name = proc.snapshotName (i);
+        g.setColour (stored || on ? Colours::text : Colours::dim);
+        g.setFont (font (13.0f, true));
+        g.drawText (juce::String (i + 1) + (name.isNotEmpty() ? "  " + name : juce::String()),
+                    text.withTrimmedBottom (text.getHeight() / 2 - 2), juce::Justification::bottomLeft, true);
+        g.setFont (font (10.0f));
+        g.setColour (learning == i ? Colours::accent : Colours::dim);
+        const auto midi = proc.snapshotMidiText (i);
+        const juce::String sub = learning == i ? juce::String ("press a MIDI switch...")
+                               : midi.isNotEmpty() ? midi : stored ? juce::String() : juce::String ("empty");
+        g.drawText (sub, text.withTrimmedTop (text.getHeight() / 2 + 2), juce::Justification::topLeft, true);
+    }
+}
+
+void SnapshotBar::mouseMove (const juce::MouseEvent& e)
+{
+    const int h = buttonAt (e.getPosition());
+    if (h != hover) { hover = h; repaint(); }
+}
+
+void SnapshotBar::mouseExit (const juce::MouseEvent&) { hover = -1; repaint(); }
+
+void SnapshotBar::mouseDown (const juce::MouseEvent& e)
+{
+    const int i = buttonAt (e.getPosition());
+    if (e.mods.isPopupMenu()) { menu (i); return; }
+    if (i >= 0) { proc.selectSnapshot (i); repaint(); }
+}
+
+void SnapshotBar::menu (int i)
+{
+    juce::PopupMenu m;
+    if (i >= 0)
+    {
+        const auto label = "snapshot " + juce::String (i + 1);
+        m.addItem (1, "Rename " + label + "...");
+        m.addItem (2, "Save the current sound into " + label);
+        m.addSeparator();
+        if (proc.snapshotMidiLearning() == i) m.addItem (4, "Stop waiting for MIDI");
+        else m.addItem (3, "Assign a MIDI footswitch (press it next)");
+        m.addItem (5, "Forget its MIDI footswitch", proc.snapshotMidiText (i).isNotEmpty());
+        m.addSeparator();
+    }
+    m.addItem (6, "Remember tweaks in the active snapshot", true, proc.remembersTweaks());
+    m.addItem (7, "MIDI Program Change 1-8 selects snapshots", true, proc.programChangeSelects());
+    juce::Component::SafePointer<SnapshotBar> self (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [self, i] (int id)
+    {
+        if (self == nullptr) return;
+        auto& p = self->proc;
+        if (id == 1) self->rename (i);
+        if (id == 2) p.saveSnapshot (i);
+        if (id == 3) p.learnSnapshotMidi (i);
+        if (id == 4) p.learnSnapshotMidi (-1);
+        if (id == 5) p.forgetSnapshotMidi (i);
+        if (id == 6) p.setRemembersTweaks (! p.remembersTweaks());
+        if (id == 7) p.setProgramChangeSelects (! p.programChangeSelects());
+        self->repaint();
+    });
+}
+
+void SnapshotBar::rename (int i)
+{
+    renameDialog = std::make_unique<juce::AlertWindow> ("Snapshot " + juce::String (i + 1), "A short name, e.g. Verse, Chorus, Solo.",
+                                                        juce::MessageBoxIconType::NoIcon, this);
+    renameDialog->addTextEditor ("name", proc.snapshotName (i), "Name:");
+    renameDialog->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    renameDialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    renameDialog->enterModalState (true, juce::ModalCallbackFunction::create ([this, i] (int result)
+    {
+        if (result == 1 && renameDialog != nullptr) proc.setSnapshotName (i, renameDialog->getTextEditorContents ("name"));
+        renameDialog.reset();
+        repaint();
+    }), false);
+}
+
 // =====================================================================  PedalTile
 
 // What each pedal shows on its face: three knobs (param + printed label) and a mode display
@@ -746,6 +870,7 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
     addAndMakeVisible (viewport);
     addAndMakeVisible (library);
     addChildComponent (tunerView);
+    addAndMakeVisible (snapshotBar);
 
     // presets
     for (int i = 0; i < pedal::kNumPresets; ++i)
@@ -1096,6 +1221,13 @@ void PedalForgeEditor::splitMenu (int split)
 
 bool PedalForgeEditor::keyPressed (const juce::KeyPress& k)
 {
+    const auto ch = k.getTextCharacter();
+    if (ch >= '1' && ch < '1' + snap::kCount && ! k.getModifiers().isAnyModifierKeyDown())
+    {
+        proc.selectSnapshot ((int) (ch - '1'));
+        snapshotBar.repaint();
+        return true;
+    }
     if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey)
     {
         removeButton.triggerClick();
@@ -1459,6 +1591,7 @@ void PedalForgeEditor::timerCallback()
         harmStatus.setText (txt, juce::dontSendNotification);
     }
 
+    snapshotBar.repaint();
     updateStereo();
     for (auto& [s, t] : tiles) t->repaint();
     for (auto& [j, b] : splitBlocks) { b.first->repaint(); b.second->repaint(); }
@@ -1567,9 +1700,13 @@ void PedalForgeEditor::resized()
     area.removeFromTop (8);
     libraryArea = area.removeFromLeft (184);
     area.removeFromLeft (10);
-    boardArea = area.removeFromTop (juce::jmax (330, (int) (area.getHeight() * 0.62f)));
+    const int snapH = 44;
+    boardArea = area.removeFromTop (juce::jmax (330, (int) ((float) (area.getHeight() - snapH - 24) * 0.62f)));
     area.removeFromTop (16);
+    snapshotArea = area.removeFromTop (snapH);
+    area.removeFromTop (8);
     panelArea = area;
+    snapshotBar.setBounds (snapshotArea);
     library.setBounds (libraryArea);
     viewport.setBounds (boardArea);
     tunerView.setBounds (libraryArea.getUnion (boardArea));

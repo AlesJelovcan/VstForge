@@ -81,6 +81,25 @@ private:
     bool dragging = false;
 };
 
+// The snapshot footswitches (8 in a row): click to recall, right-click to rename / save / learn MIDI
+class SnapshotBar : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit SnapshotBar (PedalForgeProcessor& p);
+    void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+private:
+    juce::Rectangle<int> buttonArea (int i) const;
+    int buttonAt (juce::Point<int>) const;
+    void menu (int i);
+    void rename (int i);
+    PedalForgeProcessor& proc;
+    int hover = -1;
+    std::unique_ptr<juce::AlertWindow> renameDialog;
+};
+
 // Strum tuner screen (Polytune style), shown over the board while the tuner is on.
 class TunerView : public juce::Component, private juce::Timer
 {
@@ -154,6 +173,7 @@ private:
     BoardView boardView { *this };
     LibraryPanel library { *this };
     TunerView tunerView { proc };
+    SnapshotBar snapshotBar { proc };
     std::map<int, std::unique_ptr<PedalTile>> tiles;                   // by slot
     std::map<int, std::pair<std::unique_ptr<SplitBlock>, std::unique_ptr<SplitBlock>>> splitBlocks;   // by split
     board::Layout layout;
@@ -165,7 +185,7 @@ private:
     std::array<bool, pedal::kMaxSlots> stereo {};
     std::array<std::array<bool, 3>, pedal::kMaxSplits> stereoSplit {};
     bool stereoInput = false;
-    juce::Rectangle<int> boardArea, libraryArea, panelArea;
+    juce::Rectangle<int> boardArea, libraryArea, panelArea, snapshotArea;
 
     // controls for the selected pedal or split (rebuilt on selection)
     std::vector<std::unique_ptr<juce::Component>> controls;

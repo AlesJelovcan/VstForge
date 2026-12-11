@@ -121,6 +121,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PedalForgeProcessor::createL
             const juce::String name = juce::String (s.name).replace ("Split ", "");
             params.push_back (makeParam (splitParamId (j, k), "Split " + juce::String (j + 1) + " " + name, s));
         }
+    // last, so the parameters before it keep their positions (hosts that store automation by index)
+    juce::StringArray snaps;
+    for (int i = 0; i < snap::kCount; ++i) snaps.add (juce::String (i + 1));
+    params.push_back (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "snapshot", 1 }, "Snapshot", snaps, 0));
     return { params.begin(), params.end() };
 }
 
@@ -141,6 +145,7 @@ PedalForgeProcessor::PedalForgeProcessor()
     for (int j = 0; j < pedal::kMaxSplits; ++j)
         for (int k = 0; k < pedal::kSplitParams; ++k)
             splitRaw[(size_t) (j * pedal::kSplitParams + k)] = apvts.getRawParameterValue (splitParamId (j, k));
+    snapParam = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter ("snapshot"));
 
     // register the VST3 loader explicitly (doesn't depend on what addDefaultFormats() decides for plugin builds)
    #if JUCE_PLUGINHOST_VST3
@@ -151,10 +156,12 @@ PedalForgeProcessor::PedalForgeProcessor()
     for (int s = 0; s < pedal::kMaxSlots; ++s) engine.setLoopHost (s, &loops[(size_t) s]);
     engine.slotMode = true;
     defaultBoard();
+    startTimer (10);   // snapshot switches from MIDI / automation: quick enough to feel instant
 }
 
 PedalForgeProcessor::~PedalForgeProcessor()
 {
+    stopTimer();
     cancelPendingUpdate();
     for (auto& w : loopWindows) w.reset();   // the hosted plugins' windows must go before the plugins themselves
     for (int s = 0; s < pedal::kMaxSlots; ++s)
@@ -224,6 +231,7 @@ int PedalForgeProcessor::addPedal (int type, const board::ChainPath& path, int i
     t[(size_t) s] = type;
     slotTypes[(size_t) s].store (type);
     resetSlot (s, type, true);
+    snapshotsAdopt (s, -1);
     applyBoard (c, t);
     return s;
 }
@@ -242,6 +250,7 @@ int PedalForgeProcessor::duplicatePedal (int slot)
     t[(size_t) s] = type;
     slotTypes[(size_t) s].store (type);
     copySlot (slot, s);
+    snapshotsCopySlot (slot, s);
     applyBoard (c, t);
     if (type == pedal::mLoop && hasLoopPlugin (slot))   // same plugin, same settings
     {
@@ -275,6 +284,7 @@ int PedalForgeProcessor::addSplit (const board::ChainPath& path, int index)
     if (! board::insertNode (c, path, index, n)) return -1;
     for (int k = 0; k < pedal::kSplitParams; ++k)
         setParam (splitParamId (j, k), pedal::kParams[pedal::kSplitFirst + k].def, false);
+    snapshotsAdopt (-1, j);
     applyBoard (c, typesNow (slotTypes));
     return j;
 }
@@ -298,6 +308,7 @@ void PedalForgeProcessor::wrapInSplit (int slot, int side)
     board::insertNode (c, p, idx, sp);
     for (int k = 0; k < pedal::kSplitParams; ++k)
         setParam (splitParamId (j, k), pedal::kParams[pedal::kSplitFirst + k].def, false);
+    snapshotsAdopt (-1, j);
     applyBoard (c, typesNow (slotTypes));
 }
 
@@ -315,8 +326,11 @@ bool PedalForgeProcessor::setChain (const board::Chain& c)
     const auto before = board::splitsIn (getBoard());
     for (int j : board::splitsIn (c))
         if (std::find (before.begin(), before.end(), j) == before.end())
+        {
             for (int k = 0; k < pedal::kSplitParams; ++k)
                 setParam (splitParamId (j, k), pedal::kParams[pedal::kSplitFirst + k].def, false);
+            snapshotsAdopt (-1, j);
+        }
     applyBoard (c, typesNow (slotTypes));
     return true;
 }
@@ -641,9 +655,32 @@ void PedalForgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     reportedLatency.store (engine.latency());
 }
 
-void PedalForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void PedalForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    // footswitches: only noted here; the snapshot is applied on the message thread (timerCallback)
+    for (const auto meta : midi)
+    {
+        const auto m = meta.getMessage();
+        if (m.isProgramChange())
+        {
+            if (pcSelects.load() && m.getProgramChangeNumber() < snap::kCount) pendingSnap.store (m.getProgramChangeNumber());
+            continue;
+        }
+        int kind = snap::kNone, num = 0, val = 0;
+        if (m.isController()) { kind = snap::kCC; num = m.getControllerNumber(); val = m.getControllerValue(); }
+        else if (m.isNoteOn()) { kind = snap::kNote; num = m.getNoteNumber(); val = m.getVelocity(); }
+        else continue;
+        if (midiLearnTarget.load() >= 0)
+        {
+            if (kind == snap::kCC && val == 0) continue;   // learn the press, not the release
+            learnedMidi.store (snap::pack (kind, num, val));
+            continue;
+        }
+        const int i = midiMap.match (kind, num, val);
+        if (i >= 0) pendingSnap.store (i);
+    }
+    midi.clear();
     const int n = buffer.getNumSamples();
     const int inCh = getTotalNumInputChannels(), outCh = getTotalNumOutputChannels();
 
@@ -733,6 +770,210 @@ int PedalForgeProcessor::harmonySemis (int slot, int voice) const
     return -999;
 }
 
+// ------------------------------------------------------------------ snapshots
+// Stored in the session: SNAPSHOTS (active, remember, pc) with one SNAP per footswitch (name, midi, stored) holding
+// VALUES: the normalised value of every parameter it sets, and "t<slot>" = the pedal type it was stored for.
+// A pedal whose type differs from the stored one (the slot got reused) is left alone on recall.
+
+juce::ValueTree PedalForgeProcessor::snapshotsTree()
+{
+    auto t = apvts.state.getOrCreateChildWithName ("SNAPSHOTS", nullptr);
+    while (t.getNumChildren() < snap::kCount) t.appendChild (juce::ValueTree ("SNAP"), nullptr);
+    return t;
+}
+
+bool PedalForgeProcessor::snapshotStored (int index) const
+{
+    return (bool) snapshotsTree().getChild (index).getProperty ("stored", false);
+}
+
+juce::String PedalForgeProcessor::snapshotName (int index) const
+{
+    return snapshotsTree().getChild (index).getProperty ("name").toString();
+}
+
+void PedalForgeProcessor::setSnapshotName (int index, const juce::String& name)
+{
+    if (juce::isPositiveAndBelow (index, snap::kCount))
+        snapshotsTree().getChild (index).setProperty ("name", name.trim().substring (0, 24), nullptr);
+}
+
+bool PedalForgeProcessor::remembersTweaks() const
+{
+    return (bool) snapshotsTree().getProperty ("remember", true);
+}
+
+void PedalForgeProcessor::setRemembersTweaks (bool on)
+{
+    snapshotsTree().setProperty ("remember", on, nullptr);
+}
+
+void PedalForgeProcessor::setProgramChangeSelects (bool on)
+{
+    pcSelects.store (on);
+    snapshotsTree().setProperty ("pc", on, nullptr);
+}
+
+void PedalForgeProcessor::setMidiCode (int index, int code)
+{
+    midiMap.code[(size_t) index].store (code);
+    snapshotsTree().getChild (index).setProperty ("midi", code, nullptr);
+}
+
+void PedalForgeProcessor::forgetSnapshotMidi (int index)
+{
+    if (juce::isPositiveAndBelow (index, snap::kCount)) setMidiCode (index, 0);
+}
+
+juce::String PedalForgeProcessor::snapshotMidiText (int index) const
+{
+    const int c = midiMap.code[(size_t) index].load();
+    if (snap::kindOf (c) == snap::kCC)
+        return "CC " + juce::String (snap::numOf (c)) + (midiMap.shared (index) ? " = " + juce::String (snap::valueOf (c)) : juce::String());
+    if (snap::kindOf (c) == snap::kNote)
+        return "Note " + juce::MidiMessage::getMidiNoteName (snap::numOf (c), true, true, 4);
+    return {};
+}
+
+void PedalForgeProcessor::storeSnapshot (int index)
+{
+    auto sn = snapshotsTree().getChild (index);
+    juce::ValueTree v ("VALUES");
+    const auto c = getBoard();
+    for (int s : board::slotsIn (c))
+    {
+        if (slotType (s) < 0) continue;
+        v.setProperty ("t" + juce::String (s), slotType (s), nullptr);
+        for (int k = -1; k < pedal::kSlotKnobs; ++k)
+            v.setProperty (slotParamId (s, k), slotParams[(size_t) (s * (1 + pedal::kSlotKnobs) + k + 1)]->getValue(), nullptr);
+    }
+    for (int j : board::splitsIn (c))
+        for (int k = 0; k < pedal::kSplitParams; ++k)
+            if (auto* p = apvts.getParameter (splitParamId (j, k))) v.setProperty (splitParamId (j, k), p->getValue(), nullptr);
+    v.setProperty ("outGain", apvts.getParameter ("outGain")->getValue(), nullptr);
+    sn.removeChild (sn.getChildWithName ("VALUES"), nullptr);
+    sn.appendChild (v, nullptr);
+    sn.setProperty ("stored", true, nullptr);
+}
+
+void PedalForgeProcessor::recallSnapshot (int index)
+{
+    const auto v = snapshotsTree().getChild (index).getChildWithName ("VALUES");
+    if (! v.isValid()) return;
+    auto set = [this, &v] (const juce::String& id)
+    {
+        const juce::Identifier key (id);
+        if (! v.hasProperty (key)) return;
+        if (auto* p = apvts.getParameter (id))
+        {
+            const float x = (float) v.getProperty (key);
+            if (std::abs (p->getValue() - x) > 1.0e-6f) p->setValueNotifyingHost (x);   // unchanged ones stay quiet
+        }
+    };
+    const auto c = getBoard();
+    for (int s : board::slotsIn (c))
+        if (slotType (s) >= 0 && (int) v.getProperty ("t" + juce::String (s), -1) == slotType (s))
+            for (int k = -1; k < pedal::kSlotKnobs; ++k) set (slotParamId (s, k));
+    for (int j : board::splitsIn (c))
+        for (int k = 0; k < pedal::kSplitParams; ++k) set (splitParamId (j, k));
+    set ("outGain");
+}
+
+void PedalForgeProcessor::selectSnapshot (int index)
+{
+    if (! juce::isPositiveAndBelow (index, snap::kCount)) return;
+    if (remembersTweaks() || ! snapshotStored (activeSnap)) storeSnapshot (activeSnap);
+    if (snapshotStored (index)) recallSnapshot (index);
+    else storeSnapshot (index);   // a fresh snapshot starts as the sound you have now
+    activeSnap = index;
+    snapshotsTree().setProperty ("active", index, nullptr);
+    lastSnapParam = index;
+    if (snapParam->getIndex() != index)
+        snapParam->setValueNotifyingHost (snapParam->convertTo0to1 ((float) index));
+}
+
+void PedalForgeProcessor::saveSnapshot (int index)
+{
+    if (juce::isPositiveAndBelow (index, snap::kCount)) storeSnapshot (index);
+}
+
+void PedalForgeProcessor::snapshotsAdopt (int slot, int split)
+{
+    auto tree = snapshotsTree();
+    for (int i = 0; i < snap::kCount; ++i)
+    {
+        auto v = tree.getChild (i).getChildWithName ("VALUES");
+        if (! v.isValid()) continue;
+        if (slot >= 0 && slotType (slot) >= 0)
+        {
+            v.setProperty ("t" + juce::String (slot), slotType (slot), nullptr);
+            for (int k = -1; k < pedal::kSlotKnobs; ++k)
+                v.setProperty (slotParamId (slot, k), slotParams[(size_t) (slot * (1 + pedal::kSlotKnobs) + k + 1)]->getValue(), nullptr);
+        }
+        if (split >= 0)
+            for (int k = 0; k < pedal::kSplitParams; ++k)
+                v.setProperty (splitParamId (split, k), apvts.getParameter (splitParamId (split, k))->getValue(), nullptr);
+    }
+}
+
+void PedalForgeProcessor::snapshotsCopySlot (int from, int to)
+{
+    snapshotsAdopt (to, -1);
+    auto tree = snapshotsTree();
+    for (int i = 0; i < snap::kCount; ++i)
+    {
+        auto v = tree.getChild (i).getChildWithName ("VALUES");
+        if (! v.isValid() || (int) v.getProperty ("t" + juce::String (from), -1) != slotType (to)) continue;
+        for (int k = -1; k < pedal::kSlotKnobs; ++k)
+            if (v.hasProperty (slotParamId (from, k)))
+                v.setProperty (slotParamId (to, k), v.getProperty (slotParamId (from, k)), nullptr);
+    }
+}
+
+void PedalForgeProcessor::snapshotsClear()
+{
+    auto tree = snapshotsTree();
+    for (int i = 0; i < snap::kCount; ++i)
+    {
+        auto sn = tree.getChild (i);
+        sn.removeChild (sn.getChildWithName ("VALUES"), nullptr);
+        sn.setProperty ("stored", false, nullptr);
+    }
+}
+
+void PedalForgeProcessor::loadSnapshotSettings()
+{
+    auto tree = snapshotsTree();
+    activeSnap = juce::jlimit (0, snap::kCount - 1, (int) tree.getProperty ("active", 0));
+    pcSelects.store ((bool) tree.getProperty ("pc", true));
+    for (int i = 0; i < snap::kCount; ++i)
+        midiMap.code[(size_t) i].store ((int) tree.getChild (i).getProperty ("midi", 0));
+    lastSnapParam = activeSnap;
+    pendingSnap.store (-1);
+    if (snapParam->getIndex() != activeSnap)   // the knobs are already as saved: only show which snapshot it was
+        snapParam->setValueNotifyingHost (snapParam->convertTo0to1 ((float) activeSnap));
+}
+
+void PedalForgeProcessor::timerCallback()
+{
+    const int target = midiLearnTarget.load(), learned = learnedMidi.exchange (0);
+    if (target >= 0 && learned != 0)
+    {
+        for (int i = 0; i < snap::kCount; ++i)   // one MIDI message selects one snapshot: take it off the others
+            if (i != target && midiMap.code[(size_t) i].load() == learned) setMidiCode (i, 0);
+        setMidiCode (target, learned);
+        midiLearnTarget.store (-1);
+    }
+    const int pending = pendingSnap.exchange (-1);
+    if (pending >= 0) selectSnapshot (pending);
+    const int p = snapParam->getIndex();   // the host (automation, its own MIDI learn) moved the parameter
+    if (p != lastSnapParam)
+    {
+        lastSnapParam = p;
+        if (p != activeSnap) selectSnapshot (p);
+    }
+}
+
 // ------------------------------------------------------------------ presets
 
 const juce::String PedalForgeProcessor::getProgramName (int index)
@@ -809,6 +1050,7 @@ void PedalForgeProcessor::setCurrentProgram (int index)
     }
     for (auto& n : post) c.push_back (n);
     applyBoard (c, t);
+    snapshotsClear();   // they described the old board
 }
 
 // ------------------------------------------------------------------ state
@@ -940,6 +1182,7 @@ void PedalForgeProcessor::setStateInformation (const void* data, int sizeInBytes
         applyBoard (board::parse (apvts.state.getProperty ("board").toString().toStdString()), t);
     }
     tunerMutes.store ((bool) apvts.state.getProperty ("tunerMute", true));
+    loadSnapshotSettings();
 
     // the plugins in the FX loops, with their settings (plugins must be created on the UI thread)
     juce::WeakReference<PedalForgeProcessor> self (this);

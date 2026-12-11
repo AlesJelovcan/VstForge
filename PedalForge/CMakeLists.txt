@@ -31,7 +31,7 @@ juce_add_plugin(PedalForge
     LV2URI                      "https://github.com/pedalforge/pedalforge"
     PRODUCT_NAME                "PedalForge"
     IS_SYNTH                    FALSE
-    NEEDS_MIDI_INPUT            FALSE
+    NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
     COPY_PLUGIN_AFTER_BUILD     ${PLUGINS_INSTALL_AFTER_BUILD}
     VST3_CATEGORIES             Fx Modulation Delay Reverb

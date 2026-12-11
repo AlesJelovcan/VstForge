@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "PedalEngine.h"
+#include "Snapshots.h"
 #include <map>
 
 // Runs the plugin loaded into an FX Loop pedal. The audio thread only ever *tries* the lock, so loading a
@@ -68,7 +69,7 @@ private:
     juce::NormalisableRange<float> range { 0.0f, 1.0f };
 };
 
-class PedalForgeProcessor : public juce::AudioProcessor, private juce::AsyncUpdater
+class PedalForgeProcessor : public juce::AudioProcessor, private juce::AsyncUpdater, private juce::Timer
 {
     // declared first: the parameters (built in apvts's initialiser) refer to it
     std::array<std::atomic<int>, pedal::kMaxSlots> slotTypes {};
@@ -86,7 +87,7 @@ public:
     bool hasEditor() const override { return true; }
 
     const juce::String getName() const override { return "PedalForge"; }
-    bool acceptsMidi() const override  { return false; }
+    bool acceptsMidi() const override  { return true; }   // footswitches select snapshots
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 12.0; }
@@ -175,9 +176,39 @@ public:
     juce::var getTunerSetting (const juce::Identifier& id, const juce::var& def) const { return apvts.state.getProperty (id, def); }
     void setTunerSetting (const juce::Identifier& id, const juce::var& v);
 
+    // ---- snapshots (message thread). 8 footswitches; each remembers how the pedals on this board are set:
+    // on/off, every knob, the splits and the output level (not the board layout, not the FX Loop plugin).
+    // Selected by click, keys 1-8, MIDI (Program Change 1-8 or a learned CC / note) or the "snapshot" parameter.
+    int activeSnapshot() const { return activeSnap; }
+    void selectSnapshot (int index);         // keeps the active one's tweaks (if set to), then recalls this one
+    void saveSnapshot (int index);           // the current settings into that snapshot
+    bool snapshotStored (int index) const;   // false: it becomes a copy of the current sound when you first pick it
+    juce::String snapshotName (int index) const;
+    void setSnapshotName (int index, const juce::String& name);
+    bool remembersTweaks() const;            // on: changes you make go into the active snapshot (Helix style)
+    void setRemembersTweaks (bool on);
+    bool programChangeSelects() const { return pcSelects.load(); }
+    void setProgramChangeSelects (bool on);
+    void learnSnapshotMidi (int index) { learnedMidi.store (0); midiLearnTarget.store (index); }   // -1 stops
+    int snapshotMidiLearning() const { return midiLearnTarget.load(); }
+    void forgetSnapshotMidi (int index);
+    juce::String snapshotMidiText (int index) const;   // "CC 64", "Note C3" or ""
+
     juce::AudioProcessorValueTreeState apvts;
 
 private:
+    juce::ValueTree snapshotsTree();     // created on first use (old sessions have none)
+    juce::ValueTree snapshotsTree() const { return apvts.state.getChildWithName ("SNAPSHOTS"); }
+    void storeSnapshot (int index);
+    void recallSnapshot (int index);
+    void snapshotsAdopt (int slot, int split);   // a new pedal / split: same settings in every stored snapshot
+    void snapshotsCopySlot (int from, int to);   // a duplicated pedal: the same settings per snapshot as the original
+    void snapshotsClear();                       // a preset built a new board
+    void loadSnapshotSettings();                 // after a state load
+    void setMidiCode (int index, int code);
+    void timerCallback() override;               // MIDI and parameter changes arrive here from the audio thread
+
+
     void handleAsyncUpdate() override;    // reports latency changes to the host on the message thread
     void afterLoopStateChange (int slot);
     void applyBoard (board::Chain chain, const Types& types);   // engine + saved state + host parameter names
@@ -203,6 +234,12 @@ private:
     int currentPreset = 0;
     int learnSlot = -1;
     std::atomic<int> version { 0 };
+
+    juce::AudioParameterChoice* snapParam = nullptr;
+    int activeSnap = 0, lastSnapParam = 0;
+    std::atomic<int> pendingSnap { -1 }, midiLearnTarget { -1 }, learnedMidi { 0 };
+    std::atomic<bool> pcSelects { true };
+    snap::MidiMap midiMap;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PedalForgeProcessor)
 };
