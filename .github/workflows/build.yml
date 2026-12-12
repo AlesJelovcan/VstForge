@@ -25,8 +25,8 @@ jobs:
           - name: Windows
             os: windows-latest
           - name: macOS
-            # pinned: JUCE 8.0.4 predates the macOS 15 SDK of the newest runners
-            os: macos-14
+            # pinned to Xcode 16 (current when JUCE 8.0.4 came out); macos-14 runners are gone
+            os: macos-15
           - name: Linux
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}
