@@ -1,4 +1,4 @@
-# Builds all plugins for Windows and Linux on every push (and on demand from the Actions tab).
+# Builds all plugins for Windows, macOS and Linux on every push (and on demand from the Actions tab).
 # Download the results: GitHub repo > Actions > the latest run > Artifacts (bottom of the page).
 name: Build plugins
 
@@ -24,11 +24,18 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
+          - name: macOS
+            # pinned: JUCE 8.0.4 predates the macOS 15 SDK of the newest runners
+            os: macos-14
           - name: Linux
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: macOS build tools
+        if: runner.os == 'macOS'
+        run: brew install ninja || true
 
       - name: Linux build dependencies
         if: runner.os == 'Linux'
@@ -43,6 +50,10 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             cmake -B build -A x64 -DPLUGINS_INSTALL_AFTER_BUILD=OFF
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
+            # universal binary: runs natively on Apple Silicon and Intel Macs
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLUGINS_INSTALL_AFTER_BUILD=OFF \
+              -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           else
             cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLUGINS_INSTALL_AFTER_BUILD=OFF
           fi
@@ -58,6 +69,7 @@ jobs:
             art="build/$p/${p}_artefacts/Release"
             [[ -d "$art/VST3" ]] && cp -r "$art/VST3/"*.vst3 dist/
             [[ -d "$art/LV2" ]] && cp -r "$art/LV2/"*.lv2 dist/
+            [[ -d "$art/AU" ]] && cp -r "$art/AU/"*.component dist/
             if [[ -d "$art/Standalone" ]]; then mkdir -p dist/Standalone && cp -r "$art/Standalone/"* dist/Standalone/; fi
           done
           cp -r reaper dist/REAPER-scripts
@@ -65,10 +77,18 @@ jobs:
           VST3: copy each .vst3 folder into
             Windows: C:\Program Files\Common Files\VST3
             Linux:   ~/.vst3
-          LV2 (optional): Windows %APPDATA%\LV2, Linux ~/.lv2
+            macOS:   ~/Library/Audio/Plug-Ins/VST3
+          AU (macOS only, for Logic/GarageBand): ~/Library/Audio/Plug-Ins/Components
+          LV2 (optional): Windows %APPDATA%\LV2, Linux ~/.lv2, macOS ~/Library/Audio/Plug-Ins/LV2
+          macOS: the plugins are not notarized. After copying, run once in Terminal:
+            xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins
           Then rescan plugins in your DAW (REAPER: Options > Preferences > Plug-ins > VST > Re-scan).
           TXT
           ls -R dist | head -50
+          # artifact zips drop permissions and symlinks, which breaks macOS bundles: ship a tarball there
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            tar -czf plugins-macOS.tar.gz -C dist . && rm -rf dist/* && mv plugins-macOS.tar.gz dist/
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -78,7 +98,8 @@ jobs:
   # Push a tag like v1.2 and the builds are attached to a GitHub Release of that name.
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # publishes whatever platforms built: a failing macOS build must not hold back Windows and Linux
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.engine-tests.result == 'success' }}
     needs: [engine-tests, build]
     runs-on: ubuntu-latest
     permissions:
@@ -90,8 +111,12 @@ jobs:
       - name: Pack one file per platform
         run: |
           mkdir release
-          (cd artifacts/plugins-Windows && zip -qr "../../release/VstForge-${GITHUB_REF_NAME}-Windows.zip" .)
-          (cd artifacts/plugins-Linux && zip -qr "../../release/VstForge-${GITHUB_REF_NAME}-Linux.zip" .)
+          for os in Windows Linux; do
+            [[ -d "artifacts/plugins-$os" ]] && (cd "artifacts/plugins-$os" && zip -qr "../../release/VstForge-${GITHUB_REF_NAME}-$os.zip" .)
+          done
+          if [[ -f artifacts/plugins-macOS/plugins-macOS.tar.gz ]]; then
+            cp artifacts/plugins-macOS/plugins-macOS.tar.gz "release/VstForge-${GITHUB_REF_NAME}-macOS.tar.gz"
+          fi
           ls -l release
       - uses: softprops/action-gh-release@v2
         with:
