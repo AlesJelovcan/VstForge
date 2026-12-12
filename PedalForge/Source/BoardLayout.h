@@ -64,6 +64,8 @@ public:
     static constexpr float kEmpty = 0.8f;       // an empty path still takes this much room (to drop into)
     static constexpr float kMargin = 46.0f, kPad = 8.0f, kGap = 10.0f, kStrip = 44.0f;
 
+    // each slot's width in pedal widths (big pedals with many controls are wider); set before compute
+    std::vector<float> slotWidth = std::vector<float> (pedal::kMaxSlots, 1.0f);
     std::vector<Rect> tile = std::vector<Rect> (pedal::kMaxSlots);
     std::vector<bool> visible = std::vector<bool> (pedal::kMaxSlots, false);
     std::vector<SplitGeom> splits;
@@ -144,10 +146,10 @@ private:
         for (const auto& n : c) if (n.isSplit()) r = std::max (r, rowsOf (n.a) + rowsOf (n.b));
         return r;
     }
-    static float widthOf (const Chain& c)
+    float widthOf (const Chain& c) const
     {
         float w = 0;
-        for (const auto& n : c) w += n.isSplit() ? 2.0f * kBlock + std::max ({ widthOf (n.a), widthOf (n.b), kEmpty }) : 1.0f;
+        for (const auto& n : c) w += n.isSplit() ? 2.0f * kBlock + std::max ({ widthOf (n.a), widthOf (n.b), kEmpty }) : slotWidth[(size_t) n.slot];
         return w;
     }
 
@@ -163,12 +165,13 @@ private:
             const auto& n = c[(size_t) i];
             if (! n.isSplit())
             {
-                const Rect t { x + 2.0f, rowY (r), unit - 4.0f, rowH };
+                const float w = unit * slotWidth[(size_t) n.slot];
+                const Rect t { x + 2.0f, rowY (r), w - 4.0f, rowH };
                 tile[(size_t) n.slot] = t; visible[(size_t) n.slot] = true;
                 cables.push_back ({ cur, { t.x + 4.0f, y }, src });
                 cur = { t.r() - 4.0f, y }; src = n.slot;
-                nodeX0.push_back (x); nodeX1.push_back (x + unit);
-                x += unit;
+                nodeX0.push_back (x); nodeX1.push_back (x + w);
+                x += w;
                 continue;
             }
             SplitGeom g;

@@ -128,6 +128,7 @@ inline void drawEnclosure (Graphics& g, Rectangle<float> r, Colour body, bool se
 {
     Path shape; shape.addRoundedRectangle (r, 9.0f);
     juce::DropShadow (Colours::black.withAlpha (0.7f), 12, { 0, 5 }).drawForPath (g, shape);
+    if (selected) juce::DropShadow (Colour (0xfff5a623), 12, {}).drawForPath (g, shape);
 
     ColourGradient bg (body.brighter (0.35f), 0.0f, r.getY(), body.darker (0.5f), 0.0f, r.getBottom(), false);
     bg.addColour (0.5, body);
@@ -153,7 +154,6 @@ inline void drawEnclosure (Graphics& g, Rectangle<float> r, Colour body, bool se
     if (selected)
     {
         Path sel; sel.addRoundedRectangle (r.expanded (1.0f), 10.0f);
-        juce::DropShadow (Colour (0xfff5a623), 10, {}).drawForPath (g, sel);
         g.setColour (Colour (0xfff5a623));
         g.strokePath (sel, PathStrokeType (2.0f));
     }
@@ -161,6 +161,151 @@ inline void drawEnclosure (Graphics& g, Rectangle<float> r, Colour body, bool se
     drawScrew (g, r.getRight() - 8.0f, r.getY() + 8.0f, 2.1f);
     drawScrew (g, r.getX() + 8.0f, r.getBottom() - 8.0f, 1.2f);
     drawScrew (g, r.getRight() - 8.0f, r.getBottom() - 8.0f, 0.2f);
+}
+
+// a fine woven texture (tiled over painted enclosures), made once
+inline const juce::Image& linenTexture()
+{
+    static const juce::Image tex = []
+    {
+        juce::Image img (juce::Image::ARGB, 128, 128, true);
+        juce::Random rnd (7);
+        juce::Image::BitmapData d (img, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < 128; ++y)
+            for (int x = 0; x < 128; ++x)
+            {
+                // threads both ways plus grain: light or dark, low alpha
+                const float weave = 0.5f + 0.25f * std::sin ((float) x * 1.9f) + 0.25f * std::sin ((float) y * 2.3f);
+                const float v = juce::jlimit (0.0f, 1.0f, weave * 0.6f + rnd.nextFloat() * 0.4f);
+                const auto c = v > 0.5f ? Colours::white.withAlpha ((v - 0.5f) * 0.22f) : Colours::black.withAlpha ((0.5f - v) * 0.3f);
+                d.setPixelColour (x, y, c);
+            }
+        return img;
+    }();
+    return tex;
+}
+
+// painted enclosure (skins): the pedal's colour with a woven texture, gloss and a dark edge, like a printed pedal
+inline void drawPaintedEnclosure (Graphics& g, Rectangle<float> r, Colour body, bool on, bool selected)
+{
+    Path shape; shape.addRoundedRectangle (r, 9.0f);
+    juce::DropShadow (Colours::black.withAlpha (0.7f), 12, { 0, 5 }).drawForPath (g, shape);
+    if (selected) juce::DropShadow (Colour (0xfff5a623), 12, {}).drawForPath (g, shape);
+    if (! on) body = body.withMultipliedSaturation (0.4f).withMultipliedBrightness (0.6f);
+    ColourGradient bg (body.brighter (0.2f), 0.0f, r.getY(), body.darker (0.35f), 0.0f, r.getBottom(), false);
+    g.setGradientFill (bg);
+    g.fillPath (shape);
+    {
+        juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (shape);
+        g.setTiledImageFill (linenTexture(), 0, 0, 1.0f);
+        g.fillRect (r);
+        ColourGradient gloss (Colours::white.withAlpha (0.18f), 0.0f, r.getY(), Colours::white.withAlpha (0.0f), 0.0f, r.getY() + r.getHeight() * 0.3f, false);
+        g.setGradientFill (gloss);
+        g.fillRect (r);
+    }
+    g.setColour (Colours::black.withAlpha (0.75f));
+    g.strokePath (shape, PathStrokeType (2.0f));
+    ColourGradient bevel (Colours::white.withAlpha (0.4f), 0.0f, r.getY(), Colours::black.withAlpha (0.4f), 0.0f, r.getBottom(), false);
+    g.setGradientFill (bevel);
+    g.drawRoundedRectangle (r.reduced (2.0f), 7.5f, 1.2f);
+    if (selected)
+    {
+        g.setColour (Colour (0xfff5a623));
+        g.drawRoundedRectangle (r.expanded (1.0f), 10.0f, 2.0f);
+    }
+}
+
+// a picture scaled to cover `size` (cropped, centred), its edges fading out over `feather` px; done once per size
+inline juce::Image coverScaled (const juce::Image& src, juce::Rectangle<int> size, float feather = 0.0f)
+{
+    juce::Image out (juce::Image::ARGB, juce::jmax (1, size.getWidth()), juce::jmax (1, size.getHeight()), true);
+    {
+        juce::Graphics g (out);
+        g.setImageResamplingQuality (Graphics::highResamplingQuality);
+        const float s = juce::jmax ((float) out.getWidth() / (float) src.getWidth(), (float) out.getHeight() / (float) src.getHeight());
+        const float w = (float) src.getWidth() * s, h = (float) src.getHeight() * s;
+        // big pictures shrunk in one step alias: halve them first
+        juce::Image step = src;
+        while (step.getWidth() > 2 * (int) w + 2 && step.getHeight() > 2 * (int) h + 2)
+            step = step.rescaled (step.getWidth() / 2, step.getHeight() / 2, Graphics::highResamplingQuality);
+        g.drawImage (step, juce::Rectangle<float> (((float) out.getWidth() - w) * 0.5f, ((float) out.getHeight() - h) * 0.5f, w, h));
+    }
+    if (feather > 0.5f)
+    {
+        juce::Image::BitmapData d (out, juce::Image::BitmapData::readWrite);
+        for (int y = 0; y < out.getHeight(); ++y)
+            for (int x = 0; x < out.getWidth(); ++x)
+            {
+                const float e = (float) juce::jmin (juce::jmin (x, out.getWidth() - 1 - x), juce::jmin (y, out.getHeight() - 1 - y));
+                if (e >= feather) continue;
+                const float t = e / feather, a = t * t * (3.0f - 2.0f * t);
+                auto c = d.getPixelColour (x, y);
+                d.setPixelColour (x, y, c.withMultipliedAlpha (a));
+            }
+    }
+    return out;
+}
+
+// mini toggle switch: hex nut and a metal bat lever; 2 or 3 positions (index 0 = down, last = up)
+inline void drawToggle (Graphics& g, float cx, float cy, float r, int index, int positions, bool active)
+{
+    juce::Graphics::ScopedSaveState state (g);
+    if (! active) g.setOpacity (0.4f);
+    Path nut; nut.addPolygon ({ cx, cy }, 6, r * 0.75f, juce::MathConstants<float>::pi / 6.0f);
+    ColourGradient ng (Colour (0xffe0e0e0), 0.0f, cy - r, Colour (0xff505050), 0.0f, cy + r, false);
+    g.setGradientFill (ng);
+    g.fillPath (nut);
+    g.setColour (Colours::black.withAlpha (0.6f));
+    g.strokePath (nut, PathStrokeType (0.8f));
+    const float t = positions <= 1 ? 0.0f : (float) index / (float) (positions - 1);   // 0 down .. 1 up
+    const float len = r * 1.25f * (positions == 3 && index == 1 ? 0.35f : 1.0f);
+    const float dir = 1.0f - 2.0f * t;            // +1 down, -1 up
+    const float tipY = cy + dir * len;
+    // position marks
+    g.setColour (Colours::white.withAlpha (0.6f));
+    for (int k = 0; k < positions; ++k)
+    {
+        const float my = cy + (1.0f - 2.0f * (positions <= 1 ? 0.0f : (float) k / (float) (positions - 1))) * r * 1.35f;
+        g.fillEllipse (cx + r * 1.05f, my - 1.0f, 2.0f, 2.0f);
+    }
+    ColourGradient lever (Colour (0xfff5f5f5), cx - r * 0.3f, 0.0f, Colour (0xff6a6a6a), cx + r * 0.35f, 0.0f, false);
+    g.setGradientFill (lever);
+    const float lw = juce::jmax (2.0f, r * 0.42f);
+    Path bat;
+    bat.addRoundedRectangle (cx - lw * 0.5f, juce::jmin (cy, tipY), lw, std::abs (tipY - cy) + 0.01f, lw * 0.5f);
+    g.fillPath (bat);
+    g.fillEllipse (cx - lw * 0.65f, tipY - lw * 0.65f, lw * 1.3f, lw * 1.3f);
+    g.setColour (Colours::black.withAlpha (0.55f));
+    g.drawEllipse (cx - lw * 0.65f, tipY - lw * 0.65f, lw * 1.3f, lw * 1.3f, 0.7f);
+}
+
+// rotary selector: a pointer knob with a dot for every position
+inline void drawSelector (Graphics& g, float cx, float cy, float r, int index, int positions, bool active)
+{
+    juce::Graphics::ScopedSaveState state (g);
+    if (! active) g.setOpacity (0.4f);
+    const float a0 = -0.75f * juce::MathConstants<float>::pi, a1 = 0.75f * juce::MathConstants<float>::pi;
+    for (int k = 0; k < positions; ++k)
+    {
+        const float a = a0 + (a1 - a0) * (float) k / (float) juce::jmax (1, positions - 1);
+        g.setColour (k == index ? Colour (0xffffbf5a) : Colours::white.withAlpha (0.55f));
+        const float d = k == index ? 2.6f : 1.8f;
+        g.fillEllipse (cx + std::sin (a) * r * 1.38f - d * 0.5f, cy - std::cos (a) * r * 1.38f - d * 0.5f, d, d);
+    }
+    const float a = a0 + (a1 - a0) * (float) index / (float) juce::jmax (1, positions - 1);
+    // chicken-head style pointer body
+    Path p;
+    p.addEllipse (cx - r * 0.78f, cy - r * 0.78f, r * 1.56f, r * 1.56f);
+    p.addTriangle (cx - r * 0.45f, cy - r * 0.4f, cx + r * 0.45f, cy - r * 0.4f, cx, cy - r * 1.18f);
+    p.applyTransform (juce::AffineTransform::rotation (a, cx, cy));
+    juce::DropShadow (Colours::black.withAlpha (0.6f), 3, { 1, 2 }).drawForPath (g, p);
+    ColourGradient body (Colour (0xfff2ead8), cx - r * 0.5f, cy - r * 0.6f, Colour (0xff8a826f), cx + r * 0.7f, cy + r * 0.7f, false);
+    g.setGradientFill (body);
+    g.fillPath (p);
+    g.setColour (Colours::black.withAlpha (0.6f));
+    g.strokePath (p, PathStrokeType (0.8f));
+    g.drawLine (cx, cy, cx + std::sin (a) * r * 1.05f, cy - std::cos (a) * r * 1.05f, juce::jmax (1.0f, r * 0.14f));
 }
 
 // patch cable between two jacks, with metal plugs
@@ -188,31 +333,119 @@ inline void drawCable (Graphics& g, float x0, float x1, float y, bool stereo = f
     }
 }
 
-// metal footswitch: hex nut and a dome that sits lower when the pedal is on
+// the engage switch, in one of the styles real pedals use (face::Switch numbering)
 class Footswitch : public juce::Button
 {
 public:
+    enum Style { stomp, topper, soft, ring, pad };
     Footswitch() : juce::Button ("footswitch") { setClickingTogglesState (true); }
+    void setStyle (int s, Colour bodyColour) { style = s; body = bodyColour; repaint(); }
+    int getStyle() const { return style; }
+
     void paintButton (Graphics& g, bool over, bool down) override
     {
         const bool on = getToggleState();
         const auto b = getLocalBounds().toFloat();
+        if (style == pad) { paintPad (g, b, on, over, down); return; }
         const float cx = b.getCentreX(), cy = b.getCentreY();
         const float R = juce::jmin (b.getWidth(), b.getHeight()) * 0.5f - 1.0f;
-        Path nut; nut.addPolygon ({ cx, cy }, 6, R, juce::MathConstants<float>::pi / 6.0f);
-        ColourGradient ng (Colour (0xffd0d0d0), 0.0f, cy - R, Colour (0xff4a4a4a), 0.0f, cy + R, false);
-        g.setGradientFill (ng);
-        g.fillPath (nut);
-        g.setColour (Colours::black.withAlpha (0.6f));
-        g.strokePath (nut, PathStrokeType (1.0f));
-        const float r = R * (on || down ? 0.66f : 0.72f);
-        const float dy = (on || down) ? 1.0f : 0.0f;
+        if (style == soft) { paintSoft (g, cx, cy, R, on, over, down); return; }
+
+        // hex nut (stomp, topper) or a plain bezel (ring)
+        if (style == ring)
+        {
+            g.setColour (Colour (0xff1a1a1a));
+            g.fillEllipse (cx - R, cy - R, R * 2.0f, R * 2.0f);
+            const auto lit = Colour (0xff3d8bfd);
+            if (on)
+            {
+                ColourGradient glow (lit.withAlpha (0.55f), cx, cy, lit.withAlpha (0.0f), cx + R * 1.5f, cy, true);
+                g.setGradientFill (glow);
+                g.fillEllipse (cx - R * 1.5f, cy - R * 1.5f, R * 3.0f, R * 3.0f);
+            }
+            g.setColour (on ? lit.brighter (0.4f) : Colour (0xff2a3446));
+            g.drawEllipse (cx - R * 0.82f, cy - R * 0.82f, R * 1.64f, R * 1.64f, juce::jmax (2.0f, R * 0.14f));
+        }
+        else
+        {
+            Path nut; nut.addPolygon ({ cx, cy }, 6, R, juce::MathConstants<float>::pi / 6.0f);
+            ColourGradient ng (Colour (0xffd0d0d0), 0.0f, cy - R, Colour (0xff4a4a4a), 0.0f, cy + R, false);
+            g.setGradientFill (ng);
+            g.fillPath (nut);
+            g.setColour (Colours::black.withAlpha (0.6f));
+            g.strokePath (nut, PathStrokeType (1.0f));
+        }
+        const bool pressed = on || down;
+        const float dy = pressed ? 1.0f : 0.0f;
+        if (style == topper)
+        {
+            // big coloured plastic cap with a rim, sits on the switch
+            const auto cap = body.withRotatedHue (0.5f).withSaturation (0.75f).withBrightness (0.85f);
+            const float r = R * 1.02f;
+            juce::DropShadow (Colours::black.withAlpha (0.6f), 5, { 0, 3 }).drawForPath (g, [&] { Path p; p.addEllipse (cx - r, cy - r + dy, r * 2.0f, r * 2.0f); return p; }());
+            ColourGradient cg (cap.brighter (0.5f), cx - r * 0.4f, cy - r * 0.5f + dy, cap.darker (0.6f), cx + r * 0.6f, cy + r * 0.8f + dy, true);
+            g.setGradientFill (cg);
+            g.fillEllipse (cx - r, cy - r + dy, r * 2.0f, r * 2.0f);
+            g.setColour (Colours::black.withAlpha (over ? 0.85f : 0.6f));
+            g.drawEllipse (cx - r, cy - r + dy, r * 2.0f, r * 2.0f, 1.0f);
+            g.setColour (Colours::white.withAlpha (0.25f));
+            g.drawEllipse (cx - r * 0.7f, cy - r * 0.7f + dy, r * 1.4f, r * 1.4f, 1.0f);
+            return;
+        }
+        const float r = R * (style == ring ? 0.6f : (pressed ? 0.66f : 0.72f));
         ColourGradient dg (on ? Colour (0xffa8a8a8) : Colour (0xffffffff), cx - 3.0f, cy - 4.0f + dy,
                            on ? Colour (0xff2e2e2e) : Colour (0xff707070), cx - 3.0f + r * 1.4f, cy - 4.0f + dy, true);
         g.setGradientFill (dg);
         g.fillEllipse (cx - r, cy - r + dy, r * 2.0f, r * 2.0f);
         g.setColour (Colours::black.withAlpha (over ? 0.9f : 0.7f));
         g.drawEllipse (cx - r, cy - r + dy, r * 2.0f, r * 2.0f, 1.0f);
+    }
+
+private:
+    int style = stomp;
+    Colour body { 0xff808080 };
+
+    // soft-touch: chrome bezel ring and a black rubber button
+    void paintSoft (Graphics& g, float cx, float cy, float R, bool on, bool over, bool down)
+    {
+        ColourGradient bz (Colour (0xfff0f0f0), cx, cy - R, Colour (0xff5a5a5a), cx, cy + R, false);
+        g.setGradientFill (bz);
+        g.fillEllipse (cx - R, cy - R, R * 2.0f, R * 2.0f);
+        const float r = R * 0.74f, dy = (on || down) ? 0.8f : 0.0f;
+        ColourGradient rb (Colour (0xff4a4a4a), cx - r * 0.3f, cy - r * 0.4f + dy, Colour (0xff0d0d0d), cx + r * 0.6f, cy + r * 0.7f + dy, true);
+        g.setGradientFill (rb);
+        g.fillEllipse (cx - r, cy - r + dy, r * 2.0f, r * 2.0f);
+        g.setColour (Colours::black.withAlpha (over ? 0.95f : 0.75f));
+        g.drawEllipse (cx - r, cy - r + dy, r * 2.0f, r * 2.0f, 1.0f);
+        g.setColour (Colours::white.withAlpha (0.12f));
+        g.fillEllipse (cx - r * 0.55f, cy - r * 0.6f + dy, r * 0.8f, r * 0.45f);
+    }
+
+    // compact-pedal pad: a rubber plate hinged at its top edge, ribbed, a little darker when pressed
+    void paintPad (Graphics& g, Rectangle<float> b, bool on, bool over, bool down)
+    {
+        auto r = b.reduced (1.0f);
+        Path p; p.addRoundedRectangle (r, 6.0f);
+        juce::DropShadow (Colours::black.withAlpha (0.7f), 6, { 0, 3 }).drawForPath (g, p);
+        const auto plate = body.darker (0.55f).withMultipliedSaturation (0.7f);
+        ColourGradient pg (plate.brighter (0.35f), 0.0f, r.getY(), plate.darker (0.4f), 0.0f, r.getBottom(), false);
+        g.setGradientFill (pg);
+        g.fillPath (p);
+        g.setColour (Colour (0xff141414).withAlpha (0.85f));   // rubber insert
+        auto rub = r.reduced (r.getWidth() * 0.12f, r.getHeight() * 0.22f).translated (0.0f, r.getHeight() * 0.08f);
+        g.fillRoundedRectangle (rub, 3.0f);
+        g.setColour (Colours::white.withAlpha (0.08f));
+        for (float x = rub.getX() + 4.0f; x < rub.getRight() - 2.0f; x += 4.0f)
+            g.drawVerticalLine ((int) x, rub.getY() + 2.0f, rub.getBottom() - 2.0f);
+        g.setColour (Colours::black.withAlpha (0.55f));          // hinge line
+        g.drawHorizontalLine ((int) (r.getY() + 4.0f), r.getX() + 6.0f, r.getRight() - 6.0f);
+        if (on || down)
+        {
+            g.setColour (Colours::black.withAlpha (0.18f));
+            g.fillPath (p);
+        }
+        g.setColour (Colours::black.withAlpha (over ? 0.9f : 0.7f));
+        g.strokePath (p, PathStrokeType (1.2f));
     }
 };
 

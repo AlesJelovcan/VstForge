@@ -1,0 +1,45 @@
+// enclosure colours, taken from the rendered-pedals mockups
+chorus = #ce5161
+delay = #a55b29
+env = #6a9720
+flange = #b42326
+gate = #223273
+harm = #8e84c2
+loop = #1f1e20
+phase = #7e5227
+verb = #1d615d
+rotary = #2d4eb3
+swell = #246430
+trem = #bd8d1d
+vibe = #a62b73
+wah = #6331a5
+
+// printed names: font (in fonts/), text, colour
+pedal.font = Creepster-Regular.ttf
+gate.font = Creepster-Regular.ttf
+wah.font = PermanentMarker-Regular.ttf
+swell.font = RubikWetPaint-Regular.ttf
+env.font = PermanentMarker-Regular.ttf
+env.label = ENVELOPE
+env.title = #c8f56a
+harm.font = Bangers-Regular.ttf
+harm.label = HARMONY
+harm.title = #f3ecff
+vibe.font = Bangers-Regular.ttf
+vibe.label = UNI-VIBE
+vibe.title = #ffd04a
+phase.font = Creepster-Regular.ttf
+phase.label = PHASER
+phase.title = #ffe08a
+loop.font = Bangers-Regular.ttf
+loop.label = FX LOOP
+loop.title = #ffc93c
+flange.font = MetalMania-Regular.ttf
+flange.label = FLANGER
+chorus.font = PermanentMarker-Regular.ttf
+trem.font = Eater-Regular.ttf
+trem.label = TREMOLO
+rotary.font = Bangers-Regular.ttf
+delay.font = Creepster-Regular.ttf
+verb.font = MetalMania-Regular.ttf
+verb.label = REVERB

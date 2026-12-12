@@ -43,6 +43,15 @@ target_sources(PedalForge PRIVATE
     Source/PluginEditor.cpp
 )
 
+# the built-in "Faces" skin: its pictures, fonts and settings are compiled into the plugin
+file(GLOB_RECURSE PEDALFORGE_SKIN_FILES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/skins/Faces/*.jpg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/skins/Faces/*.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/skins/Faces/*.ttf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/skins/Faces/*.txt")
+juce_add_binary_data(PedalForgeSkin HEADER_NAME SkinData.h NAMESPACE SkinData SOURCES ${PEDALFORGE_SKIN_FILES})
+set_target_properties(PedalForgeSkin PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 target_compile_definitions(PedalForge PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
@@ -53,6 +62,7 @@ target_compile_definitions(PedalForge PUBLIC
 target_link_libraries(PedalForge
     PRIVATE
         juce::juce_audio_utils
+        PedalForgeSkin
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags

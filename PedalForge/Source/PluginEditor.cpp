@@ -150,25 +150,6 @@ void SnapshotBar::rename (int i)
 
 // =====================================================================  PedalTile
 
-// What each pedal shows on its face: three knobs (param + printed label) and a mode display
-struct Face { int knob[3]; const char* label[3]; };
-static const Face kFaces[pedal::kNumModules] {
-    { { pedal::pGateThresh, pedal::pGateRelease, pedal::pGateRange },   { "THRESH", "REL", "RANGE" } },
-    { { pedal::pSwellRise,  pedal::pSwellSens,   -1 },                  { "RISE", "SENS", "" } },
-    { { pedal::pWahSens,    pedal::pWahFreq,     pedal::pWahQ },        { "SENS", "RANGE", "PEAK" } },
-    { { pedal::pVibeSpeed,  pedal::pVibeIntensity, pedal::pVibeLevel }, { "SPEED", "INTENS", "VOL" } },
-    { { pedal::pPhRate,     pedal::pPhDepth,     pedal::pPhFeedback },  { "RATE", "DEPTH", "FDBK" } },
-    { { pedal::pFlRate,     pedal::pFlDepth,     pedal::pFlFeedback },  { "RATE", "DEPTH", "FDBK" } },
-    { { pedal::pChRate,     pedal::pChDepth,     pedal::pChMix },       { "RATE", "DEPTH", "MIX" } },
-    { { pedal::pTrRate,     pedal::pTrDepth,     pedal::pTrPan },       { "RATE", "DEPTH", "PAN" } },
-    { { pedal::pRtDrive,    pedal::pRtBalance,   pedal::pRtMix },       { "DRIVE", "HORN", "MIX" } },
-    { { pedal::pDlTime,     pedal::pDlFeedback,  pedal::pDlMix },       { "TIME", "FDBK", "MIX" } },
-    { { pedal::pRvDecay,    pedal::pRvTone,      pedal::pRvMix },       { "DECAY", "TONE", "MIX" } },
-    { { -1, -1, -1 },                                                   { "", "", "" } },              // wah: treadle
-    { { pedal::pHmV1Level,  pedal::pHmV2Level,   pedal::pHmDry },       { "V1", "V2", "DRY" } },
-    { { pedal::pLpSend,     pedal::pLpReturn,    pedal::pLpMix },       { "SEND", "RETURN", "MIX" } },
-};
-
 static juce::String choiceText (int param, const float* v)
 {
     const auto list = juce::StringArray::fromTokens (pedal::kParams[param].choices, "|", "");
@@ -219,6 +200,39 @@ PedalTile::PedalTile (PedalForgeEditor& o, PedalForgeProcessor& p, int s, int t)
     attachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, PedalForgeProcessor::slotParamId (slot, -1), footswitch);
 }
 
+juce::RangedAudioParameter* PedalTile::paramOf (int param) const
+{
+    return proc.apvts.getParameter (proc.paramIdFor (slot, param));
+}
+
+face::Face PedalTile::currentFace() const
+{
+    const auto r = getLocalBounds().toFloat().reduced (4.0f);
+    auto f = face::layout (type, r.getWidth(), r.getHeight(), (face::Switch) owner.skin().switchStyle (type));
+    auto shift = [&r] (face::Box& b) { b.x += r.getX(); b.y += r.getY(); };
+    for (auto& c : f.controls) { c.x += r.getX(); c.y += r.getY(); shift (c.area); }
+    shift (f.display); shift (f.art); shift (f.name); shift (f.sw);
+    f.ledX += r.getX(); f.ledY += r.getY();
+    return f;
+}
+
+int PedalTile::controlAt (const face::Face& f, juce::Point<float> p) const
+{
+    for (int i = 0; i < (int) f.controls.size(); ++i)
+    {
+        const auto& c = f.controls[(size_t) i];
+        if (c.kind == face::kTreadle)
+        {
+            if (juce::Rectangle<float> (c.area.x, c.area.y, c.area.w, c.area.h).contains (p)) return i;
+        }
+        else if (p.getDistanceFrom ({ c.x, c.y }) <= juce::jmax (c.r * 1.35f, 7.0f))
+            return i;
+    }
+    return -1;
+}
+
+static juce::Rectangle<float> rectOf (const face::Box& b) { return { b.x, b.y, b.w, b.h }; }
+
 void PedalTile::paint (juce::Graphics& g)
 {
     float v[pedal::kNumParams];
@@ -227,70 +241,145 @@ void PedalTile::paint (juce::Graphics& g)
     const auto& info = pedal::kModules[type];
     auto norm = [this] (int p)
     {
-        auto* prm = proc.apvts.getParameter (proc.paramIdFor (slot, p));
+        auto* prm = paramOf (p);
         return prm != nullptr ? prm->getValue() : 0.0f;
     };
 
-    auto r = getLocalBounds().toFloat().reduced (4.0f);
-    const float sy = r.getHeight() / 252.0f;                 // layout was designed for a 252 px tall pedal
-    juce::Colour body (info.colour);
-    if (! on) body = body.withMultipliedSaturation (0.35f).withMultipliedBrightness (0.6f);
+    const auto r = getLocalBounds().toFloat().reduced (4.0f);
+    const auto f = currentFace();
+    const float sy = f.sy;
+    const juce::Colour colour (owner.skin().colour (type));
 
     juce::Graphics::ScopedSaveState state (g);
     if (dragging) g.setOpacity (0.55f);
-    gfx::drawEnclosure (g, r, body, selected);
-    gfx::drawLed (g, r.getCentreX(), r.getY() + 13.0f * sy, on);
-    const bool loopEmpty = type == pedal::mLoop && ! proc.hasLoopPlugin (slot);
-    const juce::String shown = type != pedal::mLoop ? displayText (type, v)
-                             : loopEmpty ? juce::String ("EMPTY") : proc.getLoopPluginName (slot).toUpperCase();
-    gfx::drawDisplay (g, { r.getX() + 9.0f, r.getY() + 24.0f * sy, r.getWidth() - 18.0f, 16.0f * sy }, shown, on);
 
-    if (type == pedal::mPedalWah)
+    // the skin's picture behind the whole face (inside the painted rim), scaled once per size / skin change
+    const auto& picture = owner.skin().face (type);
+    const auto artArea = r.reduced (juce::jmax (5.0f, 6.0f * sy)).getSmallestIntegerContainer();
+    if (! picture.isValid()) faceCache = {};
+    else if (faceGen != owner.skin().generation || faceCache.getBounds() != artArea.withZeroOrigin())
     {
-        const bool pedalMode = pedal::inactiveReason (pedal::pPwPedal, v) == nullptr;
-        gfx::drawTreadle (g, { r.getX() + 10.0f, r.getY() + 48.0f * sy, r.getWidth() - 20.0f, 104.0f * sy },
-                          norm (pedal::pPwPedal), on, pedalMode);
+        faceCache = gfx::coverScaled (picture, artArea, juce::jmax (3.0f, 5.0f * sy));
+        faceGen = owner.skin().generation;
+    }
+    const bool skinned = picture.isValid();
+    if (skinned)
+    {
+        gfx::drawPaintedEnclosure (g, r, colour, on, selected);
+        juce::Graphics::ScopedSaveState artState (g);
+        juce::Path faceShape; faceShape.addRoundedRectangle (artArea.toFloat(), 6.0f);
+        g.reduceClipRegion (faceShape);
+        g.setOpacity (dragging ? 0.3f : (on ? 1.0f : 0.5f));
+        g.drawImageAt (faceCache, artArea.getX(), artArea.getY());
+        g.setOpacity (1.0f);
+        // shade under the controls so their labels stay readable on any picture
+        const float shadeEnd = f.art.h > 0 ? f.art.y : f.name.y;
+        juce::ColourGradient shade (juce::Colours::black.withAlpha (0.5f), 0.0f, (float) artArea.getY(),
+                                    juce::Colours::black.withAlpha (0.0f), 0.0f, shadeEnd + 10.0f * sy, false);
+        g.setGradientFill (shade);
+        g.fillRect (artArea.toFloat().withBottom (shadeEnd + 10.0f * sy));
+        // and a little at the bottom, around the switch and the controls beside it
+        juce::ColourGradient low (juce::Colours::black.withAlpha (0.0f), 0.0f, f.sw.y - 14.0f * sy,
+                                  juce::Colours::black.withAlpha (0.4f), 0.0f, (float) artArea.getBottom(), false);
+        g.setGradientFill (low);
+        g.fillRect (artArea.toFloat().withTop (f.sw.y - 14.0f * sy));
     }
     else
     {
-        const auto& face = kFaces[type];
-        const float kr = juce::jmin (13.0f * sy, r.getWidth() * 0.15f);
-        const juce::Point<float> pos[3] { { r.getX() + r.getWidth() * 0.3f, r.getY() + 66.0f * sy },
-                                          { r.getX() + r.getWidth() * 0.7f, r.getY() + 66.0f * sy },
-                                          { r.getCentreX(),                r.getY() + 112.0f * sy } };
-        for (int k = 0; k < 3; ++k)
-        {
-            const int p = face.knob[k];
-            if (p < 0) continue;
-            const bool active = pedal::inactiveReason (p, v) == nullptr && ! loopEmpty;
-            gfx::drawKnob (g, pos[k].x, pos[k].y, kr, norm (p), active);
-            if (sy < 0.8f) continue;   // small pedals (many rows): the labels would sit on the knobs
-            g.setColour (juce::Colours::white.withAlpha (active ? 0.85f : 0.35f));
-            g.setFont (gfx::font (juce::jmax (6.5f, 7.5f * sy), true));
-            g.drawText (face.label[k], juce::Rectangle<float> (pos[k].x - 24.0f, pos[k].y + kr + 3.0f, 48.0f, 10.0f).toNearestInt(),
-                        juce::Justification::centred);
-        }
+        auto body = colour;
+        if (! on) body = body.withMultipliedSaturation (0.35f).withMultipliedBrightness (0.6f);
+        gfx::drawEnclosure (g, r, body, selected);
     }
 
-    // engraved name
-    const auto nameArea = juce::Rectangle<float> (r.getX(), r.getY() + 162.0f * sy, r.getWidth(), 20.0f * sy).toNearestInt();
-    g.setFont (gfx::font (juce::jmin (13.0f * sy, r.getWidth() * 0.16f), true));
-    g.setColour (juce::Colours::black.withAlpha (0.55f));
-    g.drawText (info.shortName, nameArea.translated (0, 1), juce::Justification::centred);
-    g.setColour (on ? juce::Colours::white : juce::Colours::white.withAlpha (0.55f));
-    g.drawText (info.shortName, nameArea, juce::Justification::centred);
+    if (! f.ledInSwitch) gfx::drawLed (g, f.ledX, f.ledY, on);
+    const bool loopEmpty = type == pedal::mLoop && ! proc.hasLoopPlugin (slot);
+    const juce::String shown = type != pedal::mLoop ? displayText (type, v)
+                             : loopEmpty ? juce::String ("EMPTY") : proc.getLoopPluginName (slot).toUpperCase();
+    gfx::drawDisplay (g, rectOf (f.display), shown, on);
+
+    for (const auto& c : f.controls)
+    {
+        const bool active = pedal::inactiveReason (c.param, v) == nullptr && ! loopEmpty;
+        const float n = norm (c.param);
+        const int index = c.steps > 1 ? juce::jlimit (0, c.steps - 1, (int) std::lround (n * (float) (c.steps - 1))) : 0;
+        switch (c.kind)
+        {
+            case face::kTreadle:
+                gfx::drawTreadle (g, rectOf (c.area), n, on, active);
+                continue;
+            case face::kToggle:   gfx::drawToggle (g, c.x, c.y, c.r, index, c.steps, active); break;
+            case face::kSelector: gfx::drawSelector (g, c.x, c.y, c.r, index, c.steps, active); break;
+            case face::kKnob: case face::kMini: gfx::drawKnob (g, c.x, c.y, c.r, n, active); break;
+        }
+        const bool big = c.kind == face::kKnob;
+        if (sy < (big ? 0.8f : 0.9f)) continue;   // small pedals: the labels would sit on the controls
+        const auto text = juce::String (face::label (c.param));
+        const float fs = big ? juce::jmax (6.5f, 7.5f * sy) : juce::jmax (5.8f, 6.2f * sy);
+        const auto lab = juce::Rectangle<float> (c.x - 26.0f, c.y + c.r + (big ? 3.0f : 2.0f) * sy, 52.0f, fs + 2.0f).toNearestInt();
+        g.setFont (gfx::font (fs, true));
+        g.setColour (juce::Colours::black.withAlpha (skinned ? 0.85f : 0.5f));
+        g.drawText (text, lab.translated (1, 1), juce::Justification::centred);
+        g.setColour (juce::Colours::white.withAlpha (active ? 0.92f : 0.35f));
+        g.drawText (text, lab, juce::Justification::centred);
+    }
+
+    // the name: big outlined letters on a skinned pedal, engraved on a plain one
+    const auto nameArea = rectOf (f.name);
+    if (skinned)
+    {
+        // a big title, centred where the layout puts the name
+        const float th = juce::jmin (36.0f * sy, r.getWidth() * 0.3f);
+        const auto titleArea = juce::Rectangle<float> (r.getWidth() * 0.92f, th).withCentre (nameArea.getCentre()).withY (juce::jmin (nameArea.getCentre().y - th * 0.5f, f.sw.y - th - 6.0f * sy));
+        const auto& titlePic = owner.skin().titleImage (type);
+        if (titlePic.isValid())
+        {
+            g.setOpacity (on ? 1.0f : 0.6f);
+            g.drawImage (titlePic, titleArea, juce::RectanglePlacement::centred);
+            g.setOpacity (1.0f);
+        }
+        else
+        {
+            auto tf = owner.skin().titleFont (type);
+            const auto font = tf != nullptr ? juce::Font (juce::FontOptions (tf).withHeight (th * 0.95f)) : gfx::font (th * 0.8f, true);
+            juce::GlyphArrangement ga;
+            ga.addFittedText (font, owner.skin().title (type), titleArea.getX(), titleArea.getY(),
+                              titleArea.getWidth(), titleArea.getHeight(), juce::Justification::centred, 1, 0.6f);
+            juce::Path text; ga.createPath (text);
+            // hand-lettered feel: each pedal's title sits at its own slight angle
+            const float tilt = ((float) ((type * 7) % 5) - 2.0f) * 0.022f;
+            text.applyTransform (juce::AffineTransform::rotation (tilt, titleArea.getCentreX(), titleArea.getCentreY()));
+            const float ink = juce::jmax (2.0f, th * 0.13f);
+            g.setColour (juce::Colours::black.withAlpha (0.55f));      // drop shadow
+            g.fillPath (text, juce::AffineTransform::translation (ink * 0.5f, ink * 0.7f));
+            g.strokePath (text, juce::PathStrokeType (ink, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                          juce::AffineTransform::translation (ink * 0.5f, ink * 0.7f));
+            g.setColour (juce::Colours::black);                        // ink outline
+            g.strokePath (text, juce::PathStrokeType (ink, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            const auto fill = owner.skin().titleColour (type);
+            g.setColour (on ? fill : fill.withMultipliedSaturation (0.3f).withMultipliedBrightness (0.6f));
+            g.fillPath (text);
+        }
+    }
+    else
+    {
+        g.setFont (gfx::font (juce::jmin (13.0f * sy, r.getWidth() * 0.16f), true));
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.drawText (info.shortName, nameArea.toNearestInt().translated (0, 1), juce::Justification::centred);
+        g.setColour (on ? juce::Colours::white : juce::Colours::white.withAlpha (0.55f));
+        g.drawText (info.shortName, nameArea.toNearestInt(), juce::Justification::centred);
+    }
 
     // slot number (the automation names start with it: "P3 Delay Time")
     g.setFont (gfx::font (8.0f, true));
     g.setColour (juce::Colours::black.withAlpha (0.55f));
-    g.fillRoundedRectangle (r.getX() + 6.0f, r.getY() + 7.0f * sy, 19.0f, 11.0f, 5.5f);
+    g.fillRoundedRectangle (r.getX() + 6.0f, r.getY() + 5.0f * sy, 19.0f, 11.0f, 5.5f);
     g.setColour (juce::Colours::white.withAlpha (0.7f));
-    g.drawText ("P" + juce::String (slot + 1), juce::Rectangle<float> (r.getX() + 6.0f, r.getY() + 7.0f * sy, 19.0f, 11.0f).toNearestInt(),
+    g.drawText ("P" + juce::String (slot + 1), juce::Rectangle<float> (r.getX() + 6.0f, r.getY() + 5.0f * sy, 19.0f, 11.0f).toNearestInt(),
                 juce::Justification::centred);
 
     // what leaves this pedal right now: ST (stereo) or M (mono)
     const bool st = owner.isStereo (slot);
-    const juce::Rectangle<float> pill (r.getRight() - 25.0f, r.getY() + 7.0f * sy, 19.0f, 11.0f);
+    const juce::Rectangle<float> pill (r.getRight() - 25.0f, r.getY() + 5.0f * sy, 19.0f, 11.0f);
     g.setColour (st ? Colours::stereo : juce::Colours::black.withAlpha (0.45f));
     g.fillRoundedRectangle (pill, 5.5f);
     g.setColour (st ? juce::Colours::white : juce::Colours::white.withAlpha (0.6f));
@@ -299,20 +388,66 @@ void PedalTile::paint (juce::Graphics& g)
 
 void PedalTile::resized()
 {
-    const auto r = getLocalBounds().reduced (4);
-    const int d = juce::jlimit (24, 36, (int) (r.getHeight() * 0.13f));
-    footswitch.setBounds (juce::Rectangle<int> (d, d).withCentre ({ r.getCentreX(), r.getBottom() - (int) (r.getHeight() * 0.135f) }));
+    const auto f = currentFace();
+    footswitch.setStyle (owner.skin().switchStyle (type), juce::Colour (owner.skin().colour (type)));
+    footswitch.setBounds (rectOf (f.sw).getSmallestIntegerContainer());
+}
+
+void PedalTile::mouseMove (const juce::MouseEvent& e)
+{
+    // full name and value of the control under the mouse (the printed labels are short)
+    juce::String tip;
+    const auto f = currentFace();
+    if (const int i = controlAt (f, e.position); i >= 0)
+        if (auto* prm = paramOf (f.controls[(size_t) i].param))
+            tip = prm->getName (64) + ": " + prm->getCurrentValueAsText();
+    setTooltip (tip);
 }
 
 void PedalTile::mouseDown (const juce::MouseEvent& e)
 {
     owner.selectSlot (slot);
-    if (e.mods.isPopupMenu()) owner.pedalMenu (slot);
+    if (e.mods.isPopupMenu()) { owner.pedalMenu (slot); return; }
+    // a control on the pedal: work it right here instead of moving the pedal
+    const auto f = currentFace();
+    if (const int i = controlAt (f, e.position); i >= 0)
+    {
+        const auto& c = f.controls[(size_t) i];
+        auto* prm = paramOf (c.param);
+        if (prm == nullptr) return;
+        if (c.kind == face::kToggle)
+        {
+            // a click flips the switch to its next position
+            const int idx = juce::jlimit (0, c.steps - 1, (int) std::lround (prm->getValue() * (float) (c.steps - 1)));
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost ((float) ((idx + 1) % c.steps) / (float) (c.steps - 1));
+            prm->endChangeGesture();
+            turning = -2;   // swallow the rest of this click
+            repaint();
+            return;
+        }
+        turning = c.param;
+        turnStart = prm->getValue();
+        prm->beginChangeGesture();
+    }
 }
 
 void PedalTile::mouseDrag (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu()) return;
+    if (e.mods.isPopupMenu() || turning == -2) return;
+    if (turning >= 0)
+    {
+        if (auto* prm = paramOf (turning))
+        {
+            // up (or right) = more; 150 px for the whole range, Shift for fine steps
+            const float range = e.mods.isShiftDown() ? 600.0f : 150.0f;
+            const float dist = (float) (e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY());
+            prm->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, turnStart + dist / range));
+            repaint();
+            setTooltip (prm->getName (64) + ": " + prm->getCurrentValueAsText());
+        }
+        return;
+    }
     if (! dragging && e.getDistanceFromDragStart() > 10)
     {
         dragging = true;
@@ -324,12 +459,33 @@ void PedalTile::mouseDrag (const juce::MouseEvent& e)
 
 void PedalTile::mouseUp (const juce::MouseEvent&)
 {
+    if (turning != -1)
+    {
+        if (turning >= 0)
+            if (auto* prm = paramOf (turning)) prm->endChangeGesture();
+        turning = -1;
+        return;
+    }
     if (dragging)
     {
         dragging = false;
         owner.dropNode();
         repaint();
     }
+}
+
+// double-click a knob on the pedal: back to its default
+void PedalTile::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const auto f = currentFace();
+    if (const int i = controlAt (f, e.position); i >= 0 && f.controls[(size_t) i].kind != face::kToggle)
+        if (auto* prm = paramOf (f.controls[(size_t) i].param))
+        {
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost (prm->getDefaultValue());
+            prm->endChangeGesture();
+            repaint();
+        }
 }
 
 // =====================================================================  SplitBlock
@@ -909,6 +1065,12 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
     tunerAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "tuner", tunerButton);
     addAndMakeVisible (tunerButton);
 
+    // skins: pictures printed on the pedals (folders of PNG/JPG files)
+    skinButton.setTooltip ("Pedal skins: your own pictures printed on the pedals");
+    skinButton.onClick = [this] { skinMenu(); };
+    addAndMakeVisible (skinButton);
+    currentSkin.load (skins::settings()->getValue ("skin", skins::builtIn));   // first run: the built-in skin
+
     // global in / out / trails
     for (auto* s : { &inGain, &outGain })
     {
@@ -1053,6 +1215,8 @@ void PedalForgeEditor::rebuildBoard()
 void PedalForgeEditor::layoutBoard()
 {
     const float vw = (float) viewport.getWidth(), vh = (float) viewport.getHeight() - 2.0f;
+    for (int s = 0; s < pedal::kMaxSlots; ++s)
+        layout.slotWidth[(size_t) s] = proc.slotType (s) >= 0 ? face::widthUnits (proc.slotType (s)) : 1.0f;
     layout.compute (proc.getBoard(), vw, vh, dragSlot, dragSplit);
     boardView.setSize ((int) layout.width, (int) layout.height);
     for (auto& [s, t] : tiles)
@@ -1237,6 +1401,49 @@ bool PedalForgeEditor::keyPressed (const juce::KeyPress& k)
 }
 
 // ---------------------------------------------------------------- selection and the panel
+
+void PedalForgeEditor::setSkin (const juce::String& name)
+{
+    currentSkin.load (name);
+    auto s = skins::settings();
+    s->setValue ("skin", name);
+    s->saveIfNeeded();
+    for (auto& t : tiles) { t.second->resized(); t.second->repaint(); }
+}
+
+void PedalForgeEditor::skinMenu()
+{
+    const auto names = skins::available();
+    juce::PopupMenu m;
+    m.addItem (1, "Plain pedals", true, currentSkin.name.isEmpty());
+    for (int i = 0; i < names.size(); ++i)
+        m.addItem (100 + i, names[i], true, names[i] == currentSkin.name);
+    m.addSeparator();
+    m.addItem (2, "Reload pictures");
+    m.addItem (3, "Open skins folder");
+    m.addItem (4, "How to make a skin...");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (skinButton), [this, names] (int id)
+    {
+        if (id == 1) setSkin ({});
+        else if (id == 2) setSkin (currentSkin.name);
+        else if (id == 3)
+        {
+            skins::root().createDirectory();
+            skins::root().startAsProcess();
+        }
+        else if (id == 4)
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Pedal skins",
+                "Make a folder inside the skins folder (its name is the skin's name) and put one picture per pedal in it, "
+                "named after the pedal: gate, swell, env, vibe, phase, flange, chorus, trem, rotary, delay, verb, wah, harm, loop "
+                "(.png or .jpg). A picture called pedal.png is used for every pedal without its own.\n\n"
+                "Portrait pictures fit best (about 1 wide : 2.2 high, e.g. 600 x 1320). The knobs, display, name and footswitch "
+                "are drawn on top, so busy art in the middle third may hide the knob labels.\n\n"
+                "Skins folder:\n" + skins::root().getFullPathName(), {}, this);
+        }
+        else if (id >= 100 && id - 100 < names.size()) setSkin (names[id - 100]);
+    });
+}
 
 void PedalForgeEditor::selectSlot (int slot)
 {
@@ -1688,9 +1895,12 @@ void PedalForgeEditor::resized()
     inGain.setBounds (inA);
     header.removeFromRight (12);
     tunerButton.setBounds (header.removeFromRight (84).withSizeKeepingCentre (84, 34));
+    header.removeFromRight (8);
+    skinButton.setBounds (header.removeFromRight (64).withSizeKeepingCentre (64, 34));
+    header.removeFromRight (16);   // keep the preset arrows off the SKIN button in narrow windows
 
     // presets in the middle
-    auto mid = header.withTrimmedLeft (440);
+    auto mid = header.withTrimmedLeft (320);   // just past the title
     auto pr = mid.removeFromTop (30).withSizeKeepingCentre (juce::jmin (380, mid.getWidth()), 28);
     presetPrev.setBounds (pr.removeFromLeft (30));
     presetNext.setBounds (pr.removeFromRight (30));

@@ -4,11 +4,13 @@
 #include "PedalGraphics.h"
 #include "BoardLayout.h"
 #include "PolyTuner.h"
+#include "Skins.h"
+#include "PedalFace.h"
 
 class PedalForgeEditor;
 
 // One stomp box on the board: click to select, footswitch toggles it, drag to move it, right-click for more.
-class PedalTile : public juce::Component
+class PedalTile : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     PedalTile (PedalForgeEditor& owner, PedalForgeProcessor& proc, int slot, int type);
@@ -18,14 +20,24 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
 
     const int slot, type;
     bool selected = false;
     bool dragging = false;
 
 private:
+    face::Face currentFace() const;            // in this component's coordinates
+    int controlAt (const face::Face&, juce::Point<float> p) const;   // index into face.controls, -1: none
+    juce::RangedAudioParameter* paramOf (int param) const;
+
     PedalForgeEditor& owner;
     PedalForgeProcessor& proc;
+    int turning = -1;            // param being turned on the pedal (-1: none)
+    float turnStart = 0;         // its normalised value when the drag began
+    juce::Image faceCache;       // the skin picture scaled to this pedal's picture window
+    int faceGen = -1;
     gfx::Footswitch footswitch;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachment;
 };
@@ -155,6 +167,8 @@ public:
     const board::Drop& currentDrop() const { return drop; }
     bool isDragging() const { return dragSlot >= 0 || dragSplit >= 0 || dragKind != kNoKind; }
     PedalForgeProcessor& processor() { return proc; }
+    const skins::Skin& skin() const { return currentSkin; }
+    void setSkin (const juce::String& name);   // "" = plain pedals; remembered for the next sessions
     static constexpr int kNoKind = -100;
 
 private:
@@ -203,6 +217,9 @@ private:
     juce::TextButton presetPrev { "<" }, presetNext { ">" };
     juce::Label presetHint;
     juce::TextButton tunerButton { "TUNER" };
+    juce::TextButton skinButton { "SKIN" };
+    skins::Skin currentSkin;
+    void skinMenu();
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> tunerAtt;
     juce::Slider inGain { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
     juce::Slider outGain { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };

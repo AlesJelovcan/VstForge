@@ -22,7 +22,12 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
   - `Snapshots.h`: MIDI assignment of the 8 snapshot footswitches (lock-free match for the audio thread). Plain C++.
   - `PolyTuner.h`: strum tuner analysis (all strings at once, or single note) and the tunings list. UI thread only.
   - `BoardLayout.h`: pedalboard geometry for any split tree (rows, cables, drop targets, scrolling). Plain C++.
-  - `PedalGraphics.h`: drawing helpers (enclosures, knobs, cables, footswitch).
+  - `PedalGraphics.h`: drawing helpers (enclosures, skinned enclosures, knobs, cables, footswitch).
+  - `PedalFace.h`: what each pedal shows and where (every control on the pedal: big knobs, minis, toggles, selectors),
+    each type's width (`widthUnits`, fed to `BoardLayout::slotWidth`) and engage switch style. Plain C++, `tests/facetest.cpp`.
+  - `Skins.h`: pedal skins = folders of pictures in `<user app data>/PedalForge/Skins/<name>/` (`delay.png`, ...: the
+    module's shortName lower-cased; `pedal.png` fallback; `colours.txt` settings: colour, `.switch`, `.font` (TTF in the skin), `.label`, `.title` colour; `<pedal>.title.png`). The chosen skin is a user
+    setting (`PropertiesFile`), not plugin state. `PedalForge/skins/Faces` is the owner's skin.
   - `PluginProcessor.*`: parameters (APVTS), board edits, state + old-session migration, presets, FX-loop
     hosting (one per FX Loop slot), amp presets, tuner settings.
   - `PluginEditor.*`: the pedalboard UI (library panel, drag and drop, tuner screen).
@@ -50,7 +55,8 @@ Linux build deps are listed in README.md. If JUCE can't be downloaded in a sandb
   (`migrateOldSession`: the old one-pedal-per-type sessions with `order`/`lanes`), so never rename them.
   A knob's position in `typeKnobs()` is its slot knob number: append new params of a type at the end of that type.
 - `ModuleId`: append new pedal types **at the end only** (saved `types` store module numbers). Then update
-  `kModules`, `kOnParam`, `kCategories`, the editor's `kFaces` and `displayText`, `makeModule()`. A type has at
+  `kModules`, `kOnParam`, `kCategories`, `face::kMain` and `face::kDefaultSwitch` (PedalFace.h), the editor's
+  `displayText`, `makeModule()`. A type has at
   most 14 knobs (`kSlotKnobs`). Split/merge params belong to pseudo-modules `kSplitBlock` (-2) / `kMergeBlock` (-3).
 - All board edits go through `applyBoard()` (processor) -> `Engine::setBoard()`. The old `setLayout`/`setOrder`/
   `setLanes` API remains for the old tests only.
