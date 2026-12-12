@@ -101,6 +101,13 @@ and pushing a tag like `v1.4.0` publishes a release.
 
 The engine tests run with plain g++: `PedalForge/tests/run.sh`.
 
+## Licence
+
+Free and open source under the [GNU AGPLv3](LICENSE): use it, share it, change it. If you share a changed
+version, share its source too. The plugins are built with [JUCE](https://juce.com) (AGPLv3). The fonts in the Faces
+skin come with their own free licences (SIL Open Font License, Apache 2.0) in
+[`PedalForge/skins/Faces/fonts`](PedalForge/skins/Faces/fonts).
+
 ## Ideas welcome
 
 I'm open to suggestions and new features. Open an issue and tell me what you'd like.
