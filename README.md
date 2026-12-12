@@ -3,6 +3,8 @@
 Hi! This is a free guitar pedalboard plugin (VST3, AU, LV2 and standalone) for **Windows, macOS and Linux**.
 It gives you the common pedals that a NAM capture or an IR can't do: modulation, time, filter and pitch effects.
 
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-buy%20me%20a%20coffee-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/frogstomp__)
+
 ![PedalForge: a pedalboard with a parallel path and an FX Loop holding TONE3000](docs/screenshot.jpg)
 
 ## What PedalForge does
@@ -39,10 +41,15 @@ Get the latest zip for your system from the **[Releases](../../releases)** page 
 
 Then rescan plugins in your DAW (REAPER: Options > Preferences > Plug-ins > VST > Re-scan).
 
-**macOS:** the plugins aren't notarized by Apple, so macOS blocks them at first. After copying, run this once in Terminal:
+<details>
+<summary><b>macOS says the plugin is damaged or can't be opened?</b></summary>
+
+The plugins aren't notarized by Apple, so macOS blocks them at first. After copying, run this once in Terminal:
 ```
 xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins
 ```
+
+</details>
 
 ## Also in this repo
 
@@ -55,8 +62,12 @@ xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins
 
 ## Skins
 
-Click **SKIN** at the top of PedalForge. "Faces" (my drawings) is built in. To make your own, choose
-**Open skins folder**, create a folder named after your skin, and put one picture per pedal in it:
+Click **SKIN** at the top of PedalForge. "Faces" (my drawings) is built in, and you can make your own.
+
+<details>
+<summary><b>Make your own skin</b></summary>
+
+In the SKIN menu choose **Open skins folder**, create a folder named after your skin, and put one picture per pedal in it:
 `gate`, `swell`, `env`, `vibe`, `phase`, `flange`, `chorus`, `trem`, `rotary`, `delay`, `verb`, `wah`, `harm`, `loop`
 (`.png` or `.jpg`, tall pictures fit best). An optional `colours.txt` sets each pedal's colour, switch style,
 font and name:
@@ -69,7 +80,14 @@ delay.title = #ffe36e           // colour of the name
 ```
 [`PedalForge/skins/Faces`](PedalForge/skins/Faces) is a complete example.
 
+</details>
+
 ## Build it yourself
+
+Only if you want to change the code: the [Releases](../../releases) page has ready-made plugins.
+
+<details>
+<summary><b>Build instructions (Linux, Windows, macOS)</b></summary>
 
 Everything is JUCE 8 / C++17 / CMake; JUCE downloads itself the first time.
 
@@ -101,6 +119,8 @@ and pushing a tag like `v1.4.0` publishes a release.
 
 The engine tests run with plain g++: `PedalForge/tests/run.sh`.
 
+</details>
+
 ## Licence
 
 Free and open source under the [GNU AGPLv3](LICENSE): use it, share it, change it. If you share a changed
@@ -114,5 +134,6 @@ I'm open to suggestions and new features. Open an issue and tell me what you'd l
 
 ---
 
-Enjoy, it's free. Go make good music, and vote in favour of basic income. I'm fully aware that my career and
+Enjoy, it's free. If it's useful to you, you can [buy me a coffee on Ko-fi](https://ko-fi.com/frogstomp__).
+Go make good music, and vote in favour of basic income. I'm fully aware that my career and
 many others will soon collapse: the same machine that gives also takes.
