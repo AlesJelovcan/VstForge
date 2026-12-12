@@ -10,7 +10,7 @@
 //     drop a pedal here: a new split, pedal on path B         the strip under the board
 //   └ - - - - - - - - - - - - - - - - - - - - - - - ┘
 //
-// Pure C++ (no JUCE) so it can be unit-tested. Rows have a minimum height and pedals a minimum width: a big
+// Pure C++ (no JUCE) so it can be unit-tested. Pedals have one fixed size (kRowH tall, widths per type): a big
 // board gets bigger than the window and the editor scrolls it.
 #include "BoardModel.h"
 #include <algorithm>
@@ -63,6 +63,7 @@ public:
     static constexpr float kBlock = 0.5f;       // split/merge blocks, in pedal widths
     static constexpr float kEmpty = 0.8f;       // an empty path still takes this much room (to drop into)
     static constexpr float kMargin = 46.0f, kPad = 8.0f, kGap = 10.0f, kStrip = 44.0f;
+    static constexpr float kRowH = 276.0f;      // pedal height (fixed)
 
     // each slot's width in pedal widths (big pedals with many controls are wider); set before compute
     std::vector<float> slotWidth = std::vector<float> (pedal::kMaxSlots, 1.0f);
@@ -92,9 +93,9 @@ public:
 
         rows = rowsOf (chain);
         const float units = std::max (1.0f, widthOf (chain));
-        rowH = std::clamp ((viewH - 2.0f * kPad - kStrip - kGap * (float) rows) / (float) rows, 150.0f, 290.0f);
-        unit = std::clamp (rowH * 0.46f, 78.0f, std::max (78.0f, (viewW - 2.0f * kMargin) / units));
-        unit = std::min (unit, rowH * 0.46f);
+        // pedals keep one size (their controls and pictures stay readable); a bigger board scrolls
+        rowH = kRowH;
+        unit = rowH * 0.46f;
         width = std::max (viewW, units * unit + 2.0f * kMargin);
         height = std::max (viewH, 2.0f * kPad + (float) rows * rowH + (float) rows * kGap + kStrip);
         cableY0 = cableY (0);
