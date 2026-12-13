@@ -4,7 +4,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "VoxEngine.h"
 
-class VoxChainProcessor : public juce::AudioProcessor
+class VoxChainProcessor : public juce::AudioProcessor, private juce::AsyncUpdater
 {
 public:
     VoxChainProcessor();
@@ -40,6 +40,7 @@ public:
 
 private:
     float getParam (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
+    void handleAsyncUpdate() override;
     float getDelayTimeMs();
     vox::Params currentParams();
 

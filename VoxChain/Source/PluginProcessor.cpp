@@ -315,6 +315,18 @@ void VoxChainProcessor::setCurrentProgram (int index)
     for (auto& [id, value] : presets()[(size_t) index].values)
         if (auto* rp = apvts.getParameter (id))
             rp->setValueNotifyingHost (rp->convertTo0to1 (value));
+
+    // Tell the host the program changed. Otherwise its own program setting keeps the old number, and when it
+    // sends that back (REAPER does) JUCE switches to the old preset again: the knobs snap back.
+    if (juce::MessageManager::existsAndIsCurrentThread())
+        handleAsyncUpdate();
+    else
+        triggerAsyncUpdate();
+}
+
+void VoxChainProcessor::handleAsyncUpdate()
+{
+    updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withProgramChanged (true));
 }
 
 void VoxChainProcessor::getStateInformation (juce::MemoryBlock& destData)
