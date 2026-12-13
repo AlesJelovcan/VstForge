@@ -20,7 +20,7 @@ Podcast / Speech, Hard Tune, Natural Tune, Dry + Comp.
 | Tune | Key + Scale | The song's key and scale (also used by Harmony) |
 | | Speed | How fast the voice is pulled onto the note. **0 = the robotic hard-tune effect**; 40–100 ms sounds natural and keeps slides and vibrato |
 | | Amount | How much it corrects: 100% = right on the note, lower just nudges it closer. The display shows the note and how far off it was sung |
-| | Follow | **Key**: the notes of Key + Scale. **Melody** / **Chords**: the notes another track plays (a guide vocal, or a guitar or keys part), fed to VoxChain's second input. The display shows the notes it hears |
+| | Follow | **Key**: the notes of Key + Scale. **Melody** / **Chords**: the notes another track plays (a guide vocal, or a guitar or keys part), fed to VoxChain's input pins 3/4. The display shows the notes it hears |
 | Compress | Style | **Clean** neutral, **Smooth** gentle and natural (opto-like), **Punchy** grabs and lets go fast (FET-like) |
 | | Threshold / Ratio | How much the level gets evened out |
 | | Attack / Release | Fast attack tames peaks; release around 100 ms suits most vocals |

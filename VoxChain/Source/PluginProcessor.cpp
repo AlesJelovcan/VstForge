@@ -179,7 +179,7 @@ VoxChainProcessor::VoxChainProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                        .withInput  ("Follow", juce::AudioChannelSet::stereo(), false)),   // sidechain: the track Tune follows
+                        .withInput  ("Follow", juce::AudioChannelSet::stereo(), true)),   // sidechain: the track Tune follows (on by default: REAPER may never switch it on)
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
 }

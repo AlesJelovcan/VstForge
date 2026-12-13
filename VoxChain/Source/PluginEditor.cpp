@@ -812,7 +812,7 @@ void VoxChainEditor::drawNoteDisplay (juce::Graphics& g, juce::Rectangle<float> 
             if (mask & (1 << pc)) heardNotes << (heardNotes.isEmpty() ? "" : " ") << pcs[pc];
         g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
         g.setColour (colour.withAlpha (heardNotes.isEmpty() ? 0.5f : 0.9f));
-        g.drawText (heardNotes.isEmpty() ? "NO TRACK HEARD" : heardNotes, inner.removeFromTop (12.0f), juce::Justification::centred, false);
+        g.drawText (heardNotes.isEmpty() ? "NOTHING ON 3/4" : heardNotes, inner.removeFromTop (12.0f), juce::Justification::centred, false);
     }
     static const char* names[12] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     const int note = juce::roundToInt (tuneTarget);
