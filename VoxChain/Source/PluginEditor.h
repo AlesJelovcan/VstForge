@@ -90,7 +90,7 @@ private:
     float meterValues[kNumMeters] {};
     float needle[2] { -60.0f, -60.0f };   // VU needles, with their own slower ballistics
 
-    Knob *delayTime = nullptr, *dblWidth = nullptr, *harmV2Level = nullptr;
+    Knob *delayTime = nullptr, *dblWidth = nullptr, *harmV2Level = nullptr, *harmWidth = nullptr;
     Toggle *delaySync = nullptr, *deessListen = nullptr;
     Choice *delayDiv = nullptr, *satStyle = nullptr, *harmKey = nullptr, *harmV2 = nullptr;
     juce::ComboBox presetBox;

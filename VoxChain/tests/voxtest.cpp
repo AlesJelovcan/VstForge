@@ -170,6 +170,9 @@ int main()
         const double lead = bandDb (220.0), cNat = bandDb (261.63), cSharp = bandDb (277.18);
         check (finite (s) && cNat > lead - 20, "harmony: C added above an A in C major (dB vs lead)", cNat - lead);
         check (cNat > cSharp + 10, "harmony: stays in key (C louder than C#, dB)", cNat - cSharp);
+        double l = 0, r = 0;   // one voice only: as loud on the right as on the left
+        for (size_t i = 48000; i < s.l.size(); ++i) { l += (double) s.l[i] * s.l[i]; r += (double) s.r[i] * s.r[i]; }
+        check (std::abs (10.0 * std::log10 (l / r)) < 0.5, "harmony: a single voice sits in the middle (L/R dB)", 10.0 * std::log10 (l / r));
     }
     {
         // doubler on band-limited noise: level kept, and the two sides become different (wider)

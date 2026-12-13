@@ -350,7 +350,7 @@ private:
     }
 
     // Harmony: PedalForge's harmonizer. It follows the sung note and adds up to two voices that stay in the
-    // chosen key and scale, one left and one right (Width). The lead itself passes unchanged.
+    // chosen key and scale, one left and one right (Width), or a single one in the middle. The lead passes unchanged.
     void harmony (float* L, float* R, int n, const Params& p)
     {
         if (! harmWasOn) { harm.reset(); harmWasOn = true; }
@@ -361,8 +361,10 @@ private:
         hm[pHmV2] = (float) std::clamp (p.harmV2, 0, 17);
         hm[pHmV1Level] = p.harmV1Level;
         hm[pHmV2Level] = p.harmV2Level;
-        hm[pHmV1Pan] = -p.harmWidth;
-        hm[pHmV2Pan] = p.harmWidth;
+        // two voices sit apart (Width); a single voice sits in the middle, so it's never in one ear only
+        const bool both = p.harmV1 != 0 && p.harmV2 != 0;
+        hm[pHmV1Pan] = both ? -p.harmWidth : 0.0f;
+        hm[pHmV2Pan] = both ? p.harmWidth : 0.0f;
         hm[pHmDry] = 1.0f;
         hm[pHmDetune] = 5.0f;     // a few cents apart: sounds sung, not cloned
         hm[pHmOnset] = 0.0f;      // slide into the harmony note

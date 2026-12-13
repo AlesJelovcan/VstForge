@@ -310,13 +310,14 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
         harmKey = choice ("harmKey", 52, "The key of the song");
         s.top = { harmKey, choice ("harmScale", 150, "The scale of the song. The harmony voices only sing notes of this scale, so "
                                                      "they stay in tune with the music. Chromatic = fixed intervals, any key.") };
-        harmV2 = choice ("harmV2", 96, "Second harmony voice (sits on the right). Off = only one voice.");
-        s.side = { { "VOICE 1", choice ("harmV1", 96, "First harmony voice (sits on the left): how far above or below your note, in steps of the scale.") },
+        harmV2 = choice ("harmV2", 96, "Second harmony voice (sits on the right). Off = only one voice, in the middle.");
+        s.side = { { "VOICE 1", choice ("harmV1", 96, "First harmony voice: how far above or below your note, in steps of the scale. With two voices it sits on the left.") },
                    { "VOICE 2", harmV2 } };
         harmV2Level = knob ("harmV2Level", "Voice 2", "Level of the second voice.");
+        harmWidth = knob ("harmWidth", "Width", "How far apart the two voices sit, left and right (a single voice stays in the middle).");
         s.knobs = { knob ("harmV1Level", "Voice 1", "Level of the first voice."),
                     harmV2Level,
-                    knob ("harmWidth", "Width", "How far apart the two voices sit, left and right."),
+                    harmWidth,
                     knob ("harmGlide", "Glide", "How smoothly the harmony slides from note to note. Short = snappy, long = smooth.") };
     }
     {
@@ -648,6 +649,7 @@ void VoxChainEditor::timerCallback()
     if (raw ("satDrive") < 0.001f) satStyle->box.setAlpha (0.4f);
     if (raw ("dblAmount") < 0.001f) dblWidth->slider.setAlpha (0.4f);
     if ((int) raw ("harmV2") == 0) harmV2Level->slider.setAlpha (0.4f);
+    if ((int) raw ("harmV1") == 0 || (int) raw ("harmV2") == 0) harmWidth->slider.setAlpha (0.4f);   // one voice: centred
     if ((int) raw ("harmScale") == 12) harmKey->box.setAlpha (0.4f);   // chromatic: any key
 
     if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
