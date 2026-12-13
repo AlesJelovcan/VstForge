@@ -16,7 +16,7 @@ constexpr double kSr = 48000;
 static vox::Params plain()
 {
     vox::Params p;
-    p.hpf = 20; p.compOn = false; p.delayOn = false; p.reverbOn = false;
+    p.hpf = 20; p.compOn = false; p.eqOn = false; p.delayOn = false; p.reverbOn = false;
     return p;
 }
 
@@ -75,6 +75,21 @@ int main()
         p.compMakeup = 6;
         const double d2 = levelChange (p, 1000, 0.5f) - d;
         check (std::abs (d2 - 6.0) < 0.1, "makeup gain adds 6 dB", d2);
+    }
+    {
+        auto p = plain(); p.eqOn = true;
+        check (std::abs (levelChange (p, 1000, 0.3f)) < 0.01, "EQ on, all flat: unchanged (dB)", levelChange (p, 1000, 0.3f));
+        p.eqMud = -6; p.eqMudFreq = 300;
+        const double m = levelChange (p, 300, 0.3f), m2 = levelChange (p, 3000, 0.3f);
+        check (std::abs (m + 6) < 0.2, "Mud -6 dB at 300 Hz", m);
+        check (std::abs (m2) < 0.3, "Mud leaves 3 kHz alone", m2);
+        p.eqMud = 0; p.eqPresence = 4; p.eqPresFreq = 3000;
+        const double pr = levelChange (p, 3000, 0.3f);
+        check (std::abs (pr - 4) < 0.2, "Presence +4 dB at 3 kHz", pr);
+        p.eqPresence = 0; p.eqAir = 6;
+        const double a1 = levelChange (p, 16000, 0.3f), a2 = levelChange (p, 500, 0.3f);
+        check (a1 > 5 && a1 < 6.5, "Air +6 dB shelf lifts 16 kHz", a1);
+        check (std::abs (a2) < 0.2, "Air leaves 500 Hz alone", a2);
     }
     {
         auto p = plain(); p.delayOn = true; p.delayMs = 100; p.delayFeedback = 0; p.delayMix = 0.5f;

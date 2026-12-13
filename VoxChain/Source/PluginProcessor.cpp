@@ -65,6 +65,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     add ("compRelease",  "Comp Release",     range (10.0f, 1000.0f, 150.0f), 120.0f, "ms");
     add ("compMakeup",   "Comp Makeup",      NormalisableRange<float> (0.0f, 24.0f, 0.1f), 4.0f, "dB");
 
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "eqOn", 1 }, "EQ On", true));
+    add ("eqMud",       "EQ Mud",           NormalisableRange<float> (-12.0f, 6.0f, 0.1f), 0.0f, "dB");
+    add ("eqMudFreq",   "EQ Mud Freq",      range (120.0f, 800.0f, 300.0f), 300.0f, "Hz");
+    add ("eqPresence",  "EQ Presence",      NormalisableRange<float> (-6.0f, 12.0f, 0.1f), 0.0f, "dB");
+    add ("eqPresFreq",  "EQ Presence Freq", range (1000.0f, 8000.0f, 3000.0f), 3000.0f, "Hz");
+    add ("eqAir",       "EQ Air",           NormalisableRange<float> (-6.0f, 12.0f, 0.1f), 0.0f, "dB");
+
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "delayOn", 1 }, "Delay On", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "delaySync", 1 }, "Delay Sync", true));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "delayDiv", 1 }, "Delay Division", delayDivisions, 1));
@@ -136,6 +143,13 @@ vox::Params VoxChainProcessor::currentParams()
     p.compAttack  = getParam ("compAttack");
     p.compRelease = getParam ("compRelease");
     p.compMakeup  = getParam ("compMakeup");
+
+    p.eqOn       = on ("eqOn");
+    p.eqMud      = getParam ("eqMud");
+    p.eqMudFreq  = getParam ("eqMudFreq");
+    p.eqPresence = getParam ("eqPresence");
+    p.eqPresFreq = getParam ("eqPresFreq");
+    p.eqAir      = getParam ("eqAir");
 
     p.delayOn       = on ("delayOn");
     p.delayMs       = getDelayTimeMs();

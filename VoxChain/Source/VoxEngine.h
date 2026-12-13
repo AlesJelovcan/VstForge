@@ -23,6 +23,7 @@ struct Biquad
 {
     float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
     float z1[2] {}, z2[2] {};
+    bool ready = false;   // coefficients set at least once
 
     void reset() { z1[0] = z1[1] = z2[0] = z2[1] = 0; }
     float process (float x, int ch)
@@ -42,6 +43,24 @@ struct Biquad
         const double w = kTwoPiD * std::clamp (f, 10.0, 0.45 * sr) / sr, c = std::cos (w), al = std::sin (w) / (2.0 * q);
         set ((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
     }
+    void lowPass (double f, double q, double sr)
+    {
+        const double w = kTwoPiD * std::clamp (f, 10.0, 0.45 * sr) / sr, c = std::cos (w), al = std::sin (w) / (2.0 * q);
+        set ((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
+    }
+    void peak (double f, double q, double db, double sr)
+    {
+        const double A = std::pow (10.0, db / 40.0), w = kTwoPiD * std::clamp (f, 10.0, 0.45 * sr) / sr;
+        const double c = std::cos (w), al = std::sin (w) / (2.0 * q);
+        set (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+    }
+    void highShelf (double f, double db, double sr)   // shelf slope 1
+    {
+        const double A = std::pow (10.0, db / 40.0), w = kTwoPiD * std::clamp (f, 10.0, 0.45 * sr) / sr;
+        const double c = std::cos (w), al = std::sin (w) / 2.0 * std::sqrt (2.0), sA = 2.0 * std::sqrt (A) * al;
+        set (A * ((A + 1) + (A - 1) * c + sA), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sA),
+             (A + 1) - (A - 1) * c + sA, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sA);
+    }
 };
 
 struct Params
@@ -50,6 +69,9 @@ struct Params
 
     bool compOn = true;
     float compThresh = -18, compRatio = 4, compAttack = 5, compRelease = 120, compMakeup = 4;
+
+    bool eqOn = true;
+    float eqMud = 0, eqMudFreq = 300, eqPresence = 0, eqPresFreq = 3000, eqAir = 0;   // dB, Hz
 
     bool delayOn = true;
     float delayMs = 250, delayFeedback = 0.3f, delayTone = 5000, delayMix = 0.15f;
@@ -89,6 +111,8 @@ public:
     {
         hpf.reset(); lastHpf = -1;
         compEnv = 0;
+        for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
+        mudF = presF = airF = -1;
         delayL.clear(); delayR.clear(); fbLp[0] = fbLp[1] = 0;
         delaySamples = dFb = dMix = -1;
         reverb.reset(); reverbWasOn = true;
@@ -104,6 +128,7 @@ public:
 
         lowCut (L, R, n, p);
         if (p.compOn) compress (L, R, n, p); else makeupGain = -1;
+        if (p.eqOn) eq (L, R, n, p);
         if (p.delayOn) delay (L, R, n, p); else delaySamples = -1;
         reverbStage (L, R, n, p);
         output (L, R, n, p);
@@ -147,6 +172,35 @@ private:
             L[i] *= m; R[i] *= m;
         }
         Meters::raise (meters.compGr, -gainToDb (1.0f - maxGr));
+    }
+
+    // Mud (bell), Presence (bell), Air (high shelf at 10 kHz). Coefficients follow the knobs through a short
+    // per-block glide; a band at 0 dB is skipped.
+    void eq (float* L, float* R, int n, const Params& p)
+    {
+        struct Band { Biquad& f; float& gain; float& freq; float wantGain, wantFreq; int kind; };
+        Band bands[3] { { mud, mudG, mudF, p.eqMud, p.eqMudFreq, 0 },
+                        { pres, presG, presF, p.eqPresence, p.eqPresFreq, 1 },
+                        { air, airG, airF, p.eqAir, 10000.0f, 2 } };
+        const float k = 1.0f - std::exp (-(float) n / (0.03f * (float) sr));   // ~30 ms
+        for (auto& b : bands)
+        {
+            if (b.freq < 0) { b.gain = b.wantGain; b.freq = b.wantFreq; }
+            const float g = b.gain + (b.wantGain - b.gain) * k;
+            const float f = b.freq * std::pow (b.wantFreq / b.freq, k);
+            const bool moved = std::abs (g - b.gain) > 1.0e-4f || std::abs (f - b.freq) > 1.0e-3f || ! b.f.ready;
+            b.gain = std::abs (g - b.wantGain) < 1.0e-3f ? b.wantGain : g;
+            b.freq = std::abs (f - b.wantFreq) < 1.0e-2f ? b.wantFreq : f;
+            if (moved)
+            {
+                if (b.kind == 0)      b.f.peak (b.freq, 1.0, b.gain, sr);
+                else if (b.kind == 1) b.f.peak (b.freq, 0.9, b.gain, sr);
+                else                  b.f.highShelf (b.freq, b.gain, sr);
+                b.f.ready = true;
+            }
+            if (std::abs (b.gain) < 1.0e-3f) { b.f.reset(); continue; }
+            for (int i = 0; i < n; ++i) { L[i] = b.f.process (L[i], 0); R[i] = b.f.process (R[i], 1); }
+        }
     }
 
     void delay (float* L, float* R, int n, const Params& p)
@@ -203,6 +257,8 @@ private:
     double sr = 48000;
     Biquad hpf; float lastHpf = -1;
     float compEnv = 0, makeupGain = -1;
+    Biquad mud, pres, air;
+    float mudG = 0, mudF = -1, presG = 0, presF = -1, airG = 0, airF = -1;
     pedal::DelayLine delayL, delayR;
     float fbLp[2] {}, delaySamples = -1, dFb = -1, dMix = -1;
     pedal::Reverb reverb;
