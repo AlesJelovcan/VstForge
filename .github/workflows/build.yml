@@ -9,12 +9,14 @@ on:
 
 jobs:
   engine-tests:
-    name: PedalForge engine tests
+    name: Engine tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run tests (no JUCE needed)
+      - name: PedalForge (no JUCE needed)
         run: PedalForge/tests/run.sh --full
+      - name: VoxChain (no JUCE needed)
+        run: VoxChain/tests/run.sh --full
 
   build:
     name: ${{ matrix.name }}

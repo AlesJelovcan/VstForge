@@ -9,7 +9,10 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
 - `PLUGINS_INSTALL_AFTER_BUILD` (ON) copies results into ~/.vst3, ~/.lv2. CI sets it OFF.
 - `CMAKE_MSVC_RUNTIME_LIBRARY` = static, so Windows builds need no redistributable. Keep it.
 - `.github/workflows/build.yml`: engine tests + Windows/Linux builds, uploads `plugins-<OS>` artifacts.
-- `VoxChain/Source`: processor + editor only.
+- `VoxChain/Source`: `VoxEngine.h` (all DSP, plain C++, real-time safe; reuses PedalForge's `pedal::Reverb`,
+  `DelayLine`, `SmoothRandom` via the include path, so changing those changes VoxChain too), processor (parameters, presets, mono fold-down), editor
+  (sections, meters). Tests: `VoxChain/tests/run.sh` (`--full` adds ASan). Never rename its parameter ids
+  (saved sessions/automation); new ones default to "no change" so old sessions sound the same.
 - `PercForge/Source`: `Params.h` (parameters), `Sounds.h` (sound library / kits), `DrumEngine.h` (synthesis, modal
   body model, sample buckets; plain C++), processor, editor.
 - `PedalForge/Source` (most active):
@@ -41,6 +44,7 @@ cmake -B build -DBUILD_VOXCHAIN=OFF -DBUILD_PERCFORGE=OFF ...                   
 PedalForge/tests/run.sh            # quick engine tests (~1 min)
 PedalForge/tests/run.sh --full     # + dimmed-controls scan (~4 min) + ASan
 PedalForge/tests/run.sh --reverb   # reverb metrics new vs reference + before/after renders
+VoxChain/tests/run.sh              # VoxChain engine tests (seconds)
 ```
 Show compile errors compactly: `cmake --build build 2>&1 | grep -E "error" -A3 | head -80`.
 Linux build deps are listed in README.md. If JUCE can't be downloaded in a sandbox, the engine tests still run.
