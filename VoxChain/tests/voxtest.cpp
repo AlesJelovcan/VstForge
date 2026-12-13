@@ -16,7 +16,7 @@ constexpr double kSr = 48000;
 static vox::Params plain()
 {
     vox::Params p;
-    p.hpf = 20; p.compOn = false; p.eqOn = false; p.delayOn = false; p.reverbOn = false;
+    p.hpf = 20; p.compOn = false; p.eqOn = false; p.deessOn = false; p.delayOn = false; p.reverbOn = false;
     return p;
 }
 
@@ -90,6 +90,18 @@ int main()
         const double a1 = levelChange (p, 16000, 0.3f), a2 = levelChange (p, 500, 0.3f);
         check (a1 > 5 && a1 < 6.5, "Air +6 dB shelf lifts 16 kHz", a1);
         check (std::abs (a2) < 0.2, "Air leaves 500 Hz alone", a2);
+    }
+    {
+        auto p = plain(); p.deessOn = true; p.deessThresh = -30; p.deessFreq = 6500; p.deessRange = 10;
+        const double quiet = levelChange (p, 7000, 0.01f);   // -43 dB peak: under the threshold
+        const double loud = levelChange (p, 8000, 0.3f);     // loud "s"
+        const double voice = levelChange (p, 400, 0.5f);     // loud low note: not an "s"
+        check (std::abs (quiet) < 0.1, "de-esser: quiet highs untouched (dB)", quiet);
+        check (loud < -6 && loud > -10.5, "de-esser: loud 8 kHz turned down (dB)", loud);
+        check (std::abs (voice) < 0.1, "de-esser: loud 400 Hz untouched (dB)", voice);
+        p.deessRange = 3;
+        const double capped = levelChange (p, 8000, 0.3f);
+        check (capped > -3.6, "de-esser: Range caps the reduction (dB)", capped);   // split phase: ~0.4 dB over
     }
     {
         auto p = plain(); p.delayOn = true; p.delayMs = 100; p.delayFeedback = 0; p.delayMix = 0.5f;

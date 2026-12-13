@@ -72,6 +72,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     add ("eqPresFreq",  "EQ Presence Freq", range (1000.0f, 8000.0f, 3000.0f), 3000.0f, "Hz");
     add ("eqAir",       "EQ Air",           NormalisableRange<float> (-6.0f, 12.0f, 0.1f), 0.0f, "dB");
 
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "deessOn", 1 }, "De-esser On", true));
+    add ("deessThresh", "De-esser Threshold", NormalisableRange<float> (-60.0f, 0.0f, 0.1f), -30.0f, "dB");
+    add ("deessFreq",   "De-esser Freq",      range (3000.0f, 12000.0f, 6500.0f), 6500.0f, "Hz");
+    add ("deessRange",  "De-esser Range",     NormalisableRange<float> (0.0f, 20.0f, 0.1f), 10.0f, "dB");
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "deessListen", 1 }, "De-esser Listen", false));
+
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "delayOn", 1 }, "Delay On", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "delaySync", 1 }, "Delay Sync", true));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "delayDiv", 1 }, "Delay Division", delayDivisions, 1));
@@ -150,6 +156,12 @@ vox::Params VoxChainProcessor::currentParams()
     p.eqPresence = getParam ("eqPresence");
     p.eqPresFreq = getParam ("eqPresFreq");
     p.eqAir      = getParam ("eqAir");
+
+    p.deessOn     = on ("deessOn");
+    p.deessListen = on ("deessListen");
+    p.deessThresh = getParam ("deessThresh");
+    p.deessFreq   = getParam ("deessFreq");
+    p.deessRange  = getParam ("deessRange");
 
     p.delayOn       = on ("delayOn");
     p.delayMs       = getDelayTimeMs();

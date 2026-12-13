@@ -73,6 +73,9 @@ struct Params
     bool eqOn = true;
     float eqMud = 0, eqMudFreq = 300, eqPresence = 0, eqPresFreq = 3000, eqAir = 0;   // dB, Hz
 
+    bool deessOn = true, deessListen = false;
+    float deessThresh = -30, deessFreq = 6500, deessRange = 10;   // dB, Hz, dB
+
     bool delayOn = true;
     float delayMs = 250, delayFeedback = 0.3f, delayTone = 5000, delayMix = 0.15f;
 
@@ -86,7 +89,7 @@ struct Params
 // Written by the audio thread, read (and cleared) by the editor's meters.
 struct Meters
 {
-    std::atomic<float> in { 0 }, out { 0 }, compGr { 0 };
+    std::atomic<float> in { 0 }, out { 0 }, compGr { 0 }, deessGr { 0 };
 
     static void raise (std::atomic<float>& m, float v) { if (v > m.load (std::memory_order_relaxed)) m.store (v, std::memory_order_relaxed); }
     static float take (std::atomic<float>& m) { return m.exchange (0.0f, std::memory_order_relaxed); }
@@ -113,6 +116,7 @@ public:
         compEnv = 0;
         for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
         mudF = presF = airF = -1;
+        dsSplit.reset(); dsDetect.reset(); dsFreq = -1; dsEnv = 0;
         delayL.clear(); delayR.clear(); fbLp[0] = fbLp[1] = 0;
         delaySamples = dFb = dMix = -1;
         reverb.reset(); reverbWasOn = true;
@@ -129,6 +133,7 @@ public:
         lowCut (L, R, n, p);
         if (p.compOn) compress (L, R, n, p); else makeupGain = -1;
         if (p.eqOn) eq (L, R, n, p);
+        if (p.deessOn) deess (L, R, n, p);
         if (p.delayOn) delay (L, R, n, p); else delaySamples = -1;
         reverbStage (L, R, n, p);
         output (L, R, n, p);
@@ -203,6 +208,34 @@ private:
         }
     }
 
+    // Split-band de-esser: only the highs above Freq are turned down, and only while the "s" sounds in that
+    // band cross Threshold, by up to Range dB. The split is low-pass + (input - low-pass), so with no reduction
+    // the two halves add back to exactly the input. Listen plays just the band it is watching.
+    void deess (float* L, float* R, int n, const Params& p)
+    {
+        if (std::abs (p.deessFreq - dsFreq) > 0.5f)
+        {
+            dsFreq = p.deessFreq;
+            dsSplit.lowPass (dsFreq, 0.707, sr);
+            dsDetect.highPass (dsFreq * 0.8, 0.707, sr);   // listen a little below the split: catches the whole "s"
+        }
+        const float at = ballistic (0.3f, sr), rl = ballistic (60.0f, sr);
+        float maxGr = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const float side = std::abs (dsDetect.process (0.5f * (L[i] + R[i]), 0));
+            dsEnv = side + (side > dsEnv ? at : rl) * (dsEnv - side);
+            const float over = gainToDb (dsEnv) - p.deessThresh;
+            const float grDb = std::clamp (over * 0.75f, 0.0f, p.deessRange);
+            maxGr = std::max (maxGr, grDb);
+            const float g = dbToGain (-grDb);
+            const float lowL = dsSplit.process (L[i], 0), lowR = dsSplit.process (R[i], 1);
+            if (p.deessListen) { L[i] -= lowL; R[i] -= lowR; }
+            else { L[i] = lowL + (L[i] - lowL) * g; R[i] = lowR + (R[i] - lowR) * g; }
+        }
+        Meters::raise (meters.deessGr, maxGr);
+    }
+
     void delay (float* L, float* R, int n, const Params& p)
     {
         const float target = std::clamp (p.delayMs * 0.001f * (float) sr, 1.0f, (float) sr * 2.0f);
@@ -259,6 +292,7 @@ private:
     float compEnv = 0, makeupGain = -1;
     Biquad mud, pres, air;
     float mudG = 0, mudF = -1, presG = 0, presF = -1, airG = 0, airF = -1;
+    Biquad dsSplit, dsDetect; float dsFreq = -1, dsEnv = 0;
     pedal::DelayLine delayL, delayR;
     float fbLp[2] {}, delaySamples = -1, dFb = -1, dMix = -1;
     pedal::Reverb reverb;
