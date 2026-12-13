@@ -41,6 +41,17 @@ static double rmsDb (const std::vector<float>& x, size_t from, size_t to)
     double sum = 0; for (size_t i = from; i < to; ++i) sum += (double) x[i] * x[i];
     return 10.0 * std::log10 (std::max (1e-20, sum / (double) (to - from)));
 }
+// level of the k-th harmonic of hz relative to the fundamental (dB)
+static double harmonicDb (const std::vector<float>& x, float hz, int k)
+{
+    auto amp = [&] (double f)
+    {
+        double re = 0, im = 0; const size_t a = x.size() / 2;
+        for (size_t i = a; i < x.size(); ++i) { re += x[i] * std::cos (vox::kTwoPiD * f * i / kSr); im += x[i] * std::sin (vox::kTwoPiD * f * i / kSr); }
+        return std::sqrt (re * re + im * im);
+    };
+    return 20.0 * std::log10 (std::max (1e-12, amp (hz * k) / amp (hz)));
+}
 static bool finite (const Signal& s)
 {
     for (size_t i = 0; i < s.l.size(); ++i) if (! std::isfinite (s.l[i]) || ! std::isfinite (s.r[i])) return false;
@@ -95,6 +106,21 @@ int main()
         const double ref = levelChange (p, 500, a), loud = levelChange (p, 500, a * 4.0f), soft = levelChange (p, 500, a * 0.25f);
         check (std::abs (ref) < 1.0, "leveler: -20 dB RMS keeps its level", ref);
         check (loud < ref - 3.0 && soft > ref + 1.0, "leveler: loud down, soft up", loud - soft);
+    }
+    for (int style = 0; style < 2; ++style)
+    {
+        auto p = plain(); p.satStyle = style; p.satDrive = 0.7f;
+        const double quiet = levelChange (p, 400, 0.01f), loud = levelChange (p, 400, 0.5f);
+        char what[80];
+        std::snprintf (what, sizeof what, "warmth %s: quiet level kept (dB)", style ? "tube" : "tape");
+        check (std::abs (quiet) < 0.3, what, quiet);
+        std::snprintf (what, sizeof what, "warmth %s: loud gets rounded, not dropped (dB)", style ? "tube" : "tape");
+        check (loud < -0.5 && loud > -8, what, loud);
+        vox::Engine e; e.prepare (kSr);
+        auto s = sine (400, 0.5f, 1.0); run (e, s, p);
+        const double h2 = harmonicDb (s.l, 400, 2), h3 = harmonicDb (s.l, 400, 3);
+        std::snprintf (what, sizeof what, "warmth %s: %s harmonics (h2 - h3 dB)", style ? "tube" : "tape", style ? "even" : "odd");
+        check (style ? h2 > -40 && h2 > h3 - 10 : h2 < -60 && h3 > -40, what, h2 - h3);
     }
     {
         auto p = plain(); p.eqOn = true;

@@ -72,6 +72,9 @@ struct Params
     float compThresh = -18, compRatio = 4, compAttack = 5, compRelease = 120, compMakeup = 4;
     float compLevel = 0, compMix = 1;   // leveler amount 0..1 (0 = off), parallel mix 0..1
 
+    float satDrive = 0;   // 0..1, 0 = off
+    int satStyle = 0;     // Tape | Tube
+
     bool eqOn = true;
     float eqMud = 0, eqMudFreq = 300, eqPresence = 0, eqPresFreq = 3000, eqAir = 0;   // dB, Hz
 
@@ -118,6 +121,7 @@ public:
         compEnv = compRms = lvRms = compSlow = lvEnv = lvSlow = 0; compMixS = -1;
         for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
         mudF = presF = airF = -1;
+        satOn = false; satDriveS = -1;
         dsSplit.reset(); dsDetect.reset(); dsFreq = -1; dsEnv = 0;
         delayL.clear(); delayR.clear(); fbLp[0] = fbLp[1] = 0;
         delaySamples = dFb = dMix = -1;
@@ -135,6 +139,7 @@ public:
         lowCut (L, R, n, p);
         if (p.compOn && p.compLevel > 0.001f) level (L, R, n, p.compLevel);
         if (p.compOn) compress (L, R, n, p); else makeupGain = compMixS = -1;
+        if (p.satDrive > 0.001f) warmth (L, R, n, p); else satOn = false;
         if (p.eqOn) eq (L, R, n, p);
         if (p.deessOn) deess (L, R, n, p);
         if (p.delayOn) delay (L, R, n, p); else delaySamples = -1;
@@ -237,6 +242,40 @@ private:
             L[i] *= wet; R[i] *= wet;
         }
         Meters::raise (meters.compGr, maxGr);
+    }
+
+    // Warmth: Tape = symmetric soft saturation (odd harmonics) with a slight top roll-off as it's pushed;
+    // Tube = biased, so it adds even harmonics (the "thicker" one). Up to 18 dB of drive, divided back out,
+    // so quiet parts keep their level and only the loud parts get rounded. Antiderivative anti-aliasing
+    // keeps the hiss of "s" sounds from folding back as grit (costs half a sample of delay, no lookahead).
+    static double logCosh (double x) { const double a = std::abs (x); return a + std::log1p (std::exp (-2.0 * a)) - 0.6931471805599453; }
+    static double shape (double u, double b)     { return std::tanh (u + b) - std::tanh (b); }
+    static double shapeInt (double u, double b)  { return logCosh (u + b) - std::tanh (b) * u; }
+
+    void warmth (float* L, float* R, int n, const Params& p)
+    {
+        if (! satOn) { satOn = true; satU[0] = satU[1] = 0; satLp[0] = satLp[1] = 0; satDc[0] = satDc[1] = 0; }
+        const bool tube = p.satStyle == 1;
+        const double b = tube ? 0.35 : 0.0, slope0 = 1.0 - std::tanh (b) * std::tanh (b);
+        const Ramp dr (satDriveS, dbToGain (18.0f * p.satDrive), n);
+        const float lpc = 1.0f - std::exp (-kTwoPi * (20000.0f - 8000.0f * p.satDrive) / (float) sr);
+        const float dcc = 1.0f - std::exp (-kTwoPi * 10.0f / (float) sr);
+        float* io[2] { L, R };
+        for (int i = 0; i < n; ++i)
+        {
+            const double g = dr.at (i);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const double u = g * io[ch][i], u1 = satU[ch];
+                const double y = std::abs (u - u1) > 1.0e-5 ? (shapeInt (u, b) - shapeInt (u1, b)) / (u - u1)
+                                                            : shape (0.5 * (u + u1), b);
+                satU[ch] = u;
+                float v = (float) (y / (g * slope0));
+                if (tube) { satDc[ch] += (v - satDc[ch]) * dcc; v -= satDc[ch]; }
+                else      { satLp[ch] += (v - satLp[ch]) * lpc; v = satLp[ch]; }
+                io[ch][i] = v;
+            }
+        }
     }
 
     // Mud (bell), Presence (bell), Air (high shelf at 10 kHz). Coefficients follow the knobs through a short
@@ -350,6 +389,7 @@ private:
     double sr = 48000;
     Biquad hpf; float lastHpf = -1;
     float compEnv = 0, compRms = 0, lvRms = 0, compSlow = 0, makeupGain = -1, compMixS = -1, lvEnv = 0, lvSlow = 0;
+    bool satOn = false; double satU[2] {}; float satLp[2] {}, satDc[2] {}, satDriveS = -1;
     Biquad mud, pres, air;
     float mudG = 0, mudF = -1, presG = 0, presF = -1, airG = 0, airF = -1;
     Biquad dsSplit, dsDetect; float dsFreq = -1, dsEnv = 0;

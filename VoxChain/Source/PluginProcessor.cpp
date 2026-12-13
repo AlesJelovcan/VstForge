@@ -6,6 +6,7 @@ namespace
     const juce::StringArray delayDivisions { "1/2", "1/4", "1/4 dotted", "1/8", "1/8 dotted", "1/16" };
     const float divisionBeats[] { 2.0f, 1.0f, 1.5f, 0.5f, 0.75f, 0.25f };
     const juce::StringArray compStyles { "Clean", "Smooth", "Punchy" };
+    const juce::StringArray satStyles { "Tape", "Tube" };
     const juce::StringArray reverbTypes { "Plate", "Room", "Hall", "Chamber" };
 
     struct Preset
@@ -68,6 +69,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "compStyle", 1 }, "Comp Style", compStyles, 0));
     add ("compLevel",    "Leveler",          NormalisableRange<float> (0.0f, 1.0f), 0.0f);
     add ("compMix",      "Comp Mix",         NormalisableRange<float> (0.0f, 1.0f), 1.0f);
+
+    add ("satDrive",    "Warmth",           NormalisableRange<float> (0.0f, 1.0f), 0.0f);
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "satStyle", 1 }, "Warmth Style", satStyles, 0));
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "eqOn", 1 }, "EQ On", true));
     add ("eqMud",       "EQ Mud",           NormalisableRange<float> (-12.0f, 6.0f, 0.1f), 0.0f, "dB");
@@ -156,6 +160,9 @@ vox::Params VoxChainProcessor::currentParams()
     p.compStyle   = (int) getParam ("compStyle");
     p.compLevel   = getParam ("compLevel");
     p.compMix     = getParam ("compMix");
+
+    p.satDrive = getParam ("satDrive");
+    p.satStyle = (int) getParam ("satStyle");
 
     p.eqOn       = on ("eqOn");
     p.eqMud      = getParam ("eqMud");
