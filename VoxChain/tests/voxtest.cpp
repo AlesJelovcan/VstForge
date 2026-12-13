@@ -198,6 +198,79 @@ int main()
         }
     }
     {
+        // tune: a note sung with vibrato around A3 makes the correction swing from down to up and back many
+        // times; the output must stay smooth (no clicks). Clicks show up as spikes in the third difference.
+        auto clickDb = [] (const std::vector<float>& x)
+        {
+            double peak = 0, sum = 0;
+            for (size_t i = 24000; i < x.size(); ++i)
+            {
+                const double d3 = x[i] - 3.0 * x[i - 1] + 3.0 * x[i - 2] - x[i - 3];
+                peak = std::max (peak, std::abs (d3)); sum += (double) x[i] * x[i];
+            }
+            return 20.0 * std::log10 (peak / std::sqrt (sum / (double) (x.size() - 24000)));
+        };
+        Signal s; const int n = 144000; s.l.resize ((size_t) n);
+        double ph = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double hz = 220.0 * std::pow (2.0, 0.35 / 12.0 * std::sin (vox::kTwoPiD * 5.0 * i / kSr));
+            ph += vox::kTwoPiD * hz / kSr;
+            double v = 0; for (int h = 1; h <= 5; ++h) v += std::sin (ph * h) / h;
+            s.l[(size_t) i] = 0.25f * (float) v;
+        }
+        s.r = s.l; const double before = clickDb (s.l);
+        for (float speed : { 0.0f, 20.0f })
+        {
+            auto t = s;
+            auto p = plain(); p.tuneOn = true; p.tuneSpeed = speed; p.harmKey = 0; p.harmScale = 0;
+            vox::Engine e; e.prepare (kSr);
+            run (e, t, p);
+            const double d = clickDb (t.l) - before;
+            check (d < 6.0, speed < 1 ? "tune: no clicks on vibrato, hard (dB over input)" : "tune: no clicks on vibrato, Speed 20 (dB over input)", d);
+        }
+    }
+    {
+        // formants: a buzz at 150 Hz through a vowel-like resonance at 900 Hz, shifted up a fifth. The plain
+        // shifter drags the resonance up with the pitch (chipmunk); the PSOLA one keeps it where it was.
+        const int n = 96000;
+        std::vector<float> in ((size_t) n);
+        { double y1 = 0, y2 = 0; const double w0 = vox::kTwoPiD * 900.0 / kSr, rr = 0.97;
+          for (int i = 0; i < n; ++i)
+          {
+              const double x = (i % 320 == 0) ? 1.0 : 0.0;   // 150 Hz pulses
+              const double y = x + 2.0 * rr * std::cos (w0) * y1 - rr * rr * y2;
+              y2 = y1; y1 = y; in[(size_t) i] = 0.05f * (float) y;
+          } }
+        auto spectrum = [&] (const std::vector<float>& x, double f)
+        {
+            double re = 0, im = 0;
+            for (size_t i = 48000; i < x.size(); ++i) { re += x[i] * std::cos (vox::kTwoPiD * f * i / kSr); im += x[i] * std::sin (vox::kTwoPiD * f * i / kSr); }
+            return re * re + im * im;
+        };
+        auto centroid = [&] (const std::vector<float>& x, double f0)   // over the harmonics of f0
+        {
+            double s = 0, sw = 0;
+            for (double f = f0; f < 3000; f += f0) { const double e = spectrum (x, f); s += e; sw += e * f; }
+            return sw / s;
+        };
+        const double ratio = 1.5, cIn = centroid (in, 150);
+        pedal::Shifter plainSh; plainSh.prepare (kSr);
+        pedal::PsolaShifter ps; ps.prepare (kSr);
+        std::vector<float> a ((size_t) n), b ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            plainSh.push (in[(size_t) i]); ps.push (in[(size_t) i]);
+            a[(size_t) i] = plainSh.read ((float) ratio, 640.0f);
+            b[(size_t) i] = ps.read ((float) ratio, 320.0f);
+        }
+        const double cA = centroid (a, 225) / cIn, cB = centroid (b, 225) / cIn;
+        check (cA > 1.3, "formants: the plain shifter moves the vowel (x)", cA);
+        check (std::abs (cB - 1.0) < 0.12, "formants: PSOLA keeps the vowel where it was (x)", cB);
+        check (spectrum (b, 225) > 30.0 * spectrum (b, 150), "formants: PSOLA pitch is a fifth up (225 Hz)", 10.0 * std::log10 (spectrum (b, 225) / spectrum (b, 150)));
+        check (std::abs (rmsDb (b, 48000, (size_t) n) - rmsDb (in, 48000, (size_t) n)) < 2.0, "formants: PSOLA keeps the level (dB)", rmsDb (b, 48000, (size_t) n) - rmsDb (in, 48000, (size_t) n));
+    }
+    {
         // harmony: an A sung in C major with Voice 1 = +3rd should add a C (a diatonic third, not a C#)
         auto p = plain(); p.harmOn = true; p.harmKey = 0; p.harmScale = 0; p.harmV1 = 9; p.harmV2 = 0;
         vox::Engine e; e.prepare (kSr);

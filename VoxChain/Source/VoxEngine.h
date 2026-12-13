@@ -126,6 +126,7 @@ public:
         delayR.prepare ((int) (sr * 2.1) + 8);
         reverb.prepare (sr);
         harm.prepare (sr);
+        harm.keepFormants = true;   // a sung harmony keeps the singer's vowel (no chipmunk)
         tracker.prepare (sr); shiftL.prepare (sr); shiftR.prepare (sr);
         pedal::defaultParams (rv);
         pedal::defaultParams (hm);

@@ -538,6 +538,8 @@ private:
 
 // Pitch shifter: two crossfaded grains reading a delay line at another speed (zero added latency).
 // Each grain keeps its own length, which only changes while that grain is silent: no clicks or pitch blips.
+// One signed phase serves both directions (delay = grain * phase, shrinking for up, growing for down), so a ratio
+// that swings across 1 (pitch correction around a note) keeps every tap where it was: no jump, no click.
 class Shifter
 {
 public:
@@ -549,15 +551,13 @@ public:
         grain = std::clamp (grain, 32.0f, maxGrain);
         if (grainA < 0.0f) grainA = grainB = grain;
         const float prev = phase;
-        phase += std::abs (ratio - 1.0f) / grain;
-        if (phase >= 1.0f) { phase -= std::floor (phase); grainA = grain; }        // tap A restarts (silent)
-        if (prev < 0.5f && phase >= 0.5f) grainB = grain;                          // tap B restarts (silent)
-        const bool up = ratio > 1.0f;
+        phase += (1.0f - ratio) / grain;
+        if (phase >= 1.0f || phase < 0.0f) { phase -= std::floor (phase); grainA = grain; }     // tap A restarts (silent)
+        if ((prev < 0.5f) != (phase < 0.5f) && std::abs (phase - prev) < 0.5f) grainB = grain;  // tap B restarts (silent)
         auto tap = [&] (float ph, float g)
         {
-            const float d = up ? g * (1.0f - ph) : g * ph;
             const float w = std::sin (kPi * ph);
-            return buf.read (d + 2.0f) * w * w;
+            return buf.read (g * ph + 2.0f) * w * w;
         };
         float p2 = phase + 0.5f; p2 -= std::floor (p2);
         return tap (phase, grainA) + tap (p2, grainB);
@@ -565,6 +565,67 @@ public:
 private:
     DelayLine buf;
     float phase = 0.0f, grainA = -1.0f, grainB = -1.0f, maxGrain = 4800.0f;
+};
+
+// Formant-keeping pitch shifter (PSOLA) for voices: two-period grains are cut on the voice's own pitch grid and
+// laid down at the new period. Each grain plays at its original speed, so the vowel (formants) stays put and only
+// the pitch moves: no chipmunk. Needs the pitch period; adds one to two periods of delay.
+class PsolaShifter
+{
+public:
+    void prepare (double sr)
+    {
+        maxPeriod = (float) (sr / 50.0);
+        size_t n = 1; while (n < (size_t) (maxPeriod * 6.0f)) n <<= 1;
+        buf.assign (n, 0.0f); mask = n - 1;
+        unvoiced = (float) (0.006 * sr);
+        reset();
+    }
+    void reset()
+    {
+        std::fill (buf.begin(), buf.end(), 0.0f);
+        w = 0; mark = -1; next = 0.0f;
+        for (auto& g : grains) g.len = 0;
+    }
+    void push (float x) { buf[(size_t) w & mask] = x; ++w; }
+    // period: the input's pitch period in samples (<= 8: no pitch, the sound passes unshifted)
+    float read (float ratio, float period)
+    {
+        const bool voiced = period > 8.0f;
+        const float T0 = voiced ? std::clamp (period, 16.0f, maxPeriod) : unvoiced;
+        next -= 1.0f;
+        if (next <= 0.0f)
+        {
+            const int64_t T = (int64_t) std::lround (T0);
+            // the newest mark whose grain (mark - T .. mark + T) is complete, stepping in whole periods so
+            // every grain starts at the same point of the waveform
+            if (mark < 0 || mark + T > w) mark = w - T;
+            while (mark + 2 * T <= w) mark += T;
+            for (auto& g : grains)
+                if (g.len == 0)
+                {
+                    g.src = mark - T; g.len = (int) (2 * T); g.i = 0;
+                    g.inc = 6.2831853f / (float) g.len;
+                    break;
+                }
+            next += T0 / (voiced ? std::clamp (ratio, 0.5f, 2.0f) : 1.0f);
+        }
+        float y = 0.0f;
+        for (auto& g : grains)
+            if (g.len > 0)
+            {
+                y += buf[(size_t) (g.src + g.i) & mask] * (0.5f - 0.5f * std::cos (g.inc * (float) g.i));
+                if (++g.i >= g.len) g.len = 0;
+            }
+        return y;
+    }
+private:
+    struct Grain { int64_t src = 0; int len = 0, i = 0; float inc = 0.0f; };
+    std::vector<float> buf;
+    size_t mask = 0;
+    int64_t w = 0, mark = -1;
+    float next = 0.0f, maxPeriod = 960.0f, unvoiced = 288.0f;
+    Grain grains[8];
 };
 
 // Schroeder allpass diffuser
@@ -1422,12 +1483,15 @@ public:
         sr = s;
         tracker.prepare (s);
         for (auto& v : voices) v.prepare (s);
+        for (auto& v : formantVoices) v.prepare (s);
         reset();
     }
     void reset() override
     {
         tracker.reset();
         for (auto& v : voices) v.reset();
+        for (auto& v : formantVoices) v.reset();
+        voicePeriod = 0.0f;
         ratio[0] = ratio[1] = target[0] = target[1] = 1.0f;
         gate = 0.0f; gateTarget = 0.0f; switching = false; fastEnv = slowEnv = hfLp = hfFast = hfSlow = 0.0f; cooldown = 0;
         for (int v = 0; v < 2; ++v) { pos[v] = goal[v] = step[v] = 0.0f; }
@@ -1488,11 +1552,16 @@ public:
             // from the last harmony and glide to the new one (no gap, no dip)
             quietFor = fastEnv < 0.002f ? std::min (quietFor + 1, 1 << 30) : 0;
             if (slide && quietFor == (int) (0.2 * sr))
+            {
                 for (int v = 0; v < 2; ++v) { pos[v] = goal[v] = step[v] = 0.0f; ratio[v] = 1.0f; }
+                voicePeriod = 0.0f;
+            }
 
             if (tracker.push (mid))
             {
                 detected.store (tracker.voiced && tracker.haveNote ? tracker.note : -1);
+                if (tracker.voiced && tracker.period > 8.0f)
+                    voicePeriod = tracker.period;   // kept through short unvoiced bits (consonants) of a phrase
                 if (tracker.voiced && tracker.period > 8.0f)
                     grain = tracker.period * std::max (2.0f, std::round (0.035f * (float) sr / tracker.period));
                 if (tracker.changed)
@@ -1527,9 +1596,10 @@ public:
             float outL = L[i] * dry, outR = R[i] * dry;
             for (int v = 0; v < 2; ++v)
             {
-                voices[v].push (mid);
+                if (keepFormants) formantVoices[v].push (mid); else voices[v].push (mid);
                 if (iv[v] <= 0) continue;
-                const float y = voices[v].read (ratio[v], grain) * gate;
+                const float y = (keepFormants ? formantVoices[v].read (ratio[v], voicePeriod)
+                                              : voices[v].read (ratio[v], grain)) * gate;
                 outL += y * gl[v]; outR += y * gr[v];
             }
             L[i] = outL; R[i] = outR;
@@ -1537,6 +1607,7 @@ public:
     }
 
     std::atomic<int> detected { -1 };                  // note being played (for the display)
+    bool keepFormants = false;                         // voices: PSOLA (keeps the vowel) instead of the guitar shifter
     std::atomic<int> targetSemis[2] { { -999 }, { -999 } };
 private:
     static double s_or (double v) { return v; }
@@ -1564,6 +1635,8 @@ private:
     double sr = 48000;
     PitchTracker tracker;
     Shifter voices[2];
+    PsolaShifter formantVoices[2];
+    float voicePeriod = 0.0f;
     float pos[2] {}, goal[2] {}, step[2] {};   // Slide: voice pitch in octaves (log2 of the ratio)
     float glideSamples = 1920.0f;
     int quietFor = 1 << 30;
