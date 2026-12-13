@@ -81,6 +81,11 @@ struct Params
     bool deessOn = true, deessListen = false;
     float deessThresh = -30, deessFreq = 6500, deessRange = 10;   // dB, Hz, dB
 
+    bool harmOn = false;
+    int harmKey = 0, harmScale = 0;      // PedalForge's lists: C..B, Major (Ionian)..Chromatic (fixed)
+    int harmV1 = 9, harmV2 = 0;          // interval choices: Off|-Oct|...|+3rd|...  (9 = +3rd, 0 = Off)
+    float harmV1Level = 0.6f, harmV2Level = 0.5f, harmWidth = 0.6f, harmGlide = 30;   // glide in ms
+
     float dblAmount = 0, dblWidth = 0.8f;   // doubler: 0 = off
 
     bool delayOn = true;
@@ -114,7 +119,9 @@ public:
         delayL.prepare ((int) (sr * 2.1) + 8);
         delayR.prepare ((int) (sr * 2.1) + 8);
         reverb.prepare (sr);
+        harm.prepare (sr);
         pedal::defaultParams (rv);
+        pedal::defaultParams (hm);
         reset();
     }
 
@@ -125,6 +132,7 @@ public:
         for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
         mudF = presF = airF = -1;
         satOn = false; satDriveS = -1;
+        harm.reset(); harmWasOn = false;
         dblOn = false; dblAmountS = dblWidthS = -1;
         dsSplit.reset(); dsDetect.reset(); dsFreq = -1; dsEnv = 0;
         delayL.clear(); delayR.clear(); fbLp[0] = fbLp[1] = 0;
@@ -146,6 +154,7 @@ public:
         if (p.satDrive > 0.001f) warmth (L, R, n, p); else satOn = false;
         if (p.eqOn) eq (L, R, n, p);
         if (p.deessOn) deess (L, R, n, p);
+        if (p.harmOn) harmony (L, R, n, p); else harmWasOn = false;
         if (p.dblAmount > 0.001f) doubler (L, R, n, p); else dblOn = false;
         if (p.delayOn) delay (L, R, n, p); else delaySamples = -1;
         reverbStage (L, R, n, p);
@@ -340,6 +349,29 @@ private:
         Meters::raise (meters.deessGr, maxGr);
     }
 
+    // Harmony: PedalForge's harmonizer. It follows the sung note and adds up to two voices that stay in the
+    // chosen key and scale, one left and one right (Width). The lead itself passes unchanged.
+    void harmony (float* L, float* R, int n, const Params& p)
+    {
+        if (! harmWasOn) { harm.reset(); harmWasOn = true; }
+        using namespace pedal;
+        hm[pHmKey] = (float) std::clamp (p.harmKey, 0, 11);
+        hm[pHmMode] = (float) std::clamp (p.harmScale, 0, 12);
+        hm[pHmV1] = (float) std::clamp (p.harmV1, 0, 17);
+        hm[pHmV2] = (float) std::clamp (p.harmV2, 0, 17);
+        hm[pHmV1Level] = p.harmV1Level;
+        hm[pHmV2Level] = p.harmV2Level;
+        hm[pHmV1Pan] = -p.harmWidth;
+        hm[pHmV2Pan] = p.harmWidth;
+        hm[pHmDry] = 1.0f;
+        hm[pHmDetune] = 5.0f;     // a few cents apart: sounds sung, not cloned
+        hm[pHmOnset] = 0.0f;      // slide into the harmony note
+        hm[pHmGlide] = p.harmGlide;
+        pedal::Context c;
+        c.sr = sr; c.p = hm;
+        harm.process (L, R, n, c);
+    }
+
     // Doubler: two extra "takes" of the voice, each a little late (17 / 26 ms) and drifting slowly in time,
     // which also bends their pitch by a few cents, like a singer who never sings it exactly the same way twice.
     // They sit left and right (Width), slightly darker and without the lowest lows, so the lead stays in front.
@@ -432,6 +464,7 @@ private:
     Biquad mud, pres, air;
     float mudG = 0, mudF = -1, presG = 0, presF = -1, airG = 0, airF = -1;
     Biquad dsSplit, dsDetect; float dsFreq = -1, dsEnv = 0;
+    pedal::Harmonizer harm; float hm[pedal::kNumParams] {}; bool harmWasOn = false;
     bool dblOn = false; pedal::DelayLine dblLine; pedal::SmoothRandom dblMod[2];
     float dblLp[2] {}, dblHp[2] {}, dblAmountS = -1, dblWidthS = -1;
     pedal::DelayLine delayL, delayR;

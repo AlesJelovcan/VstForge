@@ -16,7 +16,7 @@ constexpr double kSr = 48000;
 static vox::Params plain()
 {
     vox::Params p;
-    p.hpf = 20; p.compOn = false; p.eqOn = false; p.deessOn = false; p.delayOn = false; p.reverbOn = false;
+    p.hpf = 20; p.compOn = false; p.eqOn = false; p.deessOn = false; p.harmOn = false; p.delayOn = false; p.reverbOn = false;
     return p;
 }
 
@@ -148,6 +148,28 @@ int main()
         p.deessRange = 3;
         const double capped = levelChange (p, 8000, 0.3f);
         check (capped > -3.6, "de-esser: Range caps the reduction (dB)", capped);   // split phase: ~0.4 dB over
+    }
+    {
+        // harmony: an A sung in C major with Voice 1 = +3rd should add a C (a diatonic third, not a C#)
+        auto p = plain(); p.harmOn = true; p.harmKey = 0; p.harmScale = 0; p.harmV1 = 9; p.harmV2 = 0;
+        vox::Engine e; e.prepare (kSr);
+        Signal s; const int n = 96000; s.l.resize (n);
+        for (int i = 0; i < n; ++i)   // a voice-like tone: fundamental + a few harmonics
+        {
+            double v = 0; for (int h = 1; h <= 5; ++h) v += std::sin (vox::kTwoPiD * 220.0 * h * i / kSr) / h;
+            s.l[(size_t) i] = 0.25f * (float) v;
+        }
+        s.r = s.l;
+        run (e, s, p);
+        auto bandDb = [&] (double f)
+        {
+            double re = 0, im = 0;
+            for (size_t i = 48000; i < s.l.size(); ++i) { re += s.l[i] * std::cos (vox::kTwoPiD * f * i / kSr); im += s.l[i] * std::sin (vox::kTwoPiD * f * i / kSr); }
+            return 20.0 * std::log10 (1e-12 + std::sqrt (re * re + im * im));
+        };
+        const double lead = bandDb (220.0), cNat = bandDb (261.63), cSharp = bandDb (277.18);
+        check (finite (s) && cNat > lead - 20, "harmony: C added above an A in C major (dB vs lead)", cNat - lead);
+        check (cNat > cSharp + 10, "harmony: stays in key (C louder than C#, dB)", cNat - cSharp);
     }
     {
         // doubler on band-limited noise: level kept, and the two sides become different (wider)

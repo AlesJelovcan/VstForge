@@ -7,6 +7,12 @@ namespace
     const float divisionBeats[] { 2.0f, 1.0f, 1.5f, 0.5f, 0.75f, 0.25f };
     const juce::StringArray compStyles { "Clean", "Smooth", "Punchy" };
     const juce::StringArray satStyles { "Tape", "Tube" };
+    // same lists as PedalForge's harmonizer (PedalParams.h), the engine passes the choice numbers straight through
+    const juce::StringArray harmKeys { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const juce::StringArray harmScales = juce::StringArray::fromTokens (
+        pedal::kParams[pedal::pHmMode].choices, "|", "");
+    const juce::StringArray harmIntervals = juce::StringArray::fromTokens (
+        pedal::kParams[pedal::pHmV1].choices, "|", "");
     const juce::StringArray reverbTypes { "Plate", "Room", "Hall", "Chamber" };
 
     struct Preset
@@ -119,6 +125,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     add ("deessRange",  "De-esser Range",     NormalisableRange<float> (0.0f, 20.0f, 0.1f), 10.0f, "dB");
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "deessListen", 1 }, "De-esser Listen", false));
 
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "harmOn", 1 }, "Harmony On", false));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmKey", 1 }, "Harmony Key", harmKeys, 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmScale", 1 }, "Harmony Scale", harmScales, 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmV1", 1 }, "Harmony Voice 1", harmIntervals, 9));
+    add ("harmV1Level", "Harmony Voice 1 Level", NormalisableRange<float> (0.0f, 1.0f), 0.6f);
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmV2", 1 }, "Harmony Voice 2", harmIntervals, 0));
+    add ("harmV2Level", "Harmony Voice 2 Level", NormalisableRange<float> (0.0f, 1.0f), 0.5f);
+    add ("harmWidth",   "Harmony Width",    NormalisableRange<float> (0.0f, 1.0f), 0.6f);
+    add ("harmGlide",   "Harmony Glide",    range (0.0f, 200.0f, 50.0f), 30.0f, "ms");
+
     add ("dblAmount",   "Double",           NormalisableRange<float> (0.0f, 1.0f), 0.0f);
     add ("dblWidth",    "Double Width",     NormalisableRange<float> (0.0f, 1.0f), 0.8f);
 
@@ -212,6 +228,16 @@ vox::Params VoxChainProcessor::currentParams()
     p.deessThresh = getParam ("deessThresh");
     p.deessFreq   = getParam ("deessFreq");
     p.deessRange  = getParam ("deessRange");
+
+    p.harmOn      = on ("harmOn");
+    p.harmKey     = (int) getParam ("harmKey");
+    p.harmScale   = (int) getParam ("harmScale");
+    p.harmV1      = (int) getParam ("harmV1");
+    p.harmV2      = (int) getParam ("harmV2");
+    p.harmV1Level = getParam ("harmV1Level");
+    p.harmV2Level = getParam ("harmV2Level");
+    p.harmWidth   = getParam ("harmWidth");
+    p.harmGlide   = getParam ("harmGlide");
 
     p.dblAmount = getParam ("dblAmount");
     p.dblWidth  = getParam ("dblWidth");
