@@ -20,21 +20,35 @@ namespace
     {
         static const std::vector<Preset> p {
             { "Default Vocal", {} },
-            { "Pop Shine",   { {"hpf", 100}, {"compThresh", -22}, {"compRatio", 4}, {"compAttack", 3}, {"compRelease", 90},
-                               {"compMakeup", 6}, {"delaySync", 1}, {"delayDiv", 4}, {"delayFeedback", 0.25f},
-                               {"delayTone", 6000}, {"delayMix", 0.12f}, {"reverbSize", 0.55f}, {"reverbDamping", 0.4f},
-                               {"reverbMix", 0.22f} } },
-            { "Rap Upfront", { {"hpf", 90}, {"compThresh", -24}, {"compRatio", 6}, {"compAttack", 2}, {"compRelease", 70},
-                               {"compMakeup", 7}, {"delaySync", 1}, {"delayDiv", 3}, {"delayFeedback", 0.15f},
-                               {"delayTone", 4000}, {"delayMix", 0.08f}, {"reverbSize", 0.3f}, {"reverbDamping", 0.6f},
-                               {"reverbMix", 0.08f} } },
-            { "Ballad Hall", { {"hpf", 80}, {"compThresh", -18}, {"compRatio", 3}, {"compAttack", 10}, {"compRelease", 200},
-                               {"compMakeup", 4}, {"delaySync", 1}, {"delayDiv", 1}, {"delayFeedback", 0.35f},
-                               {"delayTone", 3500}, {"delayMix", 0.15f}, {"reverbSize", 0.85f}, {"reverbDamping", 0.35f},
-                               {"reverbMix", 0.35f} } },
+            { "Pop Shine",   { {"hpf", 100}, {"compStyle", 1}, {"compThresh", -24}, {"compRatio", 4}, {"compAttack", 3},
+                               {"compRelease", 90}, {"compMakeup", 6}, {"eqMud", -2}, {"eqPresence", 2}, {"eqAir", 4},
+                               {"deessThresh", -32}, {"dblAmount", 0.25f}, {"delaySync", 1}, {"delayDiv", 4},
+                               {"delayFeedback", 0.25f}, {"delayTone", 6000}, {"delayMix", 0.12f}, {"reverbType", 0},
+                               {"reverbSize", 0.55f}, {"reverbDamping", 0.4f}, {"reverbMix", 0.22f}, {"reverbPredelay", 30} } },
+            { "Rap Upfront", { {"hpf", 90}, {"compStyle", 2}, {"compThresh", -24}, {"compRatio", 6}, {"compAttack", 2},
+                               {"compRelease", 70}, {"compMakeup", 7}, {"satDrive", 0.25f}, {"satStyle", 1}, {"eqMud", -3},
+                               {"eqPresence", 3}, {"eqAir", 2}, {"deessThresh", -30}, {"delaySync", 1}, {"delayDiv", 3},
+                               {"delayFeedback", 0.15f}, {"delayTone", 4000}, {"delayMix", 0.08f}, {"reverbType", 1},
+                               {"reverbSize", 0.3f}, {"reverbDamping", 0.6f}, {"reverbMix", 0.08f} } },
+            { "Ballad Hall", { {"hpf", 80}, {"compStyle", 1}, {"compLevel", 0.4f}, {"compThresh", -18}, {"compRatio", 3},
+                               {"compAttack", 10}, {"compRelease", 200}, {"compMakeup", 4}, {"eqAir", 3},
+                               {"delaySync", 1}, {"delayDiv", 1}, {"delayFeedback", 0.35f}, {"delayTone", 3500},
+                               {"delayMix", 0.15f}, {"reverbType", 2}, {"reverbSize", 0.85f}, {"reverbDamping", 0.35f},
+                               {"reverbMix", 0.35f}, {"reverbPredelay", 45} } },
             { "Slapback",    { {"hpf", 100}, {"compThresh", -20}, {"compRatio", 4}, {"compAttack", 5}, {"compRelease", 100},
-                               {"compMakeup", 5}, {"delaySync", 0}, {"delayTime", 110}, {"delayFeedback", 0.05f},
-                               {"delayTone", 5000}, {"delayMix", 0.25f}, {"reverbSize", 0.35f}, {"reverbMix", 0.1f} } },
+                               {"compMakeup", 5}, {"satDrive", 0.35f}, {"satStyle", 0}, {"delaySync", 0}, {"delayTime", 110},
+                               {"delayFeedback", 0.05f}, {"delayTone", 5000}, {"delayMix", 0.25f}, {"reverbType", 1},
+                               {"reverbSize", 0.35f}, {"reverbMix", 0.1f} } },
+            { "Wide Double", { {"hpf", 100}, {"compStyle", 1}, {"compThresh", -22}, {"compMakeup", 5}, {"eqPresence", 1.5f},
+                               {"eqAir", 3}, {"dblAmount", 0.7f}, {"dblWidth", 1}, {"delayMix", 0.1f}, {"reverbType", 0},
+                               {"reverbMix", 0.18f} } },
+            { "Warm Lo-Fi",  { {"hpf", 160}, {"compStyle", 2}, {"compThresh", -26}, {"compRatio", 6}, {"compMakeup", 6},
+                               {"satDrive", 0.6f}, {"satStyle", 0}, {"eqMud", 2}, {"eqPresence", 3}, {"eqPresFreq", 1800},
+                               {"eqAir", -5}, {"deessOn", 0}, {"delaySync", 1}, {"delayDiv", 4}, {"delayFeedback", 0.3f},
+                               {"delayTone", 2500}, {"delayMix", 0.15f}, {"reverbType", 1}, {"reverbMix", 0.12f} } },
+            { "Podcast / Speech", { {"hpf", 90}, {"compStyle", 1}, {"compLevel", 0.5f}, {"compThresh", -20}, {"compRatio", 3},
+                               {"compMakeup", 5}, {"eqMud", -3}, {"eqPresence", 2}, {"eqAir", 1.5f}, {"deessThresh", -32},
+                               {"delayOn", 0}, {"reverbOn", 0} } },
             { "Dry + Comp",  { {"compOn", 1}, {"delayOn", 0}, {"reverbOn", 0} } },
         };
         return p;
@@ -52,10 +66,29 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
         r.setSkewForCentre (centre);
         return r;
     };
+    // value texts for the knobs and the host: "6.5 kHz", "-18.0 dB", "120 ms", "4.0:1", unitless ones as "35%"
     auto add = [&p] (const char* id, const char* name, NormalisableRange<float> r, float def, const char* unit = "")
     {
+        const String u (unit);
+        auto toText = [u] (float v, int)
+        {
+            if (u == "Hz") return v >= 1000.0f ? String (v / 1000.0f, 1) + " kHz" : String (roundToInt (v)) + " Hz";
+            if (u == "dB") return String (v, 1) + " dB";
+            if (u == "ms") return v < 10.0f ? String (v, 1) + " ms" : String (roundToInt (v)) + " ms";
+            if (u == ":1") return String (v, 1) + ":1";
+            return String (roundToInt (v * 100.0f)) + "%";
+        };
+        auto fromText = [u] (const String& t)
+        {
+            const float v = t.getFloatValue();
+            if (u == "Hz") return t.containsIgnoreCase ("k") ? v * 1000.0f : v;
+            if (u.isEmpty()) return v / 100.0f;
+            return v;
+        };
         p.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, r, def,
-                                                            AudioParameterFloatAttributes().withLabel (unit)));
+                                                            AudioParameterFloatAttributes().withLabel (unit)
+                                                                .withStringFromValueFunction (toText)
+                                                                .withValueFromStringFunction (fromText)));
     };
 
     add ("hpf",          "Low Cut",          range (20.0f, 400.0f, 100.0f), 80.0f, "Hz");
