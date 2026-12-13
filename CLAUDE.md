@@ -11,7 +11,8 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
 - `.github/workflows/build.yml`: engine tests + Windows/Linux builds, uploads `plugins-<OS>` artifacts.
 - `VoxChain/Source`: `VoxEngine.h` (all DSP, plain C++, real-time safe; reuses PedalForge's `pedal::Reverb`,
   `DelayLine`, `SmoothRandom` via the include path, so changing those changes VoxChain too), processor (parameters, presets, mono fold-down), editor
-  (sections, meters). Tests: `VoxChain/tests/run.sh` (`--full` adds ASan). Never rename its parameter ids
+  (hardware-look modules, meters; the first picture in `VoxChain/art/` is built in as the backdrop, none = a
+  drawn night sky). Tests: `VoxChain/tests/run.sh` (`--full` adds ASan). Never rename its parameter ids
   (saved sessions/automation); new ones default to "no change" so old sessions sound the same.
 - `PercForge/Source`: `Params.h` (parameters), `Sounds.h` (sound library / kits), `DrumEngine.h` (synthesis, modal
   body model, sample buckets; plain C++), processor, editor.

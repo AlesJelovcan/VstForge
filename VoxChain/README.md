@@ -4,7 +4,7 @@ Put it on a vocal track and it already sounds finished: gentle compression, a de
 for harsh S's, a tempo-synced delay tucked under the voice, and a plate reverb. Then pick
 a preset from the menu (top right) or shape it yourself. Hover any knob for a short explanation.
 
-**Signal flow:** Low Cut → Compress (Leveler + Compressor) → Warmth → EQ → De-ess → Double → Delay → Reverb → Out
+**Signal flow:** Low Cut → Compress (Leveler + Compressor) → Warmth → EQ → De-ess → Harmony → Double → Delay → Reverb → Out
 
 Presets: Default Vocal, Pop Shine, Rap Upfront, Ballad Hall, Slapback, Wide Double, Warm Lo-Fi,
 Podcast / Speech, Dry + Comp.
@@ -26,12 +26,15 @@ Podcast / Speech, Dry + Comp.
 | | Presence + Freq | Brings the voice forward (2–5 kHz) |
 | | Air | Breathy sparkle on top (shelf from 10 kHz) |
 | De-ess | Threshold / Freq / Range | Turns down only the harsh S's: lower Threshold until they're tamed. **Listen** plays only what it hears |
+| Harmony | Key + Scale | The song's key. The harmony voices only sing notes of this scale, so they stay in tune |
+| | Voice 1 / Voice 2 | How far above or below your note each voice sings (e.g. +3rd, +5th, -Oct); Voice 2 can be Off |
+| | Levels / Width / Glide | Voice levels, how far apart they sit left and right, how smoothly they slide between notes |
 | Double | Double / Width | Two slightly different extra "takes" of the voice, left and right. 0 = off |
 | Delay | Sync + division, or Time | Echoes locked to the song tempo, or free in milliseconds |
 | | Feedback / Tone / Mix | Number of repeats / how dark each repeat gets / echo level |
 | Reverb | Type | Plate (classic vocal), Room, Hall, Chamber |
 | | Size / Damping / Width / Mix / Pre-delay | Space size, darkness of the tail, stereo spread, amount, gap before the reverb starts |
-| Out | Output, IN/OUT meters | Final level trim |
+| Out | Output, IN/OUT meters | Final level trim; the needle meters show the level going in and coming out |
 
 Zero latency. Works on mono and stereo tracks.
 

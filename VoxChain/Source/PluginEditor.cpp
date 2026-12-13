@@ -1,31 +1,60 @@
 #include "PluginEditor.h"
+#if VOXCHAIN_ART
+ #include "VoxArt.h"
+#endif
 
+// Colours taken from the painting: bone, sun, embers, sky, planets, the lamp's gold, the robes' green.
 namespace Colours
 {
-    const juce::Colour bg       { 0xff121418 };
-    const juce::Colour panel    { 0xff1d2027 };
-    const juce::Colour outline  { 0xff2f343e };
-    const juce::Colour text     { 0xffe8eaee };
-    const juce::Colour dimText  { 0xff8d94a0 };
+    const juce::Colour bg       { 0xff07090c };
+    const juce::Colour text     { 0xffe9e4d8 };
+    const juce::Colour dimText  { 0xff9a968c };
+    const juce::Colour lcd      { 0xff0a0c0b };
 
-    // one colour per section, so the eye finds them quickly
-    const juce::Colour clean    { 0xff9aa5b1 };
-    const juce::Colour comp     { 0xffff9f43 };
-    const juce::Colour warmth   { 0xffff6b5b };
-    const juce::Colour eq       { 0xff4fd1c5 };
-    const juce::Colour deess    { 0xffb48cff };
+    const juce::Colour clean    { 0xffd8ccb4 };
+    const juce::Colour comp     { 0xffff8a5c };
+    const juce::Colour warmth   { 0xffff5d4a };
+    const juce::Colour eq       { 0xff4fc3c9 };
+    const juce::Colour deess    { 0xffa88bff };
+    const juce::Colour harmony  { 0xffe8b84a };
     const juce::Colour dbl      { 0xffff7ac6 };
     const juce::Colour delay    { 0xff5aa9ff };
-    const juce::Colour reverb   { 0xff7bd88f };
-    const juce::Colour out      { 0xffd8dde4 };
+    const juce::Colour reverb   { 0xff5fe06a };
+    const juce::Colour out      { 0xffe8e2d4 };
 }
 
 namespace
 {
-    constexpr int kCellW = 62;     // one knob
-    constexpr int kMeterW = 20;
-    constexpr int kTitleH = 30;
+    constexpr int kCellW = 64;      // one knob
+    constexpr int kLadderW = 16;
+    constexpr int kTitleH = 32;
+    constexpr int kSideW = 112;     // column of labelled choices
+    constexpr int kVuW = 118;
     const char* kBipolar = "bipolar";
+
+    // a screw head, slot at a fixed angle per screw so they don't all line up
+    void drawScrew (juce::Graphics& g, juce::Point<float> c, float r, float angle)
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.fillEllipse (c.x - r, c.y - r + 1.0f, r * 2.0f, r * 2.0f);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffe4e7ea), c.x - r * 0.6f, c.y - r * 0.7f,
+                                                 juce::Colour (0xff5a5f66), c.x + r * 0.7f, c.y + r * 0.8f, true));
+        g.fillEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f);
+        g.setColour (juce::Colour (0xff2a2d31));
+        g.drawEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f, 0.8f);
+        const auto d = juce::Point<float> (std::cos (angle), std::sin (angle)) * (r * 0.75f);
+        g.setColour (juce::Colour (0xff25282c));
+        g.drawLine ({ c - d, c + d }, 1.6f);
+    }
+
+    // text that looks printed on the panel: a dark shadow under light ink
+    void engraved (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r, juce::Justification j, juce::Colour ink)
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.85f));
+        g.drawText (t, r.translated (0.0f, 1.2f), j, false);
+        g.setColour (ink);
+        g.drawText (t, r, j, false);
+    }
 }
 
 // ---------------------------------------------------------------- look
@@ -36,73 +65,176 @@ VoxLook::VoxLook()
     setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
     setColour (juce::Slider::textBoxHighlightColourId, Colours::eq.withAlpha (0.4f));
-    setColour (juce::Slider::rotarySliderOutlineColourId, Colours::outline);
-    setColour (juce::Label::textColourId, Colours::dimText);
-    setColour (juce::TextButton::buttonColourId, Colours::panel.brighter (0.08f));
+    setColour (juce::Label::textColourId, Colours::text);
+    setColour (juce::TextEditor::backgroundColourId, Colours::lcd);
+    setColour (juce::TextEditor::textColourId, Colours::text);
     setColour (juce::TextButton::textColourOffId, Colours::dimText);
-    setColour (juce::TextButton::textColourOnId, Colours::bg);
-    setColour (juce::ComboBox::backgroundColourId, Colours::bg);
-    setColour (juce::ComboBox::outlineColourId, Colours::outline);
+    setColour (juce::TextButton::textColourOnId, Colours::text);
     setColour (juce::ComboBox::textColourId, Colours::text);
-    setColour (juce::ComboBox::arrowColourId, Colours::dimText);
-    setColour (juce::PopupMenu::backgroundColourId, Colours::panel);
+    setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff15171b));
     setColour (juce::PopupMenu::textColourId, Colours::text);
-    setColour (juce::PopupMenu::highlightedBackgroundColourId, Colours::outline);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xff2c3038));
     setColour (juce::PopupMenu::highlightedTextColourId, Colours::text);
-    setColour (juce::TooltipWindow::backgroundColourId, Colours::panel.brighter (0.1f));
+    setColour (juce::TooltipWindow::backgroundColourId, juce::Colour (0xff15171b));
     setColour (juce::TooltipWindow::textColourId, Colours::text);
-    setColour (juce::TooltipWindow::outlineColourId, Colours::outline);
+    setColour (juce::TooltipWindow::outlineColourId, juce::Colour (0xff3a3e46));
 }
 
 void VoxLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float start, float end, juce::Slider& s)
 {
-    const auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (3.0f);
-    const float r = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
+    const auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h);
+    const float R = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f - 1.0f;
     const auto c = bounds.getCentre();
     const float angle = start + pos * (end - start);
     const auto colour = s.findColour (juce::Slider::rotarySliderFillColourId);
+    const float on = s.getAlpha() > 0.6f ? 1.0f : 0.35f;
 
-    juce::Path track;
-    track.addCentredArc (c.x, c.y, r - 2.0f, r - 2.0f, 0.0f, start, end, true);
-    g.setColour (Colours::outline);
-    g.strokePath (track, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-    // gains (EQ) light up from their centre, everything else from the left
+    // printed scale: ticks around the knob, the ones up to the value lit like LEDs
     const float from = s.getProperties().contains (kBipolar)
                          ? start + (float) s.valueToProportionOfLength (0.0) * (end - start) : start;
-    juce::Path arc;
-    arc.addCentredArc (c.x, c.y, r - 2.0f, r - 2.0f, 0.0f, juce::jmin (from, angle), juce::jmax (from, angle), true);
-    g.setColour (colour.withAlpha (s.isEnabled() ? 1.0f : 0.4f));
-    g.strokePath (arc, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    for (int i = 0; i <= 20; ++i)
+    {
+        const float a = start + (end - start) * (float) i / 20.0f;
+        const bool lit = a >= juce::jmin (from, angle) - 0.01f && a <= juce::jmax (from, angle) + 0.01f;
+        const bool major = i % 5 == 0;
+        const auto p1 = c.getPointOnCircumference (R - (major ? 4.5f : 3.0f), a), p2 = c.getPointOnCircumference (R, a);
+        g.setColour (lit ? colour.withAlpha (on) : juce::Colours::white.withAlpha (major ? 0.45f : 0.22f));
+        g.drawLine ({ p1, p2 }, lit ? 2.0f : 1.2f);
+    }
 
-    const float br = r - 7.0f;
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff353b46), c.x, c.y - br, juce::Colour (0xff181b20), c.x, c.y + br, false));
-    g.fillEllipse (c.x - br, c.y - br, br * 2.0f, br * 2.0f);
-    g.setColour (juce::Colour (0xff3c4350));
-    g.drawEllipse (c.x - br, c.y - br, br * 2.0f, br * 2.0f, 1.0f);
-
-    const auto tip = c.getPointOnCircumference (br * 0.82f, angle), base = c.getPointOnCircumference (br * 0.3f, angle);
-    g.setColour (Colours::text);
-    g.drawLine ({ base, tip }, 2.4f);
+    const float rk = R - 7.0f;   // knob skirt
+    // soft shadow under the knob
+    for (int i = 4; i >= 1; --i)
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.12f));
+        g.fillEllipse (c.x - rk - (float) i, c.y - rk + 2.0f, (rk + (float) i) * 2.0f, (rk + (float) i) * 2.0f);
+    }
+    // knurled skirt
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3d42), c.x, c.y - rk, juce::Colour (0xff0b0c0e), c.x, c.y + rk, false));
+    g.fillEllipse (c.x - rk, c.y - rk, rk * 2.0f, rk * 2.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    for (int i = 0; i < 48; ++i)
+    {
+        const float a = (float) i / 48.0f * juce::MathConstants<float>::twoPi + angle;
+        g.drawLine ({ c.getPointOnCircumference (rk * 0.84f, a), c.getPointOnCircumference (rk - 0.5f, a) }, 1.0f);
+    }
+    // metal cap: brushed aluminium with a highlight
+    const float rc = rk * 0.76f;
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xffeef0f2), c.x - rc * 0.7f, c.y - rc * 0.8f,
+                                             juce::Colour (0xff5d626a), c.x + rc * 0.8f, c.y + rc * 0.9f, false));
+    g.fillEllipse (c.x - rc, c.y - rc, rc * 2.0f, rc * 2.0f);
+    for (float f = 0.2f; f < 1.0f; f += 0.16f)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.drawEllipse (c.x - rc * f, c.y - rc * f, rc * f * 2.0f, rc * f * 2.0f, 0.7f);
+    }
+    g.setColour (juce::Colours::black.withAlpha (0.55f));
+    g.drawEllipse (c.x - rc, c.y - rc, rc * 2.0f, rc * 2.0f, 0.8f);
+    // pointer: engraved line on the cap + a coloured dot on the skirt
+    g.setColour (juce::Colour (0xff15171a));
+    g.drawLine ({ c.getPointOnCircumference (rc * 0.15f, angle), c.getPointOnCircumference (rc * 0.95f, angle) }, 2.2f);
+    const auto dot = c.getPointOnCircumference (rk * 0.92f, angle);
+    g.setColour (colour.withAlpha (on));
+    g.fillEllipse (dot.x - 2.0f, dot.y - 2.0f, 4.0f, 4.0f);
 }
 
 void VoxLook::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool down)
 {
-    const auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-    const bool on = b.getToggleState();
-    auto fill = on ? b.findColour (juce::TextButton::buttonOnColourId) : b.findColour (juce::TextButton::buttonColourId);
-    if (over || down) fill = fill.brighter (0.12f);
-    g.setColour (fill);
-    g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
-    if (! on)
+    auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.fillRoundedRectangle (r.translated (0.0f, 1.5f), 3.0f);
+    if (down) r = r.translated (0.0f, 1.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (over ? 0xff4a4f57 : 0xff3c4047), 0.0f, r.getY(),
+                                             juce::Colour (0xff17191c), 0.0f, r.getBottom(), false));
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.18f));
+    g.drawHorizontalLine ((int) r.getY() + 1, r.getX() + 3.0f, r.getRight() - 3.0f);
+    g.setColour (juce::Colours::black);
+    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+
+    // the LED
+    const auto led = b.findColour (juce::TextButton::buttonOnColourId);
+    const juce::Point<float> c (r.getX() + 9.0f, r.getCentreY());
+    if (b.getToggleState())
     {
-        g.setColour (Colours::outline.brighter (0.2f));
-        g.drawRoundedRectangle (r, r.getHeight() * 0.5f, 1.0f);
+        g.setGradientFill (juce::ColourGradient (led.withAlpha (0.7f), c.x, c.y, led.withAlpha (0.0f), c.x + 11.0f, c.y, true));
+        g.fillEllipse (c.x - 11.0f, c.y - 11.0f, 22.0f, 22.0f);
+        g.setGradientFill (juce::ColourGradient (led.brighter (0.6f), c.x - 1.0f, c.y - 1.5f, led, c.x + 3.0f, c.y + 3.0f, true));
     }
+    else
+        g.setColour (led.withMultipliedBrightness (0.3f).withMultipliedSaturation (0.6f));
+    g.fillEllipse (c.x - 3.5f, c.y - 3.5f, 7.0f, 7.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.8f));
+    g.drawEllipse (c.x - 3.5f, c.y - 3.5f, 7.0f, 7.0f, 0.8f);
 }
 
-juce::Font VoxLook::getTextButtonFont (juce::TextButton&, int) { return juce::Font (juce::FontOptions (11.0f, juce::Font::bold)); }
-juce::Font VoxLook::getComboBoxFont (juce::ComboBox&)          { return juce::Font (juce::FontOptions (12.0f)); }
+void VoxLook::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool down)
+{
+    g.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+    auto r = b.getLocalBounds().toFloat().withTrimmedLeft (16.0f).withTrimmedRight (4.0f);
+    if (down) r = r.translated (0.0f, 1.0f);
+    engraved (g, b.getButtonText(), r, juce::Justification::centred, b.getToggleState() ? Colours::text : Colours::dimText);
+}
+
+void VoxLook::drawComboBox (juce::Graphics& g, int w, int h, bool, int, int, int, int, juce::ComboBox& box)
+{
+    // an LCD window set into the panel
+    const auto r = juce::Rectangle<float> (0.0f, 0.0f, (float) w, (float) h).reduced (0.5f);
+    g.setColour (Colours::lcd);
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.7f), 0.0f, r.getY(),
+                                             juce::Colours::transparentBlack, 0.0f, r.getY() + 6.0f, false));
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.12f));
+    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+    juce::Path arrow;
+    const float ax = (float) w - 11.0f, ay = (float) h * 0.5f;
+    arrow.addTriangle (ax - 4.0f, ay - 2.0f, ax + 4.0f, ay - 2.0f, ax, ay + 3.0f);
+    g.setColour (box.findColour (juce::ComboBox::textColourId).withAlpha (0.8f));
+    g.fillPath (arrow);
+}
+
+void VoxLook::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
+{
+    label.setBounds (4, 1, box.getWidth() - 20, box.getHeight() - 2);
+    label.setFont (getComboBoxFont (box));
+}
+
+void VoxLook::drawLabel (juce::Graphics& g, juce::Label& l)
+{
+    if (l.isBeingEdited())
+        return;
+    auto* parent = l.getParentComponent();
+    const auto r = l.getLocalBounds().toFloat();
+    if (auto* box = dynamic_cast<juce::ComboBox*> (parent))   // LCD text with a slight glow
+    {
+        const auto ink = box->findColour (juce::ComboBox::textColourId);
+        g.setFont (getComboBoxFont (*box));
+        g.setColour (ink.withAlpha (0.25f));
+        g.drawText (l.getText(), r.translated (0.0f, 0.5f).expanded (0.5f), juce::Justification::centredLeft, true);
+        g.setColour (ink);
+        g.drawText (l.getText(), r, juce::Justification::centredLeft, true);
+        return;
+    }
+    if (auto* s = dynamic_cast<juce::Slider*> (parent))      // the knob's value, in a small LCD window
+    {
+        const auto ink = s->findColour (juce::Slider::rotarySliderFillColourId);
+        const auto win = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), 56.0f), r.getHeight()).reduced (0.0f, 0.5f);
+        g.setColour (Colours::lcd.withAlpha (0.92f));
+        g.fillRoundedRectangle (win, 2.5f);
+        g.setColour (juce::Colours::white.withAlpha (0.09f));
+        g.drawRoundedRectangle (win, 2.5f, 0.8f);
+        g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.setColour (ink.interpolatedWith (juce::Colours::white, 0.35f));
+        g.drawText (l.getText(), win, juce::Justification::centred, false);
+        return;
+    }
+    g.setFont (l.getFont());
+    engraved (g, l.getText(), r, l.getJustificationType(), l.findColour (juce::Label::textColourId));
+}
+
+juce::Font VoxLook::getComboBoxFont (juce::ComboBox&) { return juce::Font (juce::FontOptions (12.0f, juce::Font::bold)); }
+juce::Font VoxLook::getPopupMenuFont()                 { return juce::Font (juce::FontOptions (13.0f)); }
 
 // ---------------------------------------------------------------- editor
 
@@ -110,8 +242,16 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     setLookAndFeel (&look);
+#if VOXCHAIN_ART
+    {
+        int size = 0;
+        if (auto* data = VoxArt::getNamedResource (VoxArt::namedResourceList[0], size))
+            painting = juce::ImageCache::getFromMemory (data, size);
+    }
+#endif
 
-    // Row 1
+    // ---- row 1
+    rowStarts.push_back (sections.size());
     {
         auto& s = section ("CLEAN", Colours::clean);
         s.knobs = { knob ("hpf", "Low Cut", "Removes rumble, handling noise and breath pops below this frequency. 80-120 Hz suits most voices.") };
@@ -119,8 +259,8 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     {
         auto& s = section ("COMPRESS", Colours::comp);
         s.power = toggle ("compOn", "ON", "Compressor on/off (the Leveler too)");
-        s.top = { &choice ("compStyle", "Clean: neutral and precise. Smooth: gentle, slow to let go, very natural on vocals. "
-                                         "Punchy: grabs fast and lets go fast, for an upfront, aggressive voice.")->box };
+        s.top = { choice ("compStyle", 92, "Clean: neutral and precise. Smooth: gentle, slow to let go, very natural on vocals. "
+                                           "Punchy: grabs fast and lets go fast, for an upfront, aggressive voice.") };
         s.knobs = { knob ("compThresh", "Threshold", "Above this level the voice gets turned down. Lower = more compression."),
                     knob ("compRatio", "Ratio", "How hard: 2:1 gentle, 4:1 typical vocal, 8:1 and up = very even, flat."),
                     knob ("compAttack", "Attack", "How fast it reacts. Fast tames peaks; slower lets the start of each word through (punchier)."),
@@ -134,8 +274,8 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     }
     {
         auto& s = section ("WARMTH", Colours::warmth);
-        satStyle = choice ("satStyle", "Tape: smooth, rounds off the top. Tube: thicker, richer (adds even harmonics).");
-        s.top = { &satStyle->box };
+        satStyle = choice ("satStyle", 70, "Tape: smooth, rounds off the top. Tube: thicker, richer (adds even harmonics).");
+        s.top = { satStyle };
         s.knobs = { knob ("satDrive", "Warmth", "Saturation, like recording through tape or a tube preamp. Quiet parts keep their "
                                                 "level, loud parts get rounded and thicker. 0 = off.") };
     }
@@ -151,18 +291,33 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
             if (k->slider.getMinimum() < 0.0)
                 k->slider.getProperties().set (kBipolar, true);
     }
-    firstOfRow2 = sections.size();
 
-    // Row 2
+    // ---- row 2
+    rowStarts.push_back (sections.size());
     {
         auto& s = section ("DE-ESS", Colours::deess);
         s.power = toggle ("deessOn", "ON", "De-esser on/off");
         deessListen = toggle ("deessListen", "LISTEN", "Hear only the band the de-esser is watching, to find the harsh S's. Turn off when done!");
-        s.top = { &deessListen->button };
+        s.topButtons = { &deessListen->button };
         s.knobs = { knob ("deessThresh", "Threshold", "Lower until the S's are tamed but the voice doesn't lisp. Watch the meter: a few dB on each S is right."),
                     knob ("deessFreq", "Freq", "Where the harsh S's are: 5-8 kHz for most voices, higher for bright ones."),
                     knob ("deessRange", "Range", "The most it will ever turn the S's down.") };
         s.meters = { mDeess };
+    }
+    {
+        auto& s = section ("HARMONY", Colours::harmony);
+        s.power = toggle ("harmOn", "ON", "Harmony on/off");
+        harmKey = choice ("harmKey", 52, "The key of the song");
+        s.top = { harmKey, choice ("harmScale", 150, "The scale of the song. The harmony voices only sing notes of this scale, so "
+                                                     "they stay in tune with the music. Chromatic = fixed intervals, any key.") };
+        harmV2 = choice ("harmV2", 96, "Second harmony voice (sits on the right). Off = only one voice.");
+        s.side = { { "VOICE 1", choice ("harmV1", 96, "First harmony voice (sits on the left): how far above or below your note, in steps of the scale.") },
+                   { "VOICE 2", harmV2 } };
+        harmV2Level = knob ("harmV2Level", "Voice 2", "Level of the second voice.");
+        s.knobs = { knob ("harmV1Level", "Voice 1", "Level of the first voice."),
+                    harmV2Level,
+                    knob ("harmWidth", "Width", "How far apart the two voices sit, left and right."),
+                    knob ("harmGlide", "Glide", "How smoothly the harmony slides from note to note. Short = snappy, long = smooth.") };
     }
     {
         auto& s = section ("DOUBLE", Colours::dbl);
@@ -170,12 +325,16 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
         s.knobs = { knob ("dblAmount", "Double", "Adds two slightly different copies of the voice, like a singer who recorded the part three times. 0 = off."),
                     dblWidth };
     }
+
+    // ---- row 3
+    rowStarts.push_back (sections.size());
     {
         auto& s = section ("DELAY", Colours::delay);
         s.power = toggle ("delayOn", "ON", "Delay on/off");
         delaySync = toggle ("delaySync", "SYNC", "Lock the echoes to the song tempo");
-        delayDiv = choice ("delayDiv", "Echo spacing in notes (when Sync is on)");
-        s.top = { &delaySync->button, &delayDiv->box };
+        delayDiv = choice ("delayDiv", 92, "Echo spacing in notes (when Sync is on)");
+        s.topButtons = { &delaySync->button };
+        s.top = { delayDiv };
         delayTime = knob ("delayTime", "Time", "Echo time in milliseconds (when Sync is off). About 100 ms = slapback.");
         s.knobs = { delayTime,
                     knob ("delayFeedback", "Feedback", "How many repeats."),
@@ -185,8 +344,8 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     {
         auto& s = section ("REVERB", Colours::reverb);
         s.power = toggle ("reverbOn", "ON", "Reverb on/off");
-        s.top = { &choice ("reverbType", "Plate: bright and smooth, the classic vocal reverb. Room: small and natural. "
-                                         "Hall: big and long. Chamber: warm and dense.")->box };
+        s.top = { choice ("reverbType", 92, "Plate: bright and smooth, the classic vocal reverb. Room: small and natural. "
+                                            "Hall: big and long. Chamber: warm and dense.") };
         s.knobs = { knob ("reverbSize", "Size", "Size of the space; bigger also rings longer."),
                     knob ("reverbDamping", "Damping", "Higher = darker tail, sits further back."),
                     knob ("reverbWidth", "Width", "Stereo spread of the reverb."),
@@ -196,7 +355,7 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     {
         auto& s = section ("OUT", Colours::out);
         s.knobs = { knob ("output", "Output", "Final level") };
-        s.meters = { mIn, mOut };
+        s.vu = true;
     }
 
     for (auto& s : sections)
@@ -205,8 +364,12 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
             k->slider.setColour (juce::Slider::rotarySliderFillColourId, s.colour);
         if (s.power != nullptr)
             s.power->button.setColour (juce::TextButton::buttonOnColourId, s.colour);
-        for (auto* c : s.top)
+        for (auto* c : s.topButtons)
             c->setColour (juce::TextButton::buttonOnColourId, s.colour);
+        for (auto* c : s.top)
+            c->box.setColour (juce::ComboBox::textColourId, s.colour.interpolatedWith (juce::Colours::white, 0.25f));
+        for (auto& sc : s.side)
+            sc.second->box.setColour (juce::ComboBox::textColourId, s.colour.interpolatedWith (juce::Colours::white, 0.25f));
     }
     deessListen->button.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffd166));
 
@@ -215,9 +378,10 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
     presetBox.onChange = [this] { proc.setCurrentProgram (presetBox.getSelectedId() - 1); };
     presetBox.setTooltip ("Starting points. Every knob can be changed afterwards.");
+    presetBox.setColour (juce::ComboBox::textColourId, Colours::harmony);
     addAndMakeVisible (presetBox);
 
-    setSize (1180, 440);
+    setSize (1180, 660);
     startTimerHz (30);
 }
 
@@ -230,12 +394,11 @@ VoxChainEditor::~VoxChainEditor()
 VoxChainEditor::Knob* VoxChainEditor::knob (const juce::String& paramId, const juce::String& text, const juce::String& tip)
 {
     auto k = std::make_unique<Knob>();
-    k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, kCellW, 15);
+    k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, kCellW - 4, 16);
     k->slider.setTooltip (tip);
-    k->slider.setPopupDisplayEnabled (false, false, nullptr);
-    k->label.setText (text, juce::dontSendNotification);
+    k->label.setText (text.toUpperCase(), juce::dontSendNotification);
     k->label.setJustificationType (juce::Justification::centred);
-    k->label.setFont (juce::Font (juce::FontOptions (11.5f)));
+    k->label.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
     k->label.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (k->slider);
     addAndMakeVisible (k->label);
@@ -258,9 +421,10 @@ VoxChainEditor::Toggle* VoxChainEditor::toggle (const juce::String& paramId, con
     return toggles.back().get();
 }
 
-VoxChainEditor::Choice* VoxChainEditor::choice (const juce::String& paramId, const juce::String& tip)
+VoxChainEditor::Choice* VoxChainEditor::choice (const juce::String& paramId, int width, const juce::String& tip)
 {
     auto c = std::make_unique<Choice>();
+    c->width = width;
     if (auto* param = dynamic_cast<juce::AudioParameterChoice*> (proc.apvts.getParameter (paramId)))
         c->box.addItemList (param->choices, 1);
     c->box.setTooltip (tip);
@@ -280,11 +444,180 @@ VoxChainEditor::Section& VoxChainEditor::section (const juce::String& title, juc
 
 int VoxChainEditor::sectionWidth (const Section& s) const
 {
-    int top = 14 + (int) s.title.length() * 9 + 10;   // title text
-    if (s.power != nullptr) top += 40;
-    for (auto* c : s.top) top += (dynamic_cast<juce::ComboBox*> (c) != nullptr ? 92 : 60) + 4;
-    const int body = (int) s.knobs.size() * kCellW + (s.meters.empty() ? 0 : 8 + (int) s.meters.size() * (kMeterW + 6));
-    return juce::jmax (top, body + 16);
+    int top = 26 + (int) s.title.length() * 9 + 12;   // badge
+    if (s.power != nullptr) top += 50;
+    top += (int) s.topButtons.size() * 70;
+    for (auto* c : s.top) top += c->width + 6;
+    int body = (int) s.knobs.size() * kCellW;
+    if (! s.side.empty()) body += kSideW;
+    if (! s.meters.empty()) body += 10 + (int) s.meters.size() * (kLadderW + 6);
+    if (s.vu) body += 2 * kVuW + 10;
+    return juce::jmax (top, body + 24);
+}
+
+juce::Rectangle<int> VoxChainEditor::meterArea (const Section& s) const
+{
+    auto r = s.area.reduced (12).withTrimmedTop (kTitleH + 4);
+    return r.removeFromRight ((int) s.meters.size() * (kLadderW + 6));
+}
+
+juce::Rectangle<int> VoxChainEditor::vuArea (const Section& s) const
+{
+    auto r = s.area.reduced (12).withTrimmedTop (kTitleH + 6).withTrimmedBottom (6);
+    return r.removeFromLeft (2 * kVuW + 6);
+}
+
+void VoxChainEditor::layoutSection (Section& s)
+{
+    // title line: badge on the left; on button, other buttons and choices on the right
+    auto title = s.area.reduced (12, 0).withTrimmedTop (9).withHeight (22);
+    for (auto it = s.top.rbegin(); it != s.top.rend(); ++it)
+    {
+        (*it)->box.setBounds (title.removeFromRight ((*it)->width));
+        title.removeFromRight (6);
+    }
+    for (auto it = s.topButtons.rbegin(); it != s.topButtons.rend(); ++it)
+    {
+        (*it)->setBounds (title.removeFromRight (64));
+        title.removeFromRight (6);
+    }
+    if (s.power != nullptr)
+        s.power->button.setBounds (title.removeFromRight (46));
+
+    auto body = s.area.reduced (12).withTrimmedTop (kTitleH + 2);
+    if (! s.meters.empty()) body.removeFromRight ((int) s.meters.size() * (kLadderW + 6) + 6);
+    if (s.vu) body.removeFromLeft (2 * kVuW + 10);
+    if (! s.side.empty())
+    {
+        auto col = body.removeFromLeft (kSideW).withTrimmedRight (12);
+        const int each = col.getHeight() / (int) s.side.size();
+        for (auto& sc : s.side)
+        {
+            auto cell = col.removeFromTop (each);
+            sc.second->box.setBounds (cell.withSizeKeepingCentre (cell.getWidth(), 24).translated (0, 8));
+        }
+    }
+    // knobs, centred in what is left
+    const int kw = (int) s.knobs.size() * kCellW;
+    body = body.withSizeKeepingCentre (juce::jmin (body.getWidth(), kw), body.getHeight());
+    for (auto* k : s.knobs)
+    {
+        auto cell = body.removeFromLeft (kCellW);
+        k->label.setBounds (cell.removeFromTop (16));
+        k->slider.setBounds (cell.withTrimmedTop (2));
+    }
+}
+
+void VoxChainEditor::resized()
+{
+    auto area = getLocalBounds().reduced (14);
+    auto header = area.removeFromTop (46);
+    presetBox.setBounds (header.removeFromRight (230).withSizeKeepingCentre (230, 28));
+    area.removeFromTop (4);
+
+    const int gap = 10, rows = (int) rowStarts.size();
+    const int rowH = (area.getHeight() - gap * (rows - 1)) / rows;
+    for (int r = 0; r < rows; ++r)
+    {
+        const size_t from = rowStarts[(size_t) r], to = r + 1 < rows ? rowStarts[(size_t) r + 1] : sections.size();
+        auto row = area.removeFromTop (rowH);
+        area.removeFromTop (gap);
+        int natural = 0;
+        for (size_t i = from; i < to; ++i) natural += sectionWidth (sections[i]);
+        const int spare = juce::jmax (0, row.getWidth() - natural - gap * (int) (to - from - 1));
+        for (size_t i = from; i < to; ++i)
+        {
+            // leftover width goes to the bigger modules, so a one-knob module never becomes an empty field
+            const int w = i + 1 == to ? row.getWidth() : sectionWidth (sections[i]) + spare * sectionWidth (sections[i]) / juce::jmax (1, natural);
+            sections[i].area = row.removeFromLeft (w);
+            row.removeFromLeft (gap);
+            layoutSection (sections[i]);
+        }
+    }
+    renderBackdrop();
+}
+
+// Everything that doesn't move, drawn once: the painting (or a night sky without it), the module plates
+// with their screws and badges, the title.
+void VoxChainEditor::renderBackdrop()
+{
+    const int w = getWidth(), h = getHeight();
+    backdrop = juce::Image (juce::Image::RGB, juce::jmax (1, w), juce::jmax (1, h), true);
+    juce::Graphics g (backdrop);
+
+    if (painting.isValid())
+    {
+        // cover the window, keep the top (the skull and the sun) in view
+        const float scale = juce::jmax ((float) w / (float) painting.getWidth(), (float) h / (float) painting.getHeight());
+        const float pw = (float) painting.getWidth() * scale, ph = (float) painting.getHeight() * scale;
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (painting, juce::Rectangle<float> (((float) w - pw) * 0.5f, ((float) h - ph) * 0.25f, pw, ph));
+        g.setColour (juce::Colours::black.withAlpha (0.18f));
+        g.fillAll();
+    }
+    else
+    {
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1d5d66), 0.0f, 0.0f, juce::Colour (0xff050608), 0.0f, (float) h * 0.55f, false));
+        g.fillAll();
+        juce::Random rnd (7);
+        for (int i = 0; i < 260; ++i)
+        {
+            const float x = rnd.nextFloat() * (float) w, y = rnd.nextFloat() * (float) h, s = rnd.nextFloat() * 1.4f + 0.3f;
+            g.setColour (juce::Colours::white.withAlpha (rnd.nextFloat() * 0.6f + 0.2f));
+            g.fillEllipse (x, y, s, s);
+        }
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffff8a5c).withAlpha (0.55f), (float) w * 0.5f, 30.0f,
+                                                 juce::Colour (0x00ff8a5c), (float) w * 0.5f + 160.0f, 30.0f, true));
+        g.fillEllipse ((float) w * 0.5f - 160.0f, -130.0f, 320.0f, 320.0f);
+    }
+
+    // title, painted straight on the artwork
+    g.setFont (juce::Font (juce::FontOptions (30.0f, juce::Font::bold)));
+    engraved (g, "VOXCHAIN", { 18.0f, 12.0f, 220.0f, 36.0f }, juce::Justification::centredLeft, Colours::text);
+    g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
+    engraved (g, "VOCAL CHANNEL STRIP", { 200.0f, 22.0f, 200.0f, 20.0f }, juce::Justification::centredLeft, Colours::clean);
+
+    int screw = 0;
+    for (auto& s : sections)
+    {
+        const auto r = s.area.toFloat();
+        // shadow, then a smoked plate the painting shows through
+        for (int i = 6; i >= 1; --i)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.07f));
+            g.fillRoundedRectangle (r.expanded ((float) i * 0.6f).translated (0.0f, (float) i * 0.7f), 7.0f);
+        }
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xc0181b20), 0.0f, r.getY(), juce::Colour (0xd008090b), 0.0f, r.getBottom(), false));
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.16f));   // bevel: light top edge, dark outline
+        g.drawLine (r.getX() + 6.0f, r.getY() + 0.5f, r.getRight() - 6.0f, r.getY() + 0.5f, 1.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.8f));
+        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        g.setColour (s.colour.withAlpha (0.65f));
+        g.fillRect (r.getX() + 1.0f, r.getY() + 3.0f, 2.0f, r.getHeight() - 6.0f);   // colour edge on the left
+
+        for (auto p : { r.getTopLeft() + juce::Point<float> (7.0f, 7.0f), r.getTopRight() + juce::Point<float> (-7.0f, 7.0f),
+                        r.getBottomLeft() + juce::Point<float> (7.0f, -7.0f), r.getBottomRight() + juce::Point<float> (-7.0f, -7.0f) })
+            drawScrew (g, p, 3.6f, (float) (screw++ * 37 % 180) * 0.0174533f);
+
+        // enamel badge with the module's name
+        g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+        const float bw = (float) s.title.length() * 8.6f + 16.0f;
+        const juce::Rectangle<float> badge (r.getX() + 18.0f, r.getY() + 9.0f, bw, 20.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.6f));
+        g.fillRoundedRectangle (badge.translated (0.0f, 1.5f), 3.0f);
+        g.setGradientFill (juce::ColourGradient (s.colour.brighter (0.25f), 0.0f, badge.getY(), s.colour.darker (0.35f), 0.0f, badge.getBottom(), false));
+        g.fillRoundedRectangle (badge, 3.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.drawHorizontalLine ((int) badge.getY() + 1, badge.getX() + 2.0f, badge.getRight() - 2.0f);
+        g.setColour (juce::Colour (0xff121316));
+        g.drawText (s.title, badge, juce::Justification::centred, false);
+
+        g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+        for (auto& sc : s.side)
+            engraved (g, sc.first, sc.second->box.getBounds().toFloat().translated (0.0f, -17.0f).withHeight (14.0f),
+                      juce::Justification::centredLeft, Colours::text);
+    }
 }
 
 void VoxChainEditor::timerCallback()
@@ -298,147 +631,139 @@ void VoxChainEditor::timerCallback()
         const float fall = i <= mOut ? 1.2f : 0.8f;   // dB per frame: jump up at once, fall back gently
         meterValues[i] = juce::jmax (now[i], meterValues[i] - fall);
     }
+    for (int i = 0; i < 2; ++i)   // VU needles: a little mass, so they swing rather than jump
+        needle[i] += (juce::jmax (-60.0f, meterValues[i]) - needle[i]) * 0.35f;
 
     // dim what is off or has no effect right now
     for (auto& s : sections)
     {
         const bool on = s.power == nullptr || s.power->button.getToggleState();
         for (auto* k : s.knobs) k->slider.setAlpha (on ? 1.0f : 0.4f);
-        for (auto* c : s.top) c->setAlpha (on ? 1.0f : 0.4f);
+        for (auto* c : s.top) c->box.setAlpha (on ? 1.0f : 0.4f);
+        for (auto& sc : s.side) sc.second->box.setAlpha (on ? 1.0f : 0.4f);
+        for (auto* c : s.topButtons) c->setAlpha (on ? 1.0f : 0.5f);
     }
-    const bool synced = delaySync->button.getToggleState();
-    if (synced) delayTime->slider.setAlpha (0.4f); else delayDiv->box.setAlpha (0.4f);
-    if (proc.apvts.getRawParameterValue ("satDrive")->load() < 0.001f) satStyle->box.setAlpha (0.4f);
-    if (proc.apvts.getRawParameterValue ("dblAmount")->load() < 0.001f) dblWidth->slider.setAlpha (0.4f);
+    auto raw = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
+    if (delaySync->button.getToggleState()) delayTime->slider.setAlpha (0.4f); else delayDiv->box.setAlpha (0.4f);
+    if (raw ("satDrive") < 0.001f) satStyle->box.setAlpha (0.4f);
+    if (raw ("dblAmount") < 0.001f) dblWidth->slider.setAlpha (0.4f);
+    if ((int) raw ("harmV2") == 0) harmV2Level->slider.setAlpha (0.4f);
+    if ((int) raw ("harmScale") == 12) harmKey->box.setAlpha (0.4f);   // chromatic: any key
 
     if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
         presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
 
     for (auto& s : sections)
-        if (! s.meters.empty())
+        if (! s.meters.empty() || s.vu)
             repaint (s.area);
 }
 
-void VoxChainEditor::drawMeter (juce::Graphics& g, juce::Rectangle<int> r, int meter, juce::Colour colour)
+void VoxChainEditor::drawLadder (juce::Graphics& g, juce::Rectangle<int> r, int meter, juce::Colour colour)
 {
     static const char* names[kNumMeters] { "IN", "OUT", "LVL", "COMP", "S" };
-    auto label = r.removeFromBottom (14);
-    g.setColour (Colours::dimText);
-    g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
-    g.drawText (names[meter], label.expanded (6, 0), juce::Justification::centred);
+    auto label = r.removeFromBottom (14).toFloat();
+    g.setFont (juce::Font (juce::FontOptions (9.0f, juce::Font::bold)));
+    engraved (g, names[meter], label.expanded (8.0f, 0.0f), juce::Justification::centred, Colours::dimText);
 
-    const auto bar = r.toFloat();
-    g.setColour (Colours::bg);
-    g.fillRoundedRectangle (bar, 3.0f);
+    // a column of LEDs: gain reduction lights from the top down, 0..20 dB
+    auto bar = r.toFloat().reduced (0.0f, 2.0f);
+    g.setColour (Colours::lcd);
+    g.fillRoundedRectangle (bar, 2.5f);
+    g.setColour (juce::Colours::white.withAlpha (0.1f));
+    g.drawRoundedRectangle (bar, 2.5f, 0.8f);
+    const int n = 14;
+    const float seg = (bar.getHeight() - 4.0f) / (float) n;
     const float v = meterValues[meter];
-    if (meter <= mOut)   // level, -60..0 dBFS, grows upwards
+    for (int i = 0; i < n; ++i)
     {
-        const float frac = juce::jlimit (0.0f, 1.0f, (v + 60.0f) / 60.0f);
-        const auto fill = bar.withTop (bar.getBottom() - bar.getHeight() * frac);
-        g.setColour (v > -1.0f ? juce::Colour (0xffff5b5b) : v > -9.0f ? juce::Colour (0xffffd166) : juce::Colour (0xff7bd88f));
-        g.fillRoundedRectangle (fill, 3.0f);
-        for (float db : { -6.0f, -18.0f, -36.0f })   // scale ticks
+        const bool lit = v > (float) i * 20.0f / (float) n + 0.25f;
+        const juce::Rectangle<float> led (bar.getX() + 3.0f, bar.getY() + 2.0f + (float) i * seg + 1.0f, bar.getWidth() - 6.0f, seg - 2.0f);
+        g.setColour (lit ? colour : colour.withAlpha (0.12f));
+        g.fillRoundedRectangle (led, 1.0f);
+    }
+}
+
+void VoxChainEditor::drawVu (juce::Graphics& g, juce::Rectangle<float> r, float db, const juce::String& name)
+{
+    // bezel
+    g.setColour (juce::Colours::black.withAlpha (0.7f));
+    g.fillRoundedRectangle (r.translated (0.0f, 2.0f), 5.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff4a4e55), 0.0f, r.getY(), juce::Colour (0xff15171a), 0.0f, r.getBottom(), false));
+    g.fillRoundedRectangle (r, 5.0f);
+    // face, warm like an old meter lit from behind
+    const auto face = r.reduced (5.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff6e6bc), face.getCentreX(), face.getY(), juce::Colour (0xffcdb47e), face.getCentreX(), face.getBottom(), false));
+    g.fillRoundedRectangle (face, 3.0f);
+
+    const juce::Point<float> pivot (face.getCentreX(), face.getBottom() + face.getHeight() * 0.18f);
+    const float len = face.getHeight() * 0.98f;
+    // like a real meter the scale is not linear in dB: the top end gets the room, the quiet end bunches up
+    auto angleFor = [] (float d)
+    {
+        auto pos = [] (float x) { return std::pow (10.0f, x / 40.0f); };
+        return juce::jmap (pos (juce::jlimit (-40.0f, 3.0f, d)), pos (-40.0f), pos (3.0f), -0.82f, 0.82f);
+    };
+
+    g.saveState();
+    g.reduceClipRegion (face.toNearestInt());
+    // red zone, scale and numbers
+    juce::Path red;
+    red.addCentredArc (pivot.x, pivot.y, len * 0.86f, len * 0.86f, 0.0f, angleFor (-6.0f), angleFor (3.0f), true);
+    g.setColour (juce::Colour (0xffc4302b));
+    g.strokePath (red, juce::PathStrokeType (3.0f));
+    g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::bold)));
+    for (int d : { -40, -30, -20, -15, -10, -6, -3, 0, 3 })
+    {
+        const float a = angleFor ((float) d);
+        const auto p1 = pivot.getPointOnCircumference (len * 0.8f, a), p2 = pivot.getPointOnCircumference (len * 0.9f, a);
+        g.setColour (d > -6 ? juce::Colour (0xffb0201c) : juce::Colour (0xff2a2418));
+        g.drawLine ({ p1, p2 }, 1.2f);
+        if (d == -20 || d == -10 || d == -6 || d == -3 || d == 0 || d == 3)
         {
-            const float y = bar.getBottom() - bar.getHeight() * (db + 60.0f) / 60.0f;
-            g.setColour (Colours::outline);
-            g.drawHorizontalLine ((int) y, bar.getX(), bar.getRight());
+            const auto t = pivot.getPointOnCircumference (len * 0.7f, a);
+            g.drawText (d > 0 ? "+" + juce::String (d) : juce::String (d), juce::Rectangle<float> (20.0f, 10.0f).withCentre (t), juce::Justification::centred, false);
         }
     }
-    else                 // gain reduction, 0..20 dB, grows downwards from the top
-    {
-        const float frac = juce::jlimit (0.0f, 1.0f, v / 20.0f);
-        g.setColour (colour);
-        g.fillRoundedRectangle (bar.withHeight (bar.getHeight() * frac), 3.0f);
-        for (float db : { 3.0f, 6.0f, 10.0f })
-        {
-            const float y = bar.getY() + bar.getHeight() * db / 20.0f;
-            g.setColour (Colours::outline);
-            g.drawHorizontalLine ((int) y, bar.getX(), bar.getRight());
-        }
-    }
+    g.setColour (juce::Colour (0xff2a2418));
+    g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+    g.drawText (name, face.withTrimmedTop (face.getHeight() * 0.5f).withTrimmedBottom (4.0f), juce::Justification::centredBottom, false);
+    // needle
+    const float a = angleFor (db);
+    g.setColour (juce::Colours::black.withAlpha (0.25f));
+    g.drawLine ({ pivot.translated (2.0f, 1.0f), pivot.getPointOnCircumference (len * 0.92f, a).translated (2.0f, 1.0f) }, 1.4f);
+    g.setColour (juce::Colour (0xff1a1410));
+    g.drawLine ({ pivot, pivot.getPointOnCircumference (len * 0.92f, a) }, 1.4f);
+    g.restoreState();
+
+    // glass
+    g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.28f), face.getX(), face.getY(),
+                                             juce::Colours::white.withAlpha (0.0f), face.getX(), face.getCentreY(), false));
+    g.fillRoundedRectangle (face.withHeight (face.getHeight() * 0.45f), 3.0f);
 }
 
 void VoxChainEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (Colours::bg);
-
-    g.setColour (Colours::text);
-    g.setFont (juce::Font (juce::FontOptions (24.0f, juce::Font::bold)));
-    g.drawText ("VOXCHAIN", 18, 12, 160, 30, juce::Justification::centredLeft);
-    g.setColour (Colours::dimText);
-    g.setFont (juce::Font (juce::FontOptions (12.5f)));
-    g.drawText (juce::CharPointer_UTF8 ("vocal channel strip   \xc2\xb7   Low Cut \xe2\x86\x92 Compress \xe2\x86\x92 Warmth \xe2\x86\x92 EQ "
-                                        "\xe2\x86\x92 De-ess \xe2\x86\x92 Double \xe2\x86\x92 Delay \xe2\x86\x92 Reverb"),
-                170, 16, 700, 24, juce::Justification::centredLeft);
+    if (backdrop.isValid())
+        g.drawImageAt (backdrop, 0, 0);
+    else
+        g.fillAll (Colours::bg);
 
     for (auto& s : sections)
     {
-        const auto r = s.area.toFloat();
-        g.setColour (Colours::panel);
-        g.fillRoundedRectangle (r, 8.0f);
-        g.setColour (Colours::outline);
-        g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.0f);
-        g.setColour (s.colour);
-        g.fillRoundedRectangle (r.withHeight (3.0f).reduced (10.0f, 0.0f), 1.5f);
-        g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-        g.drawText (s.title, s.area.getX() + 12, s.area.getY() + 6, 120, kTitleH - 8, juce::Justification::centredLeft);
-
-        auto meters = s.area.reduced (8).withTrimmedTop (kTitleH + 4);
-        meters = meters.removeFromRight ((int) s.meters.size() * (kMeterW + 6));
-        for (int m : s.meters)
-            drawMeter (g, meters.removeFromLeft (kMeterW + 6).withTrimmedRight (6).withTrimmedBottom (4), m, s.colour);
-    }
-}
-
-void VoxChainEditor::resized()
-{
-    auto area = getLocalBounds().reduced (12);
-    auto header = area.removeFromTop (40);
-    presetBox.setBounds (header.removeFromRight (210).reduced (0, 6));
-    area.removeFromTop (6);
-
-    const int gap = 8;
-    const int rowH = (area.getHeight() - gap) / 2;
-    auto layoutRow = [&] (size_t from, size_t to, juce::Rectangle<int> row)
-    {
-        int natural = 0;
-        for (size_t i = from; i < to; ++i) natural += sectionWidth (sections[i]);
-        const int spare = juce::jmax (0, row.getWidth() - natural - gap * (int) (to - from - 1));
-        for (size_t i = from; i < to; ++i)
+        if (! s.meters.empty())
         {
-            auto& s = sections[i];
-            // leftover width goes to the bigger panels: a one-knob panel shouldn't turn into an empty field
-            const int w = i + 1 == to ? row.getWidth() : sectionWidth (s) + spare * sectionWidth (s) / juce::jmax (1, natural);
-            s.area = row.removeFromLeft (w);
-            row.removeFromLeft (gap);
-
-            // title line: on button and choices on the right
-            auto title = s.area.reduced (8, 0).withHeight (kTitleH).withTrimmedTop (6);
-            for (auto it = s.top.rbegin(); it != s.top.rend(); ++it)
-            {
-                const int cw = dynamic_cast<juce::ComboBox*> (*it) != nullptr ? 92 : 60;
-                (*it)->setBounds (title.removeFromRight (cw).reduced (0, 1));
-                title.removeFromRight (4);
-            }
-            if (s.power != nullptr)
-            {
-                s.power->button.setBounds (title.removeFromRight (36).reduced (0, 1));
-            }
-
-            // knobs, centred in what the meters leave
-            auto body = s.area.reduced (8).withTrimmedTop (kTitleH + 2);
-            body.removeFromRight ((int) s.meters.size() * (kMeterW + 6) + (s.meters.empty() ? 0 : 4));
-            const int kw = (int) s.knobs.size() * kCellW;
-            body = body.withSizeKeepingCentre (juce::jmin (body.getWidth(), kw), body.getHeight());
-            for (auto* k : s.knobs)
-            {
-                auto cell = body.removeFromLeft (kCellW);
-                k->label.setBounds (cell.removeFromTop (16));
-                k->slider.setBounds (cell.reduced (2, 0));
-            }
+            auto meters = meterArea (s);
+            for (int m : s.meters)
+                drawLadder (g, meters.removeFromLeft (kLadderW + 6).withTrimmedRight (6).withTrimmedBottom (2), m, s.colour);
         }
-    };
-    layoutRow (0, firstOfRow2, area.removeFromTop (rowH));
-    area.removeFromTop (gap);
-    layoutRow (firstOfRow2, sections.size(), area);
+        if (s.vu)
+        {
+            auto r = vuArea (s).toFloat();
+            const float vh = juce::jmin (r.getHeight(), 92.0f);
+            r = r.withSizeKeepingCentre (r.getWidth(), vh);
+            drawVu (g, r.removeFromLeft ((float) kVuW).reduced (2.0f, 0.0f), needle[0], "IN");
+            r.removeFromLeft (6.0f);
+            drawVu (g, r.removeFromLeft ((float) kVuW).reduced (2.0f, 0.0f), needle[1], "OUT");
+        }
+    }
 }
