@@ -553,8 +553,6 @@ void VoxChainEditor::renderBackdrop()
         const float pw = (float) painting.getWidth() * scale, ph = (float) painting.getHeight() * scale;
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
         g.drawImage (painting, juce::Rectangle<float> (((float) w - pw) * 0.5f, ((float) h - ph) * 0.25f, pw, ph));
-        g.setColour (juce::Colours::black.withAlpha (0.18f));
-        g.fillAll();
     }
     else
     {
@@ -588,7 +586,7 @@ void VoxChainEditor::renderBackdrop()
             g.setColour (juce::Colours::black.withAlpha (0.07f));
             g.fillRoundedRectangle (r.expanded ((float) i * 0.6f).translated (0.0f, (float) i * 0.7f), 7.0f);
         }
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xc0181b20), 0.0f, r.getY(), juce::Colour (0xd008090b), 0.0f, r.getBottom(), false));
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0x8a181b20), 0.0f, r.getY(), juce::Colour (0xa608090b), 0.0f, r.getBottom(), false));
         g.fillRoundedRectangle (r, 6.0f);
         g.setColour (juce::Colours::white.withAlpha (0.16f));   // bevel: light top edge, dark outline
         g.drawLine (r.getX() + 6.0f, r.getY() + 0.5f, r.getRight() - 6.0f, r.getY() + 0.5f, 1.0f);

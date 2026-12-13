@@ -127,6 +127,7 @@ Free and open source under the [GNU AGPLv3](LICENSE): use it, share it, change i
 version, share its source too. The plugins are built with [JUCE](https://juce.com) (AGPLv3). The fonts in the Faces
 skin come with their own free licences (SIL Open Font License, Apache 2.0) in
 [`PedalForge/skins/Faces/fonts`](PedalForge/skins/Faces/fonts).
+The Faces drawings and the painting behind VoxChain ([`VoxChain/art`](VoxChain/art)) are my own artwork.
 
 ## Ideas welcome
 
