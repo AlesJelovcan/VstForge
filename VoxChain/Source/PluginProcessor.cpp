@@ -305,41 +305,38 @@ void VoxChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 }
 
-int VoxChainProcessor::getNumPrograms() { return (int) presets().size(); }
+int VoxChainProcessor::numPresets() { return (int) presets().size(); }
 
-const juce::String VoxChainProcessor::getProgramName (int index)
+juce::String VoxChainProcessor::presetName (int index)
 {
-    if (juce::isPositiveAndBelow (index, (int) presets().size()))
+    if (juce::isPositiveAndBelow (index, numPresets()))
         return presets()[(size_t) index].name;
     return {};
 }
 
-void VoxChainProcessor::setCurrentProgram (int index)
+void VoxChainProcessor::loadPreset (int index)
 {
-    if (! juce::isPositiveAndBelow (index, (int) presets().size()))
+    if (! juce::isPositiveAndBelow (index, numPresets()))
         return;
-    currentProgram = index;
+    apvts.state.setProperty ("preset", index, nullptr);
 
-    // Reset everything to defaults, then apply the preset's values
+    std::map<juce::String, float> target;
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
-            rp->setValueNotifyingHost (rp->getDefaultValue());
-
+            target[rp->getParameterID()] = rp->getDefaultValue();
     for (auto& [id, value] : presets()[(size_t) index].values)
         if (auto* rp = apvts.getParameter (id))
-            rp->setValueNotifyingHost (rp->convertTo0to1 (value));
+            target[rp->getParameterID()] = rp->convertTo0to1 (value);
 
-    // Tell the host the program changed. Otherwise its own program setting keeps the old number, and when it
-    // sends that back (REAPER does) JUCE switches to the old preset again: the knobs snap back.
-    if (juce::MessageManager::existsAndIsCurrentThread())
-        handleAsyncUpdate();
-    else
-        triggerAsyncUpdate();
-}
-
-void VoxChainProcessor::handleAsyncUpdate()
-{
-    updateHostDisplay (juce::AudioProcessorListener::ChangeDetails().withProgramChanged (true));
+    // one gesture per knob, as if turned by hand: the host records it (undo, automation) and keeps its copy in step
+    for (auto& [id, norm] : target)
+        if (auto* rp = apvts.getParameter (id))
+            if (std::abs (rp->getValue() - norm) > 1.0e-6f)
+            {
+                rp->beginChangeGesture();
+                rp->setValueNotifyingHost (norm);
+                rp->endChangeGesture();
+            }
 }
 
 void VoxChainProcessor::getStateInformation (juce::MemoryBlock& destData)

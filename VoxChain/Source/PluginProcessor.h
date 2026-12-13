@@ -4,7 +4,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "VoxEngine.h"
 
-class VoxChainProcessor : public juce::AudioProcessor, private juce::AsyncUpdater
+class VoxChainProcessor : public juce::AudioProcessor
 {
 public:
     VoxChainProcessor();
@@ -24,12 +24,18 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 6.0; }
 
-    // Factory presets
-    int getNumPrograms() override;
-    int getCurrentProgram() override { return currentProgram; }
-    void setCurrentProgram (int index) override;
-    const juce::String getProgramName (int index) override;
+    // The factory presets live in the plugin's own menu, not in the host's program list: a host that keeps its
+    // own program number (REAPER) sends it back and undoes the change. Applied as ordinary knob moves instead.
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return "Default"; }
     void changeProgramName (int, const juce::String&) override {}
+
+    static int numPresets();
+    static juce::String presetName (int index);
+    void loadPreset (int index);
+    int currentPreset() const { return (int) apvts.state.getProperty ("preset", 0); }   // saved with the session
 
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
@@ -40,11 +46,9 @@ public:
 
 private:
     float getParam (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
-    void handleAsyncUpdate() override;
     float getDelayTimeMs();
     vox::Params currentParams();
 
-    int currentProgram = 0;
     vox::Engine engine;
     std::vector<float> monoRight;   // scratch right channel for mono tracks (sized in prepareToPlay)
 

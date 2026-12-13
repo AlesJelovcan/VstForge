@@ -388,10 +388,10 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     }
     deessListen->button.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffd166));
 
-    for (int i = 0; i < proc.getNumPrograms(); ++i)
-        presetBox.addItem (proc.getProgramName (i), i + 1);
-    presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
-    presetBox.onChange = [this] { proc.setCurrentProgram (presetBox.getSelectedId() - 1); };
+    for (int i = 0; i < VoxChainProcessor::numPresets(); ++i)
+        presetBox.addItem (VoxChainProcessor::presetName (i), i + 1);
+    presetBox.setSelectedId (proc.currentPreset() + 1, juce::dontSendNotification);
+    presetBox.onChange = [this] { proc.loadPreset (presetBox.getSelectedId() - 1); };
     presetBox.setTooltip ("Starting points. Every knob can be changed afterwards.");
     presetBox.setColour (juce::ComboBox::textColourId, Colours::harmony);
     addAndMakeVisible (presetBox);
@@ -678,8 +678,8 @@ void VoxChainEditor::timerCallback()
     harmScale->box.setAlpha (keyUsed ? 1.0f : 0.4f);
     if ((int) raw ("harmScale") == 12) harmKey->box.setAlpha (0.4f);   // chromatic: any key
 
-    if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
-        presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
+    if (presetBox.getSelectedId() != proc.currentPreset() + 1)
+        presetBox.setSelectedId (proc.currentPreset() + 1, juce::dontSendNotification);
 
     for (auto& s : sections)
         if (! s.meters.empty() || s.vu || s.noteDisplay)
