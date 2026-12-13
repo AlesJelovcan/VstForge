@@ -5,6 +5,7 @@ namespace
 {
     const juce::StringArray delayDivisions { "1/2", "1/4", "1/4 dotted", "1/8", "1/8 dotted", "1/16" };
     const float divisionBeats[] { 2.0f, 1.0f, 1.5f, 0.5f, 0.75f, 0.25f };
+    const juce::StringArray inputModes { "Mono voice", "Stereo" };
     const juce::StringArray compStyles { "Clean", "Smooth", "Punchy" };
     const juce::StringArray satStyles { "Tape", "Tube" };
     // same lists as PedalForge's harmonizer (PedalParams.h), the engine passes the choice numbers straight through
@@ -154,6 +155,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "reverbType", 1 }, "Reverb Type", reverbTypes, 0));
     add ("reverbPredelay", "Reverb Pre-delay", range (0.0f, 150.0f, 30.0f), 20.0f, "ms");
 
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "input", 1 }, "Input", inputModes, 0));
     add ("output",        "Output",         NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f, "dB");
 
     return { p.begin(), p.end() };
@@ -201,6 +203,7 @@ vox::Params VoxChainProcessor::currentParams()
 {
     auto on = [this] (const char* id) { return getParam (id) > 0.5f; };
     vox::Params p;
+    p.monoInput = (int) getParam ("input") == 0;
     p.hpf = getParam ("hpf");
 
     p.compOn      = on ("compOn");

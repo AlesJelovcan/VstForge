@@ -65,6 +65,7 @@ struct Biquad
 
 struct Params
 {
+    bool monoInput = true;   // fold the input to the middle first (a mic often arrives on one side only)
     float hpf = 80;
 
     bool compOn = true;
@@ -127,7 +128,7 @@ public:
 
     void reset()
     {
-        hpf.reset(); lastHpf = -1;
+        hpf.reset(); lastHpf = -1; envL = envR = 0;
         compEnv = compRms = lvRms = compSlow = lvEnv = lvSlow = 0; compMixS = -1;
         for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
         mudF = presF = airF = -1;
@@ -144,6 +145,8 @@ public:
     // L and R are both valid (a mono host channel is copied into R by the caller)
     void process (float* L, float* R, int n, const Params& p)
     {
+        if (p.monoInput) foldToMono (L, R, n);
+
         float inPeak = 0;
         for (int i = 0; i < n; ++i) inPeak = std::max (inPeak, std::max (std::abs (L[i]), std::abs (R[i])));
         Meters::raise (meters.in, inPeak);
@@ -174,6 +177,21 @@ private:
         }
         float at (int i) const { return from + step * (float) (i + 1); }
     };
+
+    // A voice is one source: put it in the middle. Level-matched whichever way it arrives: L = R gives back the
+    // same signal, a mic on one side only is copied to both sides at its own level (no 6 dB drop).
+    void foldToMono (float* L, float* R, int n)
+    {
+        const float k = 1.0f - std::exp (-1.0f / (0.3f * (float) sr));   // ~300 ms: follows phrases, not waveforms
+        for (int i = 0; i < n; ++i)
+        {
+            envL += (std::abs (L[i]) - envL) * k;
+            envR += (std::abs (R[i]) - envR) * k;
+            const float g = std::max (envL, envR) / (envL + envR + 1.0e-9f);   // 0.5 (both) .. 1 (one side)
+            const float m = (L[i] + R[i]) * std::max (0.5f, g);
+            L[i] = R[i] = m;
+        }
+    }
 
     void lowCut (float* L, float* R, int n, const Params& p)
     {
@@ -460,6 +478,7 @@ private:
     }
 
     double sr = 48000;
+    float envL = 0, envR = 0;
     Biquad hpf; float lastHpf = -1;
     float compEnv = 0, compRms = 0, lvRms = 0, compSlow = 0, makeupGain = -1, compMixS = -1, lvEnv = 0, lvSlow = 0;
     bool satOn = false; double satU[2] {}; float satLp[2] {}, satDc[2] {}, satDriveS = -1;

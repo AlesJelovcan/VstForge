@@ -355,6 +355,8 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     }
     {
         auto& s = section ("OUT", Colours::out);
+        s.top = { choice ("input", 104, "Mono voice: the voice is put in the middle before anything else, so all effects reach "
+                                        "both ears even if the mic arrives on one side only. Stereo: keep a stereo source as it is.") };
         s.knobs = { knob ("output", "Output", "Final level") };
         s.vu = true;
     }

@@ -34,9 +34,10 @@ Podcast / Speech, Dry + Comp.
 | | Feedback / Tone / Mix | Number of repeats / how dark each repeat gets / echo level |
 | Reverb | Type | Plate (classic vocal), Room, Hall, Chamber |
 | | Size / Damping / Width / Mix / Pre-delay | Space size, darkness of the tail, stereo spread, amount, gap before the reverb starts |
-| Out | Output, IN/OUT meters | Final level trim; the needle meters show the level going in and coming out |
+| Out | Input | **Mono voice** (default) puts the voice in the middle first, so every effect reaches both ears even when the mic arrives on one side only. **Stereo** keeps a stereo source as it is |
+| | Output, IN/OUT meters | Final level trim; the needle meters show the level going in and coming out |
 
-Zero latency. Works on mono and stereo tracks.
+Zero latency. Works on mono and stereo tracks, and with a mic that arrives on one side of a stereo track.
 
 ## Build
 

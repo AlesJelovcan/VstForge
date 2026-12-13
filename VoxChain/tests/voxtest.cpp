@@ -16,7 +16,7 @@ constexpr double kSr = 48000;
 static vox::Params plain()
 {
     vox::Params p;
-    p.hpf = 20; p.compOn = false; p.eqOn = false; p.deessOn = false; p.harmOn = false; p.delayOn = false; p.reverbOn = false;
+    p.monoInput = false; p.hpf = 20; p.compOn = false; p.eqOn = false; p.deessOn = false; p.harmOn = false; p.delayOn = false; p.reverbOn = false;
     return p;
 }
 
@@ -173,6 +173,16 @@ int main()
         double l = 0, r = 0;   // one voice only: as loud on the right as on the left
         for (size_t i = 48000; i < s.l.size(); ++i) { l += (double) s.l[i] * s.l[i]; r += (double) s.r[i] * s.r[i]; }
         check (std::abs (10.0 * std::log10 (l / r)) < 0.5, "harmony: a single voice sits in the middle (L/R dB)", 10.0 * std::log10 (l / r));
+    }
+    {
+        // mono voice: a mic on the left only comes out on both sides at its own level; centred stays as is
+        auto p = plain(); p.monoInput = true;
+        vox::Engine e; e.prepare (kSr);
+        auto s = sine (440, 0.3f, 1.0); std::fill (s.r.begin(), s.r.end(), 0.0f); const auto in = s.l;
+        run (e, s, p);
+        const double l = rmsDb (s.l, 24000, 48000) - rmsDb (in, 24000, 48000), r = rmsDb (s.r, 24000, 48000) - rmsDb (in, 24000, 48000);
+        check (std::abs (l) < 0.3 && std::abs (r) < 0.3, "mono voice: left-only mic reaches both sides (dB)", r);
+        check (std::abs (levelChange (p, 440, 0.3f)) < 0.05, "mono voice: centred input unchanged (dB)", levelChange (p, 440, 0.3f));
     }
     {
         // doubler on band-limited noise: level kept, and the two sides become different (wider)
