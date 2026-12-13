@@ -39,6 +39,9 @@ target_sources(VoxChain PRIVATE
     Source/PluginEditor.cpp
 )
 
+# the reverb is PedalForge's (plain C++ headers)
+target_include_directories(VoxChain SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../PedalForge/Source)
+
 target_compile_definitions(VoxChain PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0

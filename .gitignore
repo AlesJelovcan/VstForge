@@ -6,6 +6,7 @@ out/
 # test binaries and renders
 PedalForge/tests/bin/
 PedalForge/tests/renders/
+VoxChain/tests/bin/
 *.raw
 *.o
 # editors / OS

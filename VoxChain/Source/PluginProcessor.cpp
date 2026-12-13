@@ -5,6 +5,7 @@ namespace
 {
     const juce::StringArray delayDivisions { "1/2", "1/4", "1/4 dotted", "1/8", "1/8 dotted", "1/16" };
     const float divisionBeats[] { 2.0f, 1.0f, 1.5f, 0.5f, 0.75f, 0.25f };
+    const juce::StringArray reverbTypes { "Plate", "Room", "Hall", "Chamber" };
 
     struct Preset
     {
@@ -77,6 +78,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     add ("reverbDamping", "Reverb Damping", NormalisableRange<float> (0.0f, 1.0f), 0.5f);
     add ("reverbWidth",   "Reverb Width",   NormalisableRange<float> (0.0f, 1.0f), 1.0f);
     add ("reverbMix",     "Reverb Mix",     NormalisableRange<float> (0.0f, 1.0f), 0.2f);
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "reverbType", 1 }, "Reverb Type", reverbTypes, 0));
+    add ("reverbPredelay", "Reverb Pre-delay", range (0.0f, 150.0f, 30.0f), 20.0f, "ms");
 
     add ("output",        "Output",         NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f, "dB");
 
@@ -101,37 +104,8 @@ bool VoxChainProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 
 void VoxChainProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    sr = sampleRate;
-    const auto numCh = (juce::uint32) juce::jmax (1, getTotalNumOutputChannels());
-    juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) samplesPerBlock, numCh };
-
-    hpf.prepare (spec);
-    hpf.reset();
-    lastHpfFreq = -1.0f;
-
-    compressor.prepare (spec);
-    makeup.prepare (spec);
-    makeup.setRampDurationSeconds (0.05);
-
-    delayLine.setMaximumDelayInSamples ((int) (sampleRate * 2.1) + 8);
-    delayLine.prepare (spec);
-    delayLine.reset();
-    fbLowpassState[0] = fbLowpassState[1] = 0.0f;
-
-    delaySamples.reset (sampleRate, 0.08);
-    delayMix.reset (sampleRate, 0.05);
-    delayFeedback.reset (sampleRate, 0.05);
-    delaySamples.setCurrentAndTargetValue (getDelayTimeMs() * 0.001f * (float) sampleRate);
-    delayMix.setCurrentAndTargetValue (getParam ("delayMix"));
-    delayFeedback.setCurrentAndTargetValue (getParam ("delayFeedback"));
-
-    reverb.prepare (spec);
-    reverb.reset();
-
-    outputGain.prepare (spec);
-    outputGain.setRampDurationSeconds (0.05);
-
-    updateDsp();
+    monoRight.assign ((size_t) juce::jmax (1, samplesPerBlock), 0.0f);
+    engine.prepare (sampleRate);
 }
 
 float VoxChainProcessor::getDelayTimeMs()
@@ -150,98 +124,64 @@ float VoxChainProcessor::getDelayTimeMs()
     return juce::jmin (2000.0f, (float) (60000.0 / bpm) * divisionBeats[div]);
 }
 
-void VoxChainProcessor::updateDsp()
+vox::Params VoxChainProcessor::currentParams()
 {
-    const float hpfFreq = getParam ("hpf");
-    if (std::abs (hpfFreq - lastHpfFreq) > 0.01f)
-    {
-        *hpf.state = *IIRCoefs::makeHighPass (sr, hpfFreq, 0.707f);
-        lastHpfFreq = hpfFreq;
-    }
+    auto on = [this] (const char* id) { return getParam (id) > 0.5f; };
+    vox::Params p;
+    p.hpf = getParam ("hpf");
 
-    compressor.setThreshold (getParam ("compThresh"));
-    compressor.setRatio (getParam ("compRatio"));
-    compressor.setAttack (getParam ("compAttack"));
-    compressor.setRelease (getParam ("compRelease"));
-    makeup.setGainDecibels (getParam ("compMakeup"));
+    p.compOn      = on ("compOn");
+    p.compThresh  = getParam ("compThresh");
+    p.compRatio   = getParam ("compRatio");
+    p.compAttack  = getParam ("compAttack");
+    p.compRelease = getParam ("compRelease");
+    p.compMakeup  = getParam ("compMakeup");
 
-    delaySamples.setTargetValue (juce::jlimit (1.0f, (float) (sr * 2.0), getDelayTimeMs() * 0.001f * (float) sr));
-    delayMix.setTargetValue (getParam ("delayMix"));
-    delayFeedback.setTargetValue (getParam ("delayFeedback"));
+    p.delayOn       = on ("delayOn");
+    p.delayMs       = getDelayTimeMs();
+    p.delayFeedback = getParam ("delayFeedback");
+    p.delayTone     = getParam ("delayTone");
+    p.delayMix      = getParam ("delayMix");
 
-    // Send-style reverb: dry stays mostly intact, wet is blended in
-    const float mix = getParam ("reverbMix");
-    juce::dsp::Reverb::Parameters rp;
-    rp.roomSize   = getParam ("reverbSize");
-    rp.damping    = getParam ("reverbDamping");
-    rp.width      = getParam ("reverbWidth");
-    rp.wetLevel   = mix * 0.5f;
-    rp.dryLevel   = 1.0f - mix * 0.4f;
-    rp.freezeMode = 0.0f;
-    reverb.setParameters (rp);
+    p.reverbOn       = on ("reverbOn");
+    p.reverbType     = (int) getParam ("reverbType");
+    p.reverbSize     = getParam ("reverbSize");
+    p.reverbDamping  = getParam ("reverbDamping");
+    p.reverbWidth    = getParam ("reverbWidth");
+    p.reverbMix      = getParam ("reverbMix");
+    p.reverbPredelay = getParam ("reverbPredelay");
 
-    outputGain.setGainDecibels (getParam ("output"));
+    p.outputDb = getParam ("output");
+    return p;
 }
 
 void VoxChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
 
-    const int numCh = juce::jmin (2, buffer.getNumChannels());
     const int numSamples = buffer.getNumSamples();
     for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
         buffer.clear (ch, 0, numSamples);
+    if (buffer.getNumChannels() == 0 || numSamples == 0)
+        return;
 
-    updateDsp();
-
-    juce::dsp::AudioBlock<float> block (buffer);
-    juce::dsp::ProcessContextReplacing<float> ctx (block);
-
-    // 1. Low cut (removes rumble and mic handling noise)
-    hpf.process (ctx);
-
-    // 2. Compressor + makeup gain
-    if (getParam ("compOn") > 0.5f)
+    const auto params = currentParams();
+    float* L = buffer.getWritePointer (0);
+    if (buffer.getNumChannels() > 1)
     {
-        compressor.process (ctx);
-        makeup.process (ctx);
+        engine.process (L, buffer.getWritePointer (1), numSamples, params);
+        return;
     }
 
-    // 3. Delay with a darkening filter in the feedback path
-    if (getParam ("delayOn") > 0.5f)
+    // mono track: run the stereo chain and fold it back (reverb and doubler keep their body)
+    for (int start = 0; start < numSamples; start += (int) monoRight.size())
     {
-        const float a = std::exp (-juce::MathConstants<float>::twoPi * getParam ("delayTone") / (float) sr);
-        for (int i = 0; i < numSamples; ++i)
-        {
-            const float d  = delaySamples.getNextValue();
-            const float fb = delayFeedback.getNextValue();
-            const float mx = delayMix.getNextValue();
-            for (int ch = 0; ch < numCh; ++ch)
-            {
-                auto* data = buffer.getWritePointer (ch);
-                const float dry = data[i];
-                float wet = delayLine.popSample (ch, d);
-                wet = (1.0f - a) * wet + a * fbLowpassState[ch];
-                fbLowpassState[ch] = wet;
-                delayLine.pushSample (ch, dry + wet * fb);
-                data[i] = dry + wet * mx;
-            }
-        }
+        const int n = juce::jmin ((int) monoRight.size(), numSamples - start);
+        std::copy (L + start, L + start + n, monoRight.data());
+        engine.process (L + start, monoRight.data(), n, params);
+        for (int i = 0; i < n; ++i)
+            L[start + i] = 0.5f * (L[start + i] + monoRight[(size_t) i]);
     }
-    else
-    {
-        // keep smoothers current so re-enabling doesn't jump
-        delaySamples.skip (numSamples);
-        delayMix.skip (numSamples);
-        delayFeedback.skip (numSamples);
-    }
-
-    // 4. Reverb
-    if (getParam ("reverbOn") > 0.5f)
-        reverb.process (ctx);
-
-    // 5. Output
-    outputGain.process (ctx);
 }
 
 int VoxChainProcessor::getNumPrograms() { return (int) presets().size(); }

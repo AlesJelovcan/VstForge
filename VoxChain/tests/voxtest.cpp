@@ -1,0 +1,109 @@
+// VoxChain engine tests: plain g++, no JUCE. Run with tests/run.sh.
+#include "VoxEngine.h"
+#include <cstdio>
+#include <vector>
+
+static int failures = 0;
+static void check (bool ok, const char* what, double value)
+{
+    std::printf ("%s %-48s %.3f\n", ok ? "  ok " : "FAIL ", what, value);
+    if (! ok) ++failures;
+}
+
+constexpr double kSr = 48000;
+
+// everything that colours the sound switched off: what's left should be the input
+static vox::Params plain()
+{
+    vox::Params p;
+    p.hpf = 20; p.compOn = false; p.delayOn = false; p.reverbOn = false;
+    return p;
+}
+
+struct Signal { std::vector<float> l, r; };
+static Signal sine (float hz, float amp, double seconds)
+{
+    Signal s; const int n = (int) (seconds * kSr);
+    s.l.resize ((size_t) n); s.r.resize ((size_t) n);
+    for (int i = 0; i < n; ++i) s.l[(size_t) i] = s.r[(size_t) i] = amp * (float) std::sin (vox::kTwoPiD * hz * i / kSr);
+    return s;
+}
+static void run (vox::Engine& e, Signal& s, const vox::Params& p, int block = 256)
+{
+    for (size_t i = 0; i < s.l.size(); i += (size_t) block)
+    {
+        const int n = (int) std::min ((size_t) block, s.l.size() - i);
+        e.process (s.l.data() + i, s.r.data() + i, n, p);
+    }
+}
+static double rmsDb (const std::vector<float>& x, size_t from, size_t to)
+{
+    double sum = 0; for (size_t i = from; i < to; ++i) sum += (double) x[i] * x[i];
+    return 10.0 * std::log10 (std::max (1e-20, sum / (double) (to - from)));
+}
+static bool finite (const Signal& s)
+{
+    for (size_t i = 0; i < s.l.size(); ++i) if (! std::isfinite (s.l[i]) || ! std::isfinite (s.r[i])) return false;
+    return true;
+}
+static double levelChange (const vox::Params& p, float hz, float amp)
+{
+    vox::Engine e; e.prepare (kSr);
+    auto s = sine (hz, amp, 1.0); const auto in = s.l;
+    run (e, s, p);
+    const size_t a = s.l.size() / 2, b = s.l.size();
+    return rmsDb (s.l, a, b) - rmsDb (in, a, b);
+}
+
+int main()
+{
+    std::printf ("VoxChain engine\n");
+
+    check (std::abs (levelChange (plain(), 1000, 0.3f)) < 0.05, "all off: level unchanged (dB)", levelChange (plain(), 1000, 0.3f));
+    {
+        auto p = plain(); p.hpf = 200;
+        const double lo = levelChange (p, 50, 0.3f), hi = levelChange (p, 2000, 0.3f);
+        check (lo < -20, "low cut 200 Hz removes 50 Hz (dB)", lo);
+        check (std::abs (hi) < 0.1, "low cut 200 Hz keeps 2 kHz (dB)", hi);
+    }
+    {
+        // 4:1 above -18 dB: a -6 dB peak sine comes out near -15 dB peak (+ makeup 0)
+        auto p = plain(); p.compOn = true; p.compThresh = -18; p.compRatio = 4; p.compMakeup = 0;
+        p.compAttack = 5; p.compRelease = 120;
+        const double d = levelChange (p, 1000, 0.5f);
+        check (std::abs (d + 9.0) < 1.5, "compressor 4:1 static curve (dB change, want -9)", d);
+        p.compMakeup = 6;
+        const double d2 = levelChange (p, 1000, 0.5f) - d;
+        check (std::abs (d2 - 6.0) < 0.1, "makeup gain adds 6 dB", d2);
+    }
+    {
+        auto p = plain(); p.delayOn = true; p.delayMs = 100; p.delayFeedback = 0; p.delayMix = 0.5f;
+        vox::Engine e; e.prepare (kSr);
+        Signal s; s.l.assign (9600, 0.0f); s.r = s.l; s.l[0] = s.r[0] = 1.0f;
+        run (e, s, p);
+        const float echo = s.l[4800];
+        check (std::abs (echo - 0.5f * (1.0f - std::exp (-vox::kTwoPi * 5000.0f / 48000.0f))) < 0.05f,
+               "delay: one echo after 100 ms", echo);
+    }
+    for (int type = 0; type < 4; ++type)
+    {
+        auto p = plain(); p.reverbOn = true; p.reverbType = type;
+        vox::Engine e; e.prepare (kSr);
+        auto s = sine (440, 0.3f, 0.5); s.l.resize (s.l.size() + 48000, 0.0f); s.r.resize (s.l.size(), 0.0f);
+        run (e, s, p);
+        const double tail = rmsDb (s.l, 24000 + 4800, 24000 + 9600);
+        char what[64]; std::snprintf (what, sizeof what, "reverb type %d leaves a tail (dB)", type);
+        check (finite (s) && tail > -50 && tail < -6, what, tail);
+    }
+    {
+        vox::Params p;   // defaults: everything on
+        vox::Engine e; e.prepare (kSr);
+        auto s = sine (220, 0.9f, 2.0);
+        run (e, s, p, 61);
+        check (finite (s), "defaults, odd block size: output finite", 1);
+        check (e.meters.in.load() > 0.8f && e.meters.compGr.load() > 1.0f, "meters see input and gain reduction", e.meters.compGr.load());
+    }
+
+    std::printf (failures ? "%d FAILED\n" : "voxtest ok\n", failures);
+    return failures ? 1 : 0;
+}

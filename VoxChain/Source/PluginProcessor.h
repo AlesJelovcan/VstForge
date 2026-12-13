@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
+#include "VoxEngine.h"
 
 class VoxChainProcessor : public juce::AudioProcessor
 {
@@ -35,29 +36,16 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     juce::AudioProcessorValueTreeState apvts;
+    vox::Meters& meters() { return engine.meters; }
 
 private:
     float getParam (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
     float getDelayTimeMs();
-    void updateDsp();
+    vox::Params currentParams();
 
-    double sr = 44100.0;
     int currentProgram = 0;
-
-    using IIR = juce::dsp::IIR::Filter<float>;
-    using IIRCoefs = juce::dsp::IIR::Coefficients<float>;
-    juce::dsp::ProcessorDuplicator<IIR, IIRCoefs> hpf;
-    float lastHpfFreq = -1.0f;
-
-    juce::dsp::Compressor<float> compressor;
-    juce::dsp::Gain<float> makeup;
-
-    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayLine { 48000 };
-    juce::SmoothedValue<float> delaySamples, delayMix, delayFeedback;
-    float fbLowpassState[2] { 0.0f, 0.0f };
-
-    juce::dsp::Reverb reverb;
-    juce::dsp::Gain<float> outputGain;
+    vox::Engine engine;
+    std::vector<float> monoRight;   // scratch right channel for mono tracks (sized in prepareToPlay)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VoxChainProcessor)
 };
