@@ -16,7 +16,7 @@ constexpr double kSr = 48000;
 static vox::Params plain()
 {
     vox::Params p;
-    p.monoInput = false; p.hpf = 20; p.compOn = false; p.eqOn = false; p.deessOn = false; p.harmOn = false; p.delayOn = false; p.reverbOn = false;
+    p.monoInput = false; p.tuneOn = false; p.hpf = 20; p.compOn = false; p.eqOn = false; p.deessOn = false; p.harmOn = false; p.delayOn = false; p.reverbOn = false;
     return p;
 }
 
@@ -148,6 +148,54 @@ int main()
         p.deessRange = 3;
         const double capped = levelChange (p, 8000, 0.3f);
         check (capped > -3.6, "de-esser: Range caps the reduction (dB)", capped);   // split phase: ~0.4 dB over
+    }
+    {
+        // tune: a voice-like tone 40 cents sharp of A3 comes out on A3; an in-tune note keeps its level
+        auto voice = [] (double hz, int n)
+        {
+            Signal s; s.l.resize ((size_t) n);
+            for (int i = 0; i < n; ++i)
+            {
+                double v = 0; for (int h = 1; h <= 5; ++h) v += std::sin (vox::kTwoPiD * hz * h * i / kSr) / h;
+                s.l[(size_t) i] = 0.25f * (float) v;
+            }
+            s.r = s.l; return s;
+        };
+        auto peakHz = [] (const std::vector<float>& x, double lo, double hi)
+        {
+            double best = 0, bestHz = 0;
+            for (double f = lo; f <= hi; f += 0.5)
+            {
+                double re = 0, im = 0;
+                for (size_t i = 48000; i < x.size(); ++i) { re += x[i] * std::cos (vox::kTwoPiD * f * i / kSr); im += x[i] * std::sin (vox::kTwoPiD * f * i / kSr); }
+                if (re * re + im * im > best) { best = re * re + im * im; bestHz = f; }
+            }
+            return bestHz;
+        };
+        auto p = plain(); p.tuneOn = true; p.tuneSpeed = 0; p.tuneAmount = 1; p.harmKey = 0; p.harmScale = 0;
+        {
+            vox::Engine e; e.prepare (kSr);
+            auto s = voice (220.0 * std::pow (2.0, 0.4 / 12.0), 96000);
+            run (e, s, p);
+            const double hz = peakHz (s.l, 210, 235);
+            check (finite (s) && std::abs (hz - 220.0) < 1.5, "tune: 40 cents sharp A3 corrected to 220 Hz", hz);
+        }
+        {
+            vox::Engine e; e.prepare (kSr);
+            auto s = voice (220.0 * std::pow (2.0, -0.3 / 12.0), 96000);
+            p.tuneAmount = 0.5f;
+            run (e, s, p);
+            const double hz = peakHz (s.l, 210, 235), want = 220.0 * std::pow (2.0, -0.15 / 12.0);
+            check (std::abs (hz - want) < 1.5, "tune: Amount 50% corrects half way (Hz)", hz);
+        }
+        {
+            p.tuneAmount = 1;
+            vox::Engine e; e.prepare (kSr);
+            auto s = voice (220.0, 96000); const auto in = s.l;
+            run (e, s, p);
+            const double d = rmsDb (s.l, 48000, 96000) - rmsDb (in, 48000, 96000);
+            check (std::abs (d) < 1.0, "tune: an in-tune note keeps its level (dB)", d);
+        }
     }
     {
         // harmony: an A sung in C major with Voice 1 = +3rd should add a C (a diatonic third, not a C#)

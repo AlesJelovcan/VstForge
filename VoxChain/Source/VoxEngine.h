@@ -68,6 +68,10 @@ struct Params
     bool monoInput = true;   // fold the input to the middle first (a mic often arrives on one side only)
     float hpf = 80;
 
+    bool tuneOn = false;
+    float tuneSpeed = 25, tuneAmount = 1;   // ms to reach the note (0 = robotic), 0..1
+    // tuneKey / tuneScale: the harmony's key and scale are used (one key for both)
+
     bool compOn = true;
     int compStyle = 0;   // Clean | Smooth | Punchy
     float compThresh = -18, compRatio = 4, compAttack = 5, compRelease = 120, compMakeup = 4;
@@ -103,6 +107,7 @@ struct Params
 struct Meters
 {
     std::atomic<float> in { 0 }, out { 0 }, compGr { 0 }, levelGr { 0 }, deessGr { 0 };   // gain reduction in dB
+    std::atomic<float> tuneSung { -1 }, tuneTarget { -1 };   // MIDI pitch heard / note it is tuned to (-1 = none)
 
     static void raise (std::atomic<float>& m, float v) { if (v > m.load (std::memory_order_relaxed)) m.store (v, std::memory_order_relaxed); }
     static float take (std::atomic<float>& m) { return m.exchange (0.0f, std::memory_order_relaxed); }
@@ -121,6 +126,7 @@ public:
         delayR.prepare ((int) (sr * 2.1) + 8);
         reverb.prepare (sr);
         harm.prepare (sr);
+        tracker.prepare (sr); shiftL.prepare (sr); shiftR.prepare (sr);
         pedal::defaultParams (rv);
         pedal::defaultParams (hm);
         reset();
@@ -129,6 +135,7 @@ public:
     void reset()
     {
         hpf.reset(); lastHpf = -1; envL = envR = 0;
+        tuneWasOn = false;
         compEnv = compRms = lvRms = compSlow = lvEnv = lvSlow = 0; compMixS = -1;
         for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
         mudF = presF = airF = -1;
@@ -152,6 +159,8 @@ public:
         Meters::raise (meters.in, inPeak);
 
         lowCut (L, R, n, p);
+        if (p.tuneOn) tune (L, R, n, p);
+        else if (tuneWasOn) { tuneWasOn = false; meters.tuneSung.store (-1); meters.tuneTarget.store (-1); }
         if (p.compOn && p.compLevel > 0.001f) level (L, R, n, p.compLevel);
         if (p.compOn) compress (L, R, n, p); else makeupGain = compMixS = -1;
         if (p.satDrive > 0.001f) warmth (L, R, n, p); else satOn = false;
@@ -197,6 +206,67 @@ private:
     {
         if (std::abs (p.hpf - lastHpf) > 0.01f) { hpf.highPass (p.hpf, 0.707, sr); lastHpf = p.hpf; }
         for (int i = 0; i < n; ++i) { L[i] = hpf.process (L[i], 0); R[i] = hpf.process (R[i], 1); }
+    }
+
+    // nearest note of the scale to a sung pitch (fractional MIDI). Chromatic = nearest semitone.
+    static float nearestNote (float midi, int key, int scale)
+    {
+        if (scale >= 12) return std::round (midi);
+        const auto& sc = pedal::kScales[std::clamp (scale, 0, 11)];
+        const float base = (float) key + 12.0f * std::floor ((midi - (float) key) / 12.0f);
+        float best = midi, dist = 1.0e9f;
+        for (int o = -1; o <= 1; ++o)
+            for (int i = 0; i < sc.size; ++i)
+            {
+                const float c = base + (float) sc.notes[i] + 12.0f * (float) o;
+                if (std::abs (c - midi) < dist) { dist = std::abs (c - midi); best = c; }
+            }
+        return best;
+    }
+
+    // Tune (pitch correction): the tracker hears the sung pitch, the nearest note of the key/scale is the goal,
+    // and the voice is shifted by the difference. Speed = how fast it gets there (0 = instant: the robotic
+    // "hard tune" sound). The shifter's grains are two periods long, so its two taps stay in phase on a sung
+    // note and it adds only a few milliseconds of delay.
+    void tune (float* L, float* R, int n, const Params& p)
+    {
+        if (! tuneWasOn)
+        {
+            tuneWasOn = true; tracker.reset(); shiftL.reset(); shiftR.reset();
+            tuneSemis = tuneGoal = 0; tuneTargetNote = -1; tuneGrain = 400; tuneVoiced = false;
+        }
+        const float k = p.tuneSpeed < 0.5f ? 1.0f : 1.0f - std::exp (-1.0f / (p.tuneSpeed * 0.001f * (float) sr));
+        const float back = 1.0f - std::exp (-1.0f / (0.05f * (float) sr));   // no clear pitch: ease back to as sung
+        for (int i = 0; i < n; ++i)
+        {
+            const float mid = 0.5f * (L[i] + R[i]);
+            if (tracker.push (mid))
+            {
+                tuneVoiced = tracker.voiced;
+                if (tuneVoiced && tracker.period > 8.0f)
+                {
+                    const float sung = tracker.midiExact;
+                    const float want = nearestNote (sung, p.harmKey, p.harmScale);
+                    // hysteresis: stay on the current note unless the new one is clearly closer
+                    if (tuneTargetNote < 0 || std::abs (sung - tuneTargetNote) > std::abs (sung - want) + 0.15f)
+                        tuneTargetNote = want;
+                    tuneGoal = (tuneTargetNote - sung) * p.tuneAmount;
+                    tuneGrain = 2.0f * tracker.period;
+                    meters.tuneSung.store (sung, std::memory_order_relaxed);
+                    meters.tuneTarget.store (tuneTargetNote, std::memory_order_relaxed);
+                }
+                else
+                {
+                    tuneGoal = 0; tuneTargetNote = -1;
+                    meters.tuneSung.store (-1, std::memory_order_relaxed);
+                }
+            }
+            tuneSemis += (tuneGoal - tuneSemis) * (tuneVoiced ? k : back);
+            const float ratio = std::exp2 (tuneSemis / 12.0f);
+            shiftL.push (L[i]); shiftR.push (R[i]);
+            L[i] = shiftL.read (ratio, tuneGrain);
+            R[i] = shiftR.read (ratio, tuneGrain);
+        }
     }
 
     // gain computer in dB: Threshold / Ratio with a soft knee of W dB (W = 0: hard knee). Returns <= 0.
@@ -479,6 +549,9 @@ private:
 
     double sr = 48000;
     float envL = 0, envR = 0;
+    pedal::PitchTracker tracker; pedal::Shifter shiftL, shiftR;
+    bool tuneWasOn = false, tuneVoiced = false;
+    float tuneSemis = 0, tuneGoal = 0, tuneTargetNote = -1, tuneGrain = 400;
     Biquad hpf; float lastHpf = -1;
     float compEnv = 0, compRms = 0, lvRms = 0, compSlow = 0, makeupGain = -1, compMixS = -1, lvEnv = 0, lvSlow = 0;
     bool satOn = false; double satU[2] {}; float satLp[2] {}, satDc[2] {}, satDriveS = -1;

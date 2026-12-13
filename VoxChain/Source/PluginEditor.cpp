@@ -17,7 +17,8 @@ namespace Colours
     const juce::Colour eq       { 0xff4fc3c9 };
     const juce::Colour deess    { 0xffa88bff };
     const juce::Colour harmony  { 0xffe8b84a };
-    const juce::Colour dbl      { 0xffff7ac6 };
+    const juce::Colour tune     { 0xffff9fd0 };
+    const juce::Colour dbl      { 0xff8ee6c9 };
     const juce::Colour delay    { 0xff5aa9ff };
     const juce::Colour reverb   { 0xff5fe06a };
     const juce::Colour out      { 0xffe8e2d4 };
@@ -30,6 +31,7 @@ namespace
     constexpr int kTitleH = 32;
     constexpr int kSideW = 112;     // column of labelled choices
     constexpr int kVuW = 118;
+    constexpr int kNoteW = 116;
     const char* kBipolar = "bipolar";
 
     // a screw head, slot at a fixed angle per screw so they don't all line up
@@ -295,6 +297,18 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     // ---- row 2
     rowStarts.push_back (sections.size());
     {
+        auto& s = section ("TUNE", Colours::tune);
+        s.power = toggle ("tuneOn", "ON", "Pitch correction on/off");
+        harmKey = choice ("harmKey", 52, "The key of the song (used by Tune and Harmony)");
+        harmScale = choice ("harmScale", 150, "The scale of the song. Tune pulls the voice to the nearest note of this scale, and the "
+                                              "harmony voices only sing its notes. Chromatic = every semitone, any key.");
+        s.top = { harmKey, harmScale };
+        s.noteDisplay = true;
+        s.knobs = { knob ("tuneSpeed", "Speed", "How fast the voice is pulled onto the note. 0 = instant: the robotic \"hard tune\" effect. "
+                                                "40-100 ms sounds natural and keeps slides and vibrato."),
+                    knob ("tuneAmount", "Amount", "How much it corrects. 100% = right on the note, lower = just nudges it closer.") };
+    }
+    {
         auto& s = section ("DE-ESS", Colours::deess);
         s.power = toggle ("deessOn", "ON", "De-esser on/off");
         deessListen = toggle ("deessListen", "LISTEN", "Hear only the band the de-esser is watching, to find the harsh S's. Turn off when done!");
@@ -306,10 +320,8 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     }
     {
         auto& s = section ("HARMONY", Colours::harmony);
-        s.power = toggle ("harmOn", "ON", "Harmony on/off");
-        harmKey = choice ("harmKey", 52, "The key of the song");
-        s.top = { harmKey, choice ("harmScale", 150, "The scale of the song. The harmony voices only sing notes of this scale, so "
-                                                     "they stay in tune with the music. Chromatic = fixed intervals, any key.") };
+        harmOn = toggle ("harmOn", "ON", "Harmony on/off. Uses the Key and Scale set in TUNE.");
+        s.power = harmOn;
         harmV2 = choice ("harmV2", 96, "Second harmony voice (sits on the right). Off = only one voice, in the middle.");
         s.side = { { "VOICE 1", choice ("harmV1", 96, "First harmony voice: how far above or below your note, in steps of the scale. With two voices it sits on the left.") },
                    { "VOICE 2", harmV2 } };
@@ -447,7 +459,7 @@ VoxChainEditor::Section& VoxChainEditor::section (const juce::String& title, juc
 
 int VoxChainEditor::sectionWidth (const Section& s) const
 {
-    int top = 26 + (int) s.title.length() * 9 + 12;   // badge
+    int top = 40 + (int) s.title.length() * 9 + 12;   // badge
     if (s.power != nullptr) top += 50;
     top += (int) s.topButtons.size() * 70;
     for (auto* c : s.top) top += c->width + 6;
@@ -455,6 +467,7 @@ int VoxChainEditor::sectionWidth (const Section& s) const
     if (! s.side.empty()) body += kSideW;
     if (! s.meters.empty()) body += 10 + (int) s.meters.size() * (kLadderW + 6);
     if (s.vu) body += 2 * kVuW + 10;
+    if (s.noteDisplay) body += kNoteW + 10;
     return juce::jmax (top, body + 24);
 }
 
@@ -462,6 +475,12 @@ juce::Rectangle<int> VoxChainEditor::meterArea (const Section& s) const
 {
     auto r = s.area.reduced (12).withTrimmedTop (kTitleH + 4);
     return r.removeFromRight ((int) s.meters.size() * (kLadderW + 6));
+}
+
+juce::Rectangle<int> VoxChainEditor::noteArea (const Section& s) const
+{
+    auto r = s.area.reduced (12).withTrimmedTop (kTitleH + 10).withTrimmedBottom (10);
+    return r.removeFromLeft (kNoteW);
 }
 
 juce::Rectangle<int> VoxChainEditor::vuArea (const Section& s) const
@@ -490,6 +509,7 @@ void VoxChainEditor::layoutSection (Section& s)
     auto body = s.area.reduced (12).withTrimmedTop (kTitleH + 2);
     if (! s.meters.empty()) body.removeFromRight ((int) s.meters.size() * (kLadderW + 6) + 6);
     if (s.vu) body.removeFromLeft (2 * kVuW + 10);
+    if (s.noteDisplay) body.removeFromLeft (kNoteW + 10);
     if (! s.side.empty())
     {
         auto col = body.removeFromLeft (kSideW).withTrimmedRight (12);
@@ -632,6 +652,8 @@ void VoxChainEditor::timerCallback()
         const float fall = i <= mOut ? 1.2f : 0.8f;   // dB per frame: jump up at once, fall back gently
         meterValues[i] = juce::jmax (now[i], meterValues[i] - fall);
     }
+    tuneSung = m.tuneSung.load (std::memory_order_relaxed);
+    tuneTarget = m.tuneTarget.load (std::memory_order_relaxed);
     for (int i = 0; i < 2; ++i)   // VU needles: a little mass, so they swing rather than jump
         needle[i] += (juce::jmax (-60.0f, meterValues[i]) - needle[i]) * 0.35f;
 
@@ -650,13 +672,17 @@ void VoxChainEditor::timerCallback()
     if (raw ("dblAmount") < 0.001f) dblWidth->slider.setAlpha (0.4f);
     if ((int) raw ("harmV2") == 0) harmV2Level->slider.setAlpha (0.4f);
     if ((int) raw ("harmV1") == 0 || (int) raw ("harmV2") == 0) harmWidth->slider.setAlpha (0.4f);   // one voice: centred
+    // Key and Scale sit in TUNE but serve Harmony too
+    const bool keyUsed = raw ("tuneOn") > 0.5f || harmOn->button.getToggleState();
+    harmKey->box.setAlpha (keyUsed ? 1.0f : 0.4f);
+    harmScale->box.setAlpha (keyUsed ? 1.0f : 0.4f);
     if ((int) raw ("harmScale") == 12) harmKey->box.setAlpha (0.4f);   // chromatic: any key
 
     if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
         presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
 
     for (auto& s : sections)
-        if (! s.meters.empty() || s.vu)
+        if (! s.meters.empty() || s.vu || s.noteDisplay)
             repaint (s.area);
 }
 
@@ -743,6 +769,46 @@ void VoxChainEditor::drawVu (juce::Graphics& g, juce::Rectangle<float> r, float 
     g.fillRoundedRectangle (face.withHeight (face.getHeight() * 0.45f), 3.0f);
 }
 
+// LCD: the note the voice is tuned to, big, and a bar showing how far off it was sung (-50..+50 cents)
+void VoxChainEditor::drawNoteDisplay (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour colour)
+{
+    g.setColour (Colours::lcd);
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.7f), 0.0f, r.getY(), juce::Colours::transparentBlack, 0.0f, r.getY() + 8.0f, false));
+    g.fillRoundedRectangle (r, 4.0f);
+    g.setColour (juce::Colours::white.withAlpha (0.12f));
+    g.drawRoundedRectangle (r, 4.0f, 1.0f);
+
+    const bool on = proc.apvts.getRawParameterValue ("tuneOn")->load() > 0.5f;
+    const bool heard = on && tuneSung >= 0.0f && tuneTarget >= 0.0f;
+    auto inner = r.reduced (8.0f, 6.0f);
+    auto bar = inner.removeFromBottom (14.0f);
+    static const char* names[12] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const int note = juce::roundToInt (tuneTarget);
+    const juce::String text = ! on ? "OFF" : heard ? juce::String (names[(note % 12 + 12) % 12]) + juce::String (note / 12 - 1) : "--";
+    g.setFont (juce::Font (juce::FontOptions (30.0f, juce::Font::bold)));
+    g.setColour (colour.withAlpha (on ? 0.25f : 0.1f));
+    g.drawText (text, inner.translated (0.0f, 1.0f), juce::Justification::centred, false);
+    g.setColour (on ? colour : colour.withAlpha (0.35f));
+    g.drawText (text, inner, juce::Justification::centred, false);
+
+    // cents bar: centre = in tune; the marker shows how far off the voice was before correction
+    g.setColour (juce::Colours::white.withAlpha (0.15f));
+    g.fillRoundedRectangle (bar.withSizeKeepingCentre (bar.getWidth(), 3.0f), 1.5f);
+    for (float c : { -50.0f, -25.0f, 0.0f, 25.0f, 50.0f })
+    {
+        const float x = bar.getX() + (c + 50.0f) / 100.0f * bar.getWidth();
+        g.fillRect (x - 0.5f, bar.getCentreY() - (c == 0.0f ? 6.0f : 3.0f), 1.0f, c == 0.0f ? 12.0f : 6.0f);
+    }
+    if (heard)
+    {
+        const float cents = juce::jlimit (-50.0f, 50.0f, (tuneSung - tuneTarget) * 100.0f);
+        const float x = bar.getX() + (cents + 50.0f) / 100.0f * bar.getWidth();
+        g.setColour (std::abs (cents) < 10.0f ? Colours::reverb : colour);
+        g.fillEllipse (x - 4.0f, bar.getCentreY() - 4.0f, 8.0f, 8.0f);
+    }
+}
+
 void VoxChainEditor::paint (juce::Graphics& g)
 {
     if (backdrop.isValid())
@@ -758,6 +824,8 @@ void VoxChainEditor::paint (juce::Graphics& g)
             for (int m : s.meters)
                 drawLadder (g, meters.removeFromLeft (kLadderW + 6).withTrimmedRight (6).withTrimmedBottom (2), m, s.colour);
         }
+        if (s.noteDisplay)
+            drawNoteDisplay (g, noteArea (s).toFloat(), s.colour);
         if (s.vu)
         {
             auto r = vuArea (s).toFloat();

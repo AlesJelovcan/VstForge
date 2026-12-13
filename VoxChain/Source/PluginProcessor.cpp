@@ -56,6 +56,11 @@ namespace
             { "Podcast / Speech", { {"hpf", 90}, {"compStyle", 1}, {"compLevel", 0.5f}, {"compThresh", -20}, {"compRatio", 3},
                                {"compMakeup", 5}, {"eqMud", -3}, {"eqPresence", 2}, {"eqAir", 1.5f}, {"deessThresh", -32},
                                {"delayOn", 0}, {"reverbOn", 0} } },
+            { "Hard Tune",   { {"tuneOn", 1}, {"tuneSpeed", 0}, {"compStyle", 2}, {"compThresh", -22}, {"compRatio", 5},
+                               {"compMakeup", 6}, {"eqPresence", 2}, {"eqAir", 3}, {"delaySync", 1}, {"delayDiv", 3},
+                               {"delayFeedback", 0.2f}, {"delayMix", 0.12f}, {"reverbType", 0}, {"reverbMix", 0.15f} } },
+            { "Natural Tune", { {"tuneOn", 1}, {"tuneSpeed", 60}, {"tuneAmount", 0.8f}, {"compStyle", 1}, {"compThresh", -20},
+                               {"compMakeup", 5}, {"eqAir", 2}, {"reverbMix", 0.18f} } },
             { "Dry + Comp",  { {"compOn", 1}, {"delayOn", 0}, {"reverbOn", 0} } },
         };
         return p;
@@ -100,6 +105,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
 
     add ("hpf",          "Low Cut",          range (20.0f, 400.0f, 100.0f), 80.0f, "Hz");
 
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "tuneOn", 1 }, "Tune On", false));
+    add ("tuneSpeed",   "Tune Speed",       range (0.0f, 200.0f, 40.0f), 25.0f, "ms");
+    add ("tuneAmount",  "Tune Amount",      NormalisableRange<float> (0.0f, 1.0f), 1.0f);
+
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "compOn", 1 }, "Comp On", true));
     add ("compThresh",   "Comp Threshold",   NormalisableRange<float> (-60.0f, 0.0f, 0.1f), -18.0f, "dB");
     add ("compRatio",    "Comp Ratio",       range (1.0f, 20.0f, 4.0f), 4.0f, ":1");
@@ -127,8 +136,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "deessListen", 1 }, "De-esser Listen", false));
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "harmOn", 1 }, "Harmony On", false));
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmKey", 1 }, "Harmony Key", harmKeys, 0));
-    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmScale", 1 }, "Harmony Scale", harmScales, 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmKey", 1 }, "Key", harmKeys, 0));
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmScale", 1 }, "Scale", harmScales, 0));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmV1", 1 }, "Harmony Voice 1", harmIntervals, 9));
     add ("harmV1Level", "Harmony Voice 1 Level", NormalisableRange<float> (0.0f, 1.0f), 0.6f);
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmV2", 1 }, "Harmony Voice 2", harmIntervals, 0));
@@ -205,6 +214,10 @@ vox::Params VoxChainProcessor::currentParams()
     vox::Params p;
     p.monoInput = (int) getParam ("input") == 0;
     p.hpf = getParam ("hpf");
+
+    p.tuneOn     = on ("tuneOn");
+    p.tuneSpeed  = getParam ("tuneSpeed");
+    p.tuneAmount = getParam ("tuneAmount");
 
     p.compOn      = on ("compOn");
     p.compThresh  = getParam ("compThresh");

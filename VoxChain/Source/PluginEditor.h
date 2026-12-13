@@ -58,6 +58,7 @@ private:
         std::vector<juce::Component*> topButtons;
         std::vector<int> meters;   // LED ladders (indexes into meterValues)
         bool vu = false;           // needle VU meters for In / Out
+        bool noteDisplay = false;  // Tune: the note it is tuning to, and how far off the voice was
         Toggle* power = nullptr;
         juce::Rectangle<int> area;
     };
@@ -71,6 +72,8 @@ private:
     void renderBackdrop();
     void drawLadder (juce::Graphics&, juce::Rectangle<int>, int meter, juce::Colour);
     void drawVu (juce::Graphics&, juce::Rectangle<float>, float db, const juce::String& name);
+    void drawNoteDisplay (juce::Graphics&, juce::Rectangle<float>, juce::Colour);
+    juce::Rectangle<int> noteArea (const Section&) const;
     juce::Rectangle<int> meterArea (const Section&) const;
     juce::Rectangle<int> vuArea (const Section&) const;
 
@@ -89,10 +92,12 @@ private:
     enum { mIn, mOut, mLevel, mComp, mDeess, kNumMeters };
     float meterValues[kNumMeters] {};
     float needle[2] { -60.0f, -60.0f };   // VU needles, with their own slower ballistics
+    float tuneSung = -1.0f, tuneTarget = -1.0f;
 
     Knob *delayTime = nullptr, *dblWidth = nullptr, *harmV2Level = nullptr, *harmWidth = nullptr;
     Toggle *delaySync = nullptr, *deessListen = nullptr;
-    Choice *delayDiv = nullptr, *satStyle = nullptr, *harmKey = nullptr, *harmV2 = nullptr;
+    Choice *delayDiv = nullptr, *satStyle = nullptr, *harmKey = nullptr, *harmScale = nullptr, *harmV2 = nullptr;
+    Toggle *harmOn = nullptr;
     juce::ComboBox presetBox;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VoxChainEditor)
