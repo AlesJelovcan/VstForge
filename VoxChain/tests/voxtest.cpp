@@ -271,6 +271,93 @@ int main()
         check (std::abs (rmsDb (b, 48000, (size_t) n) - rmsDb (in, 48000, (size_t) n)) < 2.0, "formants: PSOLA keeps the level (dB)", rmsDb (b, 48000, (size_t) n) - rmsDb (in, 48000, (size_t) n));
     }
     {
+        // Follow: a voice sung at A3 follows the other track. Chords C-E-G: the nearest chord note is G3.
+        // Melody: a guide singing D4, the voice sung at 320 Hz is pulled to D4 (293.7 Hz).
+        auto tone = [] (double hz, int n, float amp)
+        {
+            std::vector<float> x ((size_t) n);
+            for (int i = 0; i < n; ++i)
+            {
+                double v = 0; for (int h = 1; h <= 5; ++h) v += std::sin (vox::kTwoPiD * hz * h * i / kSr) / h;
+                x[(size_t) i] = amp * (float) v;
+            }
+            return x;
+        };
+        auto peakHz = [] (const std::vector<float>& x, double lo, double hi)
+        {
+            double best = 0, bestHz = 0;
+            for (double f = lo; f <= hi; f += 0.5)
+            {
+                double re = 0, im = 0;
+                for (size_t i = x.size() / 2; i < x.size(); ++i) { re += x[i] * std::cos (vox::kTwoPiD * f * i / kSr); im += x[i] * std::sin (vox::kTwoPiD * f * i / kSr); }
+                if (re * re + im * im > best) { best = re * re + im * im; bestHz = f; }
+            }
+            return bestHz;
+        };
+        const int n = 96000;
+        auto followRun = [&] (double sungHz, const std::vector<float>& side, int mode, int& maskOut)
+        {
+            auto p = plain(); p.tuneOn = true; p.tuneSpeed = 0; p.tuneFollow = mode; p.harmKey = 0; p.harmScale = 0;
+            vox::Engine e; e.prepare (kSr);
+            Signal s; s.l = tone (sungHz, n, 0.25f); s.r = s.l;
+            for (int i = 0; i < n; i += 256)
+            {
+                const int m = std::min (256, n - i);
+                e.process (s.l.data() + i, s.r.data() + i, m, p, side.data() + i, nullptr);
+            }
+            maskOut = e.meters.followMask.load();
+            return s.l;
+        };
+        std::vector<float> chord ((size_t) n, 0.0f);
+        for (double hz : { 130.81, 164.81, 196.0 })
+        {
+            const auto t = tone (hz, n, 0.1f);
+            for (int i = 0; i < n; ++i) chord[(size_t) i] += t[(size_t) i];
+        }
+        int mask = 0;
+        auto out = followRun (220.0, chord, 2, mask);
+        check (mask == ((1 << 0) | (1 << 4) | (1 << 7)), "follow chords: hears C, E and G (note set)", mask);
+        const double hzC = peakHz (out, 185, 235);
+        check (std::abs (hzC - 196.0) < 1.5, "follow chords: A3 tuned to G3 (196 Hz)", hzC);
+        out = followRun (320.0, tone (293.66, n, 0.2f), 1, mask);
+        check (mask == (1 << 2), "follow melody: hears D (note set)", mask);
+        const double hzM = peakHz (out, 280, 330);
+        check (std::abs (hzM - 293.66) < 1.5, "follow melody: 320 Hz tuned to D4 (293.7 Hz)", hzM);
+        out = followRun (229.0, std::vector<float> ((size_t) n, 0.0f), 2, mask);   // nothing played: key and scale
+        check (std::abs (peakHz (out, 210, 240) - 220.0) < 1.5, "follow: silent track falls back to the key (220 Hz)", peakHz (out, 210, 240));
+    }
+    {
+        // delay beside reverb = delay alone + what the reverb alone adds
+        auto base = plain(); base.delayOn = true; base.reverbOn = true; base.delayMix = 0.4f; base.reverbMix = 0.4f;
+        auto render = [&] (vox::Params p)
+        {
+            vox::Engine e; e.prepare (kSr);
+            Signal s; s.l.assign (48000, 0.0f); for (int i = 0; i < 2400; ++i) s.l[(size_t) i] = 0.3f * (float) std::sin (0.05 * i);
+            s.r = s.l; run (e, s, p); return s;
+        };
+        auto par = base; par.delayIntoReverb = false;
+        auto dOnly = base; dOnly.reverbOn = false;
+        auto rOnly = base; rOnly.delayOn = false;
+        const auto a = render (par), d = render (dOnly), r = render (rOnly), x = render (plain());
+        double err = 0, ref = 0;
+        for (size_t i = 0; i < a.l.size(); ++i)
+        {
+            const double want = d.l[i] + r.l[i] - x.l[i];
+            err += (a.l[i] - want) * (a.l[i] - want); ref += want * want;
+        }
+        check (10.0 * std::log10 (err / ref + 1e-30) < -60.0, "delay beside reverb: = delay + reverb parts (err dB)", 10.0 * std::log10 (err / ref + 1e-30));
+        const auto s = render (base);
+        double diff = 0; for (size_t i = 0; i < a.l.size(); ++i) diff += std::abs (a.l[i] - s.l[i]);
+        check (diff > 1.0, "delay beside reverb: differs from delay into reverb", diff);
+    }
+    {
+        // order switches: with EQ / de-ess first, the sound changes, and stays finite
+        auto p = plain(); p.compOn = true; p.compThresh = -30; p.eqOn = true; p.eqPresence = 8; p.deessOn = true; p.deessThresh = -40;
+        auto q = p; q.eqFirst = true; q.deessFirst = true;
+        const double a = levelChange (p, 3000, 0.3f), b = levelChange (q, 3000, 0.3f);
+        check (std::isfinite (b) && std::abs (a - b) > 0.5, "order: EQ and de-ess before comp sound different (dB)", a - b);
+    }
+    {
         // harmony: an A sung in C major with Voice 1 = +3rd should add a C (a diatonic third, not a C#)
         auto p = plain(); p.harmOn = true; p.harmKey = 0; p.harmScale = 0; p.harmV1 = 9; p.harmV2 = 0;
         vox::Engine e; e.prepare (kSr);

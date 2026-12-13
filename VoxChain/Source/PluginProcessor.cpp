@@ -14,6 +14,7 @@ namespace
         pedal::kParams[pedal::pHmMode].choices, "|", "");
     const juce::StringArray harmIntervals = juce::StringArray::fromTokens (
         pedal::kParams[pedal::pHmV1].choices, "|", "");
+    const juce::StringArray followModes { "Key", "Melody", "Chords" };
     const juce::StringArray reverbTypes { "Plate", "Room", "Hall", "Chamber" };
 
     struct Preset
@@ -108,6 +109,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "tuneOn", 1 }, "Tune On", false));
     add ("tuneSpeed",   "Tune Speed",       range (0.0f, 200.0f, 40.0f), 25.0f, "ms");
     add ("tuneAmount",  "Tune Amount",      NormalisableRange<float> (0.0f, 1.0f), 1.0f);
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "tuneFollow", 1 }, "Tune Follow", followModes, 0));
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "compOn", 1 }, "Comp On", true));
     add ("compThresh",   "Comp Threshold",   NormalisableRange<float> (-60.0f, 0.0f, 0.1f), -18.0f, "dB");
@@ -123,6 +125,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "satStyle", 1 }, "Warmth Style", satStyles, 0));
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "eqOn", 1 }, "EQ On", true));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "eqFirst", 1 }, "EQ Before Comp", false));
     add ("eqMud",       "EQ Mud",           NormalisableRange<float> (-12.0f, 6.0f, 0.1f), 0.0f, "dB");
     add ("eqMudFreq",   "EQ Mud Freq",      range (120.0f, 800.0f, 300.0f), 300.0f, "Hz");
     add ("eqPresence",  "EQ Presence",      NormalisableRange<float> (-6.0f, 12.0f, 0.1f), 0.0f, "dB");
@@ -134,6 +137,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     add ("deessFreq",   "De-esser Freq",      range (3000.0f, 12000.0f, 6500.0f), 6500.0f, "Hz");
     add ("deessRange",  "De-esser Range",     NormalisableRange<float> (0.0f, 20.0f, 0.1f), 10.0f, "dB");
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "deessListen", 1 }, "De-esser Listen", false));
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "deessFirst", 1 }, "De-esser Before Comp", false));
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "harmOn", 1 }, "Harmony On", false));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "harmKey", 1 }, "Key", harmKeys, 0));
@@ -155,6 +159,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     add ("delayFeedback", "Delay Feedback", NormalisableRange<float> (0.0f, 0.95f), 0.3f);
     add ("delayTone",     "Delay Tone",     range (1000.0f, 20000.0f, 5000.0f), 5000.0f, "Hz");
     add ("delayMix",      "Delay Mix",      NormalisableRange<float> (0.0f, 1.0f), 0.15f);
+    p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "delayIntoReverb", 1 }, "Delay Into Reverb", true));
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "reverbOn", 1 }, "Reverb On", true));
     add ("reverbSize",    "Reverb Size",    NormalisableRange<float> (0.0f, 1.0f), 0.6f);
@@ -173,7 +178,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
 VoxChainProcessor::VoxChainProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                        .withInput  ("Follow", juce::AudioChannelSet::stereo(), false)),   // sidechain: the track Tune follows
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
 }
@@ -183,7 +189,14 @@ bool VoxChainProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
     const auto out = layouts.getMainOutputChannelSet();
     if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
         return false;
-    return layouts.getMainInputChannelSet() == out;
+    if (layouts.getMainInputChannelSet() != out)
+        return false;
+    if (layouts.inputBuses.size() > 1)
+    {
+        const auto side = layouts.getChannelSet (true, 1);
+        return side.isDisabled() || side == juce::AudioChannelSet::mono() || side == juce::AudioChannelSet::stereo();
+    }
+    return true;
 }
 
 void VoxChainProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -218,6 +231,7 @@ vox::Params VoxChainProcessor::currentParams()
     p.tuneOn     = on ("tuneOn");
     p.tuneSpeed  = getParam ("tuneSpeed");
     p.tuneAmount = getParam ("tuneAmount");
+    p.tuneFollow = (int) getParam ("tuneFollow");
 
     p.compOn      = on ("compOn");
     p.compThresh  = getParam ("compThresh");
@@ -233,6 +247,7 @@ vox::Params VoxChainProcessor::currentParams()
     p.satStyle = (int) getParam ("satStyle");
 
     p.eqOn       = on ("eqOn");
+    p.eqFirst    = on ("eqFirst");
     p.eqMud      = getParam ("eqMud");
     p.eqMudFreq  = getParam ("eqMudFreq");
     p.eqPresence = getParam ("eqPresence");
@@ -241,6 +256,7 @@ vox::Params VoxChainProcessor::currentParams()
 
     p.deessOn     = on ("deessOn");
     p.deessListen = on ("deessListen");
+    p.deessFirst  = on ("deessFirst");
     p.deessThresh = getParam ("deessThresh");
     p.deessFreq   = getParam ("deessFreq");
     p.deessRange  = getParam ("deessRange");
@@ -263,6 +279,7 @@ vox::Params VoxChainProcessor::currentParams()
     p.delayFeedback = getParam ("delayFeedback");
     p.delayTone     = getParam ("delayTone");
     p.delayMix      = getParam ("delayMix");
+    p.delayIntoReverb = on ("delayIntoReverb");
 
     p.reverbOn       = on ("reverbOn");
     p.reverbType     = (int) getParam ("reverbType");
@@ -281,16 +298,25 @@ void VoxChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     juce::ScopedNoDenormals noDenormals;
 
     const int numSamples = buffer.getNumSamples();
-    for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
-        buffer.clear (ch, 0, numSamples);
-    if (buffer.getNumChannels() == 0 || numSamples == 0)
+    auto main = getBusBuffer (buffer, false, 0);   // main output (shares channels with the main input)
+    if (main.getNumChannels() == 0 || numSamples == 0)
         return;
 
-    const auto params = currentParams();
-    float* L = buffer.getWritePointer (0);
-    if (buffer.getNumChannels() > 1)
+    // the track to follow (sidechain), if the host connected one
+    const float* sideL = nullptr;
+    const float* sideR = nullptr;
+    if (getBusCount (true) > 1 && getBus (true, 1)->isEnabled())
     {
-        engine.process (L, buffer.getWritePointer (1), numSamples, params);
+        auto side = getBusBuffer (buffer, true, 1);
+        if (side.getNumChannels() > 0) sideL = side.getReadPointer (0);
+        if (side.getNumChannels() > 1) sideR = side.getReadPointer (1);
+    }
+
+    const auto params = currentParams();
+    float* L = main.getWritePointer (0);
+    if (main.getNumChannels() > 1)
+    {
+        engine.process (L, main.getWritePointer (1), numSamples, params, sideL, sideR);
         return;
     }
 
@@ -299,7 +325,8 @@ void VoxChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         const int n = juce::jmin ((int) monoRight.size(), numSamples - start);
         std::copy (L + start, L + start + n, monoRight.data());
-        engine.process (L + start, monoRight.data(), n, params);
+        engine.process (L + start, monoRight.data(), n, params,
+                        sideL != nullptr ? sideL + start : nullptr, sideR != nullptr ? sideR + start : nullptr);
         for (int i = 0; i < n; ++i)
             L[start + i] = 0.5f * (L[start + i] + monoRight[(size_t) i]);
     }

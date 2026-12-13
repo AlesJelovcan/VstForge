@@ -259,6 +259,22 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
         s.knobs = { knob ("hpf", "Low Cut", "Removes rumble, handling noise and breath pops below this frequency. 80-120 Hz suits most voices.") };
     }
     {
+        auto& s = section ("TUNE", Colours::tune);
+        s.power = toggle ("tuneOn", "ON", "Pitch correction on/off");
+        harmKey = choice ("harmKey", 52, "The key of the song (used by Tune and Harmony)");
+        harmScale = choice ("harmScale", 150, "The scale of the song. Tune pulls the voice to the nearest note of this scale, and the "
+                                              "harmony voices only sing its notes. Chromatic = every semitone, any key.");
+        s.top = { harmKey, harmScale,
+                  choice ("tuneFollow", 80, "What to tune to. Key: the notes of the Key and Scale. Melody / Chords: the notes another "
+                                            "track plays, sent to VoxChain's second input (in REAPER: plugin pins 3/4, then a send "
+                                            "from that track to channels 3/4). Melody follows one note (a guide vocal, a lead line), "
+                                            "Chords follows the notes of a guitar or keys part. Until that track plays, Key and Scale count.") };
+        s.noteDisplay = true;
+        s.knobs = { knob ("tuneSpeed", "Speed", "How fast the voice is pulled onto the note. 0 = instant: the robotic \"hard tune\" effect. "
+                                                "40-100 ms sounds natural and keeps slides and vibrato."),
+                    knob ("tuneAmount", "Amount", "How much it corrects. 100% = right on the note, lower = just nudges it closer.") };
+    }
+    {
         auto& s = section ("COMPRESS", Colours::comp);
         s.power = toggle ("compOn", "ON", "Compressor on/off (the Leveler too)");
         s.top = { choice ("compStyle", 92, "Clean: neutral and precise. Smooth: gentle, slow to let go, very natural on vocals. "
@@ -281,9 +297,14 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
         s.knobs = { knob ("satDrive", "Warmth", "Saturation, like recording through tape or a tube preamp. Quiet parts keep their "
                                                 "level, loud parts get rounded and thicker. 0 = off.") };
     }
+
+    // ---- row 2
+    rowStarts.push_back (sections.size());
     {
         auto& s = section ("EQ", Colours::eq);
         s.power = toggle ("eqOn", "ON", "EQ on/off");
+        s.topButtons = { &toggle ("eqFirst", "BEFORE COMP", "Put the EQ before the compressor instead of after it. Before: the compressor "
+                                                            "reacts less to boom and harsh peaks you cut. After (normal): your EQ moves stay exactly as set.")->button };
         s.knobs = { knob ("eqMud", "Mud", "Cut here if the voice sounds boxy or muddy, boost a little for warmth."),
                     knob ("eqMudFreq", "Mud Freq", "Where the mud is: usually 200-500 Hz."),
                     knob ("eqPresence", "Presence", "Brings the voice forward in the mix (clarity, words easier to understand)."),
@@ -293,26 +314,13 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
             if (k->slider.getMinimum() < 0.0)
                 k->slider.getProperties().set (kBipolar, true);
     }
-
-    // ---- row 2
-    rowStarts.push_back (sections.size());
-    {
-        auto& s = section ("TUNE", Colours::tune);
-        s.power = toggle ("tuneOn", "ON", "Pitch correction on/off");
-        harmKey = choice ("harmKey", 52, "The key of the song (used by Tune and Harmony)");
-        harmScale = choice ("harmScale", 150, "The scale of the song. Tune pulls the voice to the nearest note of this scale, and the "
-                                              "harmony voices only sing its notes. Chromatic = every semitone, any key.");
-        s.top = { harmKey, harmScale };
-        s.noteDisplay = true;
-        s.knobs = { knob ("tuneSpeed", "Speed", "How fast the voice is pulled onto the note. 0 = instant: the robotic \"hard tune\" effect. "
-                                                "40-100 ms sounds natural and keeps slides and vibrato."),
-                    knob ("tuneAmount", "Amount", "How much it corrects. 100% = right on the note, lower = just nudges it closer.") };
-    }
     {
         auto& s = section ("DE-ESS", Colours::deess);
         s.power = toggle ("deessOn", "ON", "De-esser on/off");
         deessListen = toggle ("deessListen", "LISTEN", "Hear only the band the de-esser is watching, to find the harsh S's. Turn off when done!");
-        s.topButtons = { &deessListen->button };
+        s.topButtons = { &deessListen->button,
+                         &toggle ("deessFirst", "BEFORE COMP", "Put the de-esser before the compressor instead of after the EQ. Before is gentler, "
+                                                               "and the compressor won't bring the S's back up.")->button };
         s.knobs = { knob ("deessThresh", "Threshold", "Lower until the S's are tamed but the voice doesn't lisp. Watch the meter: a few dB on each S is right."),
                     knob ("deessFreq", "Freq", "Where the harsh S's are: 5-8 kHz for most voices, higher for bright ones."),
                     knob ("deessRange", "Range", "The most it will ever turn the S's down.") };
@@ -346,7 +354,9 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
         s.power = toggle ("delayOn", "ON", "Delay on/off");
         delaySync = toggle ("delaySync", "SYNC", "Lock the echoes to the song tempo");
         delayDiv = choice ("delayDiv", 92, "Echo spacing in notes (when Sync is on)");
-        s.topButtons = { &delaySync->button };
+        s.topButtons = { &delaySync->button,
+                         &toggle ("delayIntoReverb", "INTO REVERB", "On (normal): the echoes go through the reverb too. Off: delay and "
+                                                                    "reverb side by side, both on the dry voice. Clearer echoes.")->button };
         s.top = { delayDiv };
         delayTime = knob ("delayTime", "Time", "Echo time in milliseconds (when Sync is off). About 100 ms = slapback.");
         s.knobs = { delayTime,
@@ -396,7 +406,7 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     presetBox.setColour (juce::ComboBox::textColourId, Colours::harmony);
     addAndMakeVisible (presetBox);
 
-    setSize (1180, 660);
+    setSize (1320, 660);
     startTimerHz (30);
 }
 
@@ -457,11 +467,19 @@ VoxChainEditor::Section& VoxChainEditor::section (const juce::String& title, juc
     return sections.back();
 }
 
+// LED buttons grow with their text (ON / SYNC are 64 wide, BEFORE COMP more)
+static int buttonWidth (const juce::Component* c)
+{
+    if (auto* b = dynamic_cast<const juce::TextButton*> (c))
+        return juce::jmax (64, b->getButtonText().length() * 8 + 16);
+    return 64;
+}
+
 int VoxChainEditor::sectionWidth (const Section& s) const
 {
     int top = 40 + (int) s.title.length() * 9 + 12;   // badge
     if (s.power != nullptr) top += 50;
-    top += (int) s.topButtons.size() * 70;
+    for (auto* b : s.topButtons) top += buttonWidth (b) + 6;
     for (auto* c : s.top) top += c->width + 6;
     int body = (int) s.knobs.size() * kCellW;
     if (! s.side.empty()) body += kSideW;
@@ -500,7 +518,7 @@ void VoxChainEditor::layoutSection (Section& s)
     }
     for (auto it = s.topButtons.rbegin(); it != s.topButtons.rend(); ++it)
     {
-        (*it)->setBounds (title.removeFromRight (64));
+        (*it)->setBounds (title.removeFromRight (buttonWidth (*it)));
         title.removeFromRight (6);
     }
     if (s.power != nullptr)
@@ -783,6 +801,19 @@ void VoxChainEditor::drawNoteDisplay (juce::Graphics& g, juce::Rectangle<float> 
     const bool heard = on && tuneSung >= 0.0f && tuneTarget >= 0.0f;
     auto inner = r.reduced (8.0f, 6.0f);
     auto bar = inner.removeFromBottom (14.0f);
+    const int follow = on ? (int) proc.apvts.getRawParameterValue ("tuneFollow")->load() : 0;
+    if (follow > 0)
+    {
+        // the notes heard on the other track (or a hint when nothing arrives)
+        static const char* pcs[12] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        const int mask = proc.meters().followMask.load (std::memory_order_relaxed);
+        juce::String heardNotes;
+        for (int pc = 0; pc < 12; ++pc)
+            if (mask & (1 << pc)) heardNotes << (heardNotes.isEmpty() ? "" : " ") << pcs[pc];
+        g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+        g.setColour (colour.withAlpha (heardNotes.isEmpty() ? 0.5f : 0.9f));
+        g.drawText (heardNotes.isEmpty() ? "NO TRACK HEARD" : heardNotes, inner.removeFromTop (12.0f), juce::Justification::centred, false);
+    }
     static const char* names[12] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     const int note = juce::roundToInt (tuneTarget);
     const juce::String text = ! on ? "OFF" : heard ? juce::String (names[(note % 12 + 12) % 12]) + juce::String (note / 12 - 1) : "--";

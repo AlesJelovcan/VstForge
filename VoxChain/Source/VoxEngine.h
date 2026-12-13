@@ -70,6 +70,7 @@ struct Params
 
     bool tuneOn = false;
     float tuneSpeed = 25, tuneAmount = 1;   // ms to reach the note (0 = robotic), 0..1
+    int tuneFollow = 0;   // notes to tune to: 0 = key & scale, 1 = the other track's melody, 2 = its chords
     // tuneKey / tuneScale: the harmony's key and scale are used (one key for both)
 
     bool compOn = true;
@@ -83,7 +84,8 @@ struct Params
     bool eqOn = true;
     float eqMud = 0, eqMudFreq = 300, eqPresence = 0, eqPresFreq = 3000, eqAir = 0;   // dB, Hz
 
-    bool deessOn = true, deessListen = false;
+    bool eqFirst = false;      // EQ before the compressor (normally after)
+    bool deessOn = true, deessListen = false, deessFirst = false;   // de-ess before the compressor
     float deessThresh = -30, deessFreq = 6500, deessRange = 10;   // dB, Hz, dB
 
     bool harmOn = false;
@@ -95,6 +97,7 @@ struct Params
 
     bool delayOn = true;
     float delayMs = 250, delayFeedback = 0.3f, delayTone = 5000, delayMix = 0.15f;
+    bool delayIntoReverb = true;   // echoes go through the reverb; off = delay and reverb side by side
 
     bool reverbOn = true;
     int reverbType = 0;   // Plate | Room | Hall | Chamber
@@ -108,9 +111,102 @@ struct Meters
 {
     std::atomic<float> in { 0 }, out { 0 }, compGr { 0 }, levelGr { 0 }, deessGr { 0 };   // gain reduction in dB
     std::atomic<float> tuneSung { -1 }, tuneTarget { -1 };   // MIDI pitch heard / note it is tuned to (-1 = none)
+    std::atomic<int> followMask { 0 };   // notes heard on the other track (bit 0 = C .. bit 11 = B), 0 = none
 
     static void raise (std::atomic<float>& m, float v) { if (v > m.load (std::memory_order_relaxed)) m.store (v, std::memory_order_relaxed); }
     static float take (std::atomic<float>& m) { return m.exchange (0.0f, std::memory_order_relaxed); }
+};
+
+// Listens to another track (the sidechain) and says which notes it plays, as a set of note names (bit 0 = C).
+// Melody: one note, from a pitch tracker (a guide vocal, a lead line). Chords: a bank of semitone filters
+// from C2 to B5; the strongest notes win, after taking out the overtones of the notes below them.
+// Holds the last notes through silence, so a chord keeps counting while the singer goes on.
+class Follower
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        tracker.prepare (sr);
+        dec = std::max (1, (int) std::lround (sr / 12000.0));
+        const double dsr = sr / dec;
+        aa[0].lowPass (2500.0, 0.54, sr); aa[1].lowPass (2500.0, 1.31, sr);
+        for (int k = 0; k < kNotes; ++k)
+        {
+            const double f = 440.0 * std::pow (2.0, (kLow + k - 69) / 12.0);
+            const double w = kTwoPiD * f / dsr, al = std::sin (w) / (2.0 * 34.0);   // Q 34: a semitone apart = -12 dB
+            bp[k].set (al, 0.0, -al, 1.0 + al, -2.0 * std::cos (w), 1.0 - al);
+        }
+        envK = 1.0f - (float) std::exp (-1.0 / (0.08 * dsr));
+        hop = (int) (0.02 * dsr);
+        reset();
+    }
+    void reset()
+    {
+        tracker.reset();
+        aa[0].reset(); aa[1].reset();
+        for (auto& b : bp) b.reset();
+        std::fill (std::begin (env), std::end (env), 0.0f);
+        decCount = hopCount = 0; mask = candidate = 0; candidateCount = 0;
+    }
+    // mode 1 = melody, 2 = chords. Returns the current note set (0 = nothing heard yet).
+    int process (const float* L, const float* R, int n, int mode)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = R != nullptr ? 0.5f * (L[i] + R[i]) : L[i];
+            if (mode == 1)
+            {
+                if (tracker.push (x) && tracker.voiced && tracker.period > 8.0f)
+                    mask = 1 << (((int) std::lround (tracker.midiExact) % 12 + 12) % 12);
+                continue;
+            }
+            const float y = aa[1].process (aa[0].process (x, 0), 0);
+            if (++decCount < dec) continue;
+            decCount = 0;
+            for (int k = 0; k < kNotes; ++k)
+            {
+                const float b = bp[k].process (bp[k].process (y, 0), 1);
+                env[k] += (b * b - env[k]) * envK;
+            }
+            if (++hopCount >= hop) { hopCount = 0; analyse(); }
+        }
+        return mask;
+    }
+private:
+    static constexpr int kLow = 36, kNotes = 48;
+    void analyse()
+    {
+        float chroma[12] {}, top = 0.0f, total = 0.0f;
+        for (int k = 0; k < kNotes; ++k)
+        {
+            float e = env[k];
+            if (k >= 12) e -= 0.5f * env[k - 12];   // octave overtone of the note below
+            if (k >= 19) e -= 0.3f * env[k - 19];   // its fifth overtone
+            if (e > 0.0f) chroma[(kLow + k) % 12] += std::sqrt (e);
+            total += env[k];
+        }
+        if (total < 1.0e-7f) return;   // silence: keep the notes we had
+        for (float v : chroma) top = std::max (top, v);
+        int found = 0;
+        for (int pick = 0; pick < 4; ++pick)
+        {
+            int best = -1;
+            for (int pc = 0; pc < 12; ++pc)
+                if (! (found & (1 << pc)) && chroma[pc] >= 0.45f * top && (best < 0 || chroma[pc] > chroma[best])) best = pc;
+            if (best < 0) break;
+            found |= 1 << best;
+        }
+        // a new chord counts once it has been heard twice in a row (40 ms): passing notes don't flicker it
+        if (found == candidate) { if (++candidateCount >= 2) mask = found; }
+        else { candidate = found; candidateCount = 1; }
+    }
+
+    double sr = 48000;
+    pedal::PitchTracker tracker;
+    Biquad aa[2], bp[kNotes];
+    float env[kNotes] {}, envK = 0.01f;
+    int dec = 4, decCount = 0, hop = 240, hopCount = 0, mask = 0, candidate = 0, candidateCount = 0;
 };
 
 class Engine
@@ -128,6 +224,8 @@ public:
         harm.prepare (sr);
         harm.keepFormants = true;   // a sung harmony keeps the singer's vowel (no chipmunk)
         tracker.prepare (sr); shiftL.prepare (sr); shiftR.prepare (sr);
+        follower.prepare (sr);
+        for (auto* b : { &dryL, &dryR, &wetL, &wetR }) b->assign (kChunk, 0.0f);
         pedal::defaultParams (rv);
         pedal::defaultParams (hm);
         reset();
@@ -136,7 +234,7 @@ public:
     void reset()
     {
         hpf.reset(); lastHpf = -1; envL = envR = 0;
-        tuneWasOn = false;
+        tuneWasOn = false; follower.reset(); followMode = 0;
         compEnv = compRms = lvRms = compSlow = lvEnv = lvSlow = 0; compMixS = -1;
         for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
         mudF = presF = airF = -1;
@@ -150,8 +248,9 @@ public:
         outGain = makeupGain = -1;
     }
 
-    // L and R are both valid (a mono host channel is copied into R by the caller)
-    void process (float* L, float* R, int n, const Params& p)
+    // L and R are both valid (a mono host channel is copied into R by the caller).
+    // sideL / sideR: the other track to follow (sidechain), or null; sideR may be null for a mono sidechain.
+    void process (float* L, float* R, int n, const Params& p, const float* sideL = nullptr, const float* sideR = nullptr)
     {
         if (p.monoInput) foldToMono (L, R, n);
 
@@ -160,17 +259,25 @@ public:
         Meters::raise (meters.in, inPeak);
 
         lowCut (L, R, n, p);
+        follow (sideL, sideR, n, p);
         if (p.tuneOn) tune (L, R, n, p);
         else if (tuneWasOn) { tuneWasOn = false; meters.tuneSung.store (-1); meters.tuneTarget.store (-1); }
+        if (p.deessOn && p.deessFirst) deess (L, R, n, p);
+        if (p.eqOn && p.eqFirst) eq (L, R, n, p);
         if (p.compOn && p.compLevel > 0.001f) level (L, R, n, p.compLevel);
         if (p.compOn) compress (L, R, n, p); else makeupGain = compMixS = -1;
         if (p.satDrive > 0.001f) warmth (L, R, n, p); else satOn = false;
-        if (p.eqOn) eq (L, R, n, p);
-        if (p.deessOn) deess (L, R, n, p);
+        if (p.eqOn && ! p.eqFirst) eq (L, R, n, p);
+        if (p.deessOn && ! p.deessFirst) deess (L, R, n, p);
         if (p.harmOn) harmony (L, R, n, p); else harmWasOn = false;
         if (p.dblAmount > 0.001f) doubler (L, R, n, p); else dblOn = false;
-        if (p.delayOn) delay (L, R, n, p); else delaySamples = -1;
-        reverbStage (L, R, n, p);
+        if (p.delayIntoReverb || ! p.delayOn || ! p.reverbOn)
+        {
+            if (p.delayOn) delay (L, R, n, p); else delaySamples = -1;
+            reverbStage (L, R, n, p);
+        }
+        else
+            delayBesideReverb (L, R, n, p);
         output (L, R, n, p);
     }
 
@@ -207,6 +314,30 @@ private:
     {
         if (std::abs (p.hpf - lastHpf) > 0.01f) { hpf.highPass (p.hpf, 0.707, sr); lastHpf = p.hpf; }
         for (int i = 0; i < n; ++i) { L[i] = hpf.process (L[i], 0); R[i] = hpf.process (R[i], 1); }
+    }
+
+    // the other track's notes (Tune: Follow). Starts fresh whenever the mode changes.
+    void follow (const float* sideL, const float* sideR, int n, const Params& p)
+    {
+        const int mode = (p.tuneOn && sideL != nullptr) ? std::clamp (p.tuneFollow, 0, 2) : 0;
+        if (mode != followMode) { follower.reset(); followMode = mode; followNotes = 0; }
+        if (mode > 0) followNotes = follower.process (sideL, sideR, n, mode);
+        meters.followMask.store (mode > 0 ? followNotes : 0, std::memory_order_relaxed);
+    }
+
+    // nearest note of a set of note names (bit 0 = C) to a sung pitch
+    static float nearestInSet (float midi, int notes)
+    {
+        float best = midi, dist = 1.0e9f;
+        const float base = 12.0f * std::floor (midi / 12.0f);
+        for (int o = -1; o <= 1; ++o)
+            for (int pc = 0; pc < 12; ++pc)
+                if (notes & (1 << pc))
+                {
+                    const float c = base + (float) pc + 12.0f * (float) o;
+                    if (std::abs (c - midi) < dist) { dist = std::abs (c - midi); best = c; }
+                }
+        return best;
     }
 
     // nearest note of the scale to a sung pitch (fractional MIDI). Chromatic = nearest semitone.
@@ -247,9 +378,13 @@ private:
                 if (tuneVoiced && tracker.period > 8.0f)
                 {
                     const float sung = tracker.midiExact;
-                    const float want = nearestNote (sung, p.harmKey, p.harmScale);
+                    // following another track: its notes; until it has played any, the key and scale
+                    const float want = followMode > 0 && followNotes != 0 ? nearestInSet (sung, followNotes)
+                                                                         : nearestNote (sung, p.harmKey, p.harmScale);
                     // hysteresis: stay on the current note unless the new one is clearly closer
-                    if (tuneTargetNote < 0 || std::abs (sung - tuneTargetNote) > std::abs (sung - want) + 0.15f)
+                    const bool targetGone = followMode > 0 && followNotes != 0 && tuneTargetNote >= 0
+                                            && ! (followNotes & (1 << (((int) std::lround (tuneTargetNote)) % 12)));
+                    if (tuneTargetNote < 0 || targetGone || std::abs (sung - tuneTargetNote) > std::abs (sung - want) + 0.15f)
                         tuneTargetNote = want;
                     tuneGoal = (tuneTargetNote - sung) * p.tuneAmount;
                     tuneGrain = 2.0f * tracker.period;
@@ -497,6 +632,26 @@ private:
         }
     }
 
+    // Delay and reverb side by side: both hear the same voice, the echoes stay out of the reverb (clearer).
+    // out = delay's output + what the reverb adds (its output minus its input), in chunks of the scratch size.
+    void delayBesideReverb (float* L, float* R, int n, const Params& p)
+    {
+        for (int start = 0; start < n; start += kChunk)
+        {
+            const int m = std::min (kChunk, n - start);
+            float* l = L + start; float* r = R + start;
+            std::copy (l, l + m, dryL.begin()); std::copy (r, r + m, dryR.begin());
+            std::copy (l, l + m, wetL.begin()); std::copy (r, r + m, wetR.begin());
+            reverbStage (wetL.data(), wetR.data(), m, p);
+            delay (l, r, m, p);
+            for (int i = 0; i < m; ++i)
+            {
+                l[i] += wetL[(size_t) i] - dryL[(size_t) i];
+                r[i] += wetR[(size_t) i] - dryR[(size_t) i];
+            }
+        }
+    }
+
     void delay (float* L, float* R, int n, const Params& p)
     {
         const float target = std::clamp (p.delayMs * 0.001f * (float) sr, 1.0f, (float) sr * 2.0f);
@@ -548,8 +703,11 @@ private:
         Meters::raise (meters.out, peak);
     }
 
+    static constexpr int kChunk = 512;
     double sr = 48000;
     float envL = 0, envR = 0;
+    Follower follower; int followMode = 0, followNotes = 0;
+    std::vector<float> dryL, dryR, wetL, wetR;   // scratch for delay beside reverb
     pedal::PitchTracker tracker; pedal::Shifter shiftL, shiftR;
     bool tuneWasOn = false, tuneVoiced = false;
     float tuneSemis = 0, tuneGoal = 0, tuneTargetNote = -1, tuneGrain = 400;
