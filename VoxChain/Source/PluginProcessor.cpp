@@ -5,6 +5,7 @@ namespace
 {
     const juce::StringArray delayDivisions { "1/2", "1/4", "1/4 dotted", "1/8", "1/8 dotted", "1/16" };
     const float divisionBeats[] { 2.0f, 1.0f, 1.5f, 0.5f, 0.75f, 0.25f };
+    const juce::StringArray compStyles { "Clean", "Smooth", "Punchy" };
     const juce::StringArray reverbTypes { "Plate", "Room", "Hall", "Chamber" };
 
     struct Preset
@@ -64,6 +65,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     add ("compAttack",   "Comp Attack",      range (0.1f, 100.0f, 10.0f), 5.0f, "ms");
     add ("compRelease",  "Comp Release",     range (10.0f, 1000.0f, 150.0f), 120.0f, "ms");
     add ("compMakeup",   "Comp Makeup",      NormalisableRange<float> (0.0f, 24.0f, 0.1f), 4.0f, "dB");
+    p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "compStyle", 1 }, "Comp Style", compStyles, 0));
+    add ("compLevel",    "Leveler",          NormalisableRange<float> (0.0f, 1.0f), 0.0f);
+    add ("compMix",      "Comp Mix",         NormalisableRange<float> (0.0f, 1.0f), 1.0f);
 
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "eqOn", 1 }, "EQ On", true));
     add ("eqMud",       "EQ Mud",           NormalisableRange<float> (-12.0f, 6.0f, 0.1f), 0.0f, "dB");
@@ -149,6 +153,9 @@ vox::Params VoxChainProcessor::currentParams()
     p.compAttack  = getParam ("compAttack");
     p.compRelease = getParam ("compRelease");
     p.compMakeup  = getParam ("compMakeup");
+    p.compStyle   = (int) getParam ("compStyle");
+    p.compLevel   = getParam ("compLevel");
+    p.compMix     = getParam ("compMix");
 
     p.eqOn       = on ("eqOn");
     p.eqMud      = getParam ("eqMud");

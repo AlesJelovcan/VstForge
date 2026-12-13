@@ -76,6 +76,26 @@ int main()
         const double d2 = levelChange (p, 1000, 0.5f) - d;
         check (std::abs (d2 - 6.0) < 0.1, "makeup gain adds 6 dB", d2);
     }
+    for (int style = 0; style < 3; ++style)
+    {
+        auto p = plain(); p.compOn = true; p.compStyle = style; p.compThresh = -18; p.compRatio = 4; p.compMakeup = 0;
+        const double d = levelChange (p, 1000, 0.5f), below = levelChange (p, 1000, 0.03f);
+        char what[80];
+        std::snprintf (what, sizeof what, "comp style %d: -6 dB sine compressed (want ~-9)", style);
+        check (d < -6.5 && d > -10.5, what, d);
+        std::snprintf (what, sizeof what, "comp style %d: -30 dB sine untouched", style);
+        check (std::abs (below) < 0.3, what, below);
+        p.compMix = 0;
+        std::snprintf (what, sizeof what, "comp style %d: Mix 0 = dry", style);
+        check (std::abs (levelChange (p, 1000, 0.5f)) < 0.01, what, levelChange (p, 1000, 0.5f));
+    }
+    {
+        auto p = plain(); p.compOn = true; p.compRatio = 1; p.compMakeup = 0; p.compLevel = 0.6f;
+        const float a = (float) std::sqrt (2.0) * 0.1f;   // -20 dB RMS sine: auto makeup keeps it level
+        const double ref = levelChange (p, 500, a), loud = levelChange (p, 500, a * 4.0f), soft = levelChange (p, 500, a * 0.25f);
+        check (std::abs (ref) < 1.0, "leveler: -20 dB RMS keeps its level", ref);
+        check (loud < ref - 3.0 && soft > ref + 1.0, "leveler: loud down, soft up", loud - soft);
+    }
     {
         auto p = plain(); p.eqOn = true;
         check (std::abs (levelChange (p, 1000, 0.3f)) < 0.01, "EQ on, all flat: unchanged (dB)", levelChange (p, 1000, 0.3f));

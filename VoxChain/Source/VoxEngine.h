@@ -68,7 +68,9 @@ struct Params
     float hpf = 80;
 
     bool compOn = true;
+    int compStyle = 0;   // Clean | Smooth | Punchy
     float compThresh = -18, compRatio = 4, compAttack = 5, compRelease = 120, compMakeup = 4;
+    float compLevel = 0, compMix = 1;   // leveler amount 0..1 (0 = off), parallel mix 0..1
 
     bool eqOn = true;
     float eqMud = 0, eqMudFreq = 300, eqPresence = 0, eqPresFreq = 3000, eqAir = 0;   // dB, Hz
@@ -89,7 +91,7 @@ struct Params
 // Written by the audio thread, read (and cleared) by the editor's meters.
 struct Meters
 {
-    std::atomic<float> in { 0 }, out { 0 }, compGr { 0 }, deessGr { 0 };
+    std::atomic<float> in { 0 }, out { 0 }, compGr { 0 }, levelGr { 0 }, deessGr { 0 };   // gain reduction in dB
 
     static void raise (std::atomic<float>& m, float v) { if (v > m.load (std::memory_order_relaxed)) m.store (v, std::memory_order_relaxed); }
     static float take (std::atomic<float>& m) { return m.exchange (0.0f, std::memory_order_relaxed); }
@@ -113,7 +115,7 @@ public:
     void reset()
     {
         hpf.reset(); lastHpf = -1;
-        compEnv = 0;
+        compEnv = compRms = lvRms = compSlow = lvEnv = lvSlow = 0; compMixS = -1;
         for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
         mudF = presF = airF = -1;
         dsSplit.reset(); dsDetect.reset(); dsFreq = -1; dsEnv = 0;
@@ -131,7 +133,8 @@ public:
         Meters::raise (meters.in, inPeak);
 
         lowCut (L, R, n, p);
-        if (p.compOn) compress (L, R, n, p); else makeupGain = -1;
+        if (p.compOn && p.compLevel > 0.001f) level (L, R, n, p.compLevel);
+        if (p.compOn) compress (L, R, n, p); else makeupGain = compMixS = -1;
         if (p.eqOn) eq (L, R, n, p);
         if (p.deessOn) deess (L, R, n, p);
         if (p.delayOn) delay (L, R, n, p); else delaySamples = -1;
@@ -159,24 +162,81 @@ private:
         for (int i = 0; i < n; ++i) { L[i] = hpf.process (L[i], 0); R[i] = hpf.process (R[i], 1); }
     }
 
-    // Peak detector + hard knee, like the juce::dsp::Compressor it replaces; both channels share one gain
-    // so the voice doesn't wander in the stereo image.
-    void compress (float* L, float* R, int n, const Params& p)
+    // gain computer in dB: Threshold / Ratio with a soft knee of W dB (W = 0: hard knee). Returns <= 0.
+    static float curve (float xDb, float thr, float ratio, float W)
     {
-        const float at = ballistic (p.compAttack, sr), rl = ballistic (p.compRelease, sr);
-        const float thr = dbToGain (p.compThresh), slope = 1.0f / std::max (1.0f, p.compRatio) - 1.0f;
-        const Ramp mk (makeupGain, dbToGain (p.compMakeup), n);
+        const float over = xDb - thr, slope = 1.0f / std::max (1.0f, ratio) - 1.0f;
+        if (2.0f * over <= -W) return 0.0f;
+        if (2.0f * over < W) { const float t = over + 0.5f * W; return slope * t * t / (2.0f * W); }
+        return slope * over;
+    }
+
+    // Leveler (one knob, like an opto "peak reduction"): slow, smooth, evens out whole phrases before the
+    // compressor catches the peaks. Gain is made up automatically for a vocal around -20 dB RMS, so turning
+    // it up changes the dynamics, not the loudness.
+    void level (float* L, float* R, int n, float amount)
+    {
+        const float thr = -14.0f - 26.0f * amount, W = 12.0f, ratio = 3.0f;
+        const float makeup = -curve (-20.0f, thr, ratio, W);
+        const float at = ballistic (10.0f, sr), rl = ballistic (80.0f, sr);
+        const float slowAt = ballistic (40.0f, sr), slowRl = ballistic (1200.0f, sr);
+        const float rmsK = 1.0f - std::exp (-1.0f / (0.02f * (float) sr));   // 20 ms average
         float maxGr = 0;
         for (int i = 0; i < n; ++i)
         {
-            const float x = std::max (std::abs (L[i]), std::abs (R[i]));
-            compEnv = x + (x > compEnv ? at : rl) * (compEnv - x);
-            const float g = compEnv > thr ? std::pow (compEnv / thr, slope) : 1.0f;
-            maxGr = std::max (maxGr, 1.0f - g);
-            const float m = mk.at (i) * g;
+            lvRms += (0.5f * (L[i] * L[i] + R[i] * R[i]) - lvRms) * rmsK;
+            lvEnv = lvRms + (lvRms > lvEnv ? at : rl) * (lvEnv - lvRms);
+            const float gr = curve (10.0f * std::log10 (std::max (lvEnv, 1.0e-12f)), thr, ratio, W);
+            lvSlow = gr + (gr < lvSlow ? slowAt : slowRl) * (lvSlow - gr);
+            const float g = 0.5f * (gr + lvSlow);   // two-stage release: half comes back fast, half slowly
+            maxGr = std::max (maxGr, -g);
+            const float m = dbToGain (g + makeup);
             L[i] *= m; R[i] *= m;
         }
-        Meters::raise (meters.compGr, -gainToDb (1.0f - maxGr));
+        Meters::raise (meters.levelGr, maxGr);
+    }
+
+    // Styles: Clean = peak detector + hard knee (the old juce::dsp::Compressor sound),
+    // Smooth = RMS, wide soft knee, two-stage release (opto-like, gentle on vocals),
+    // Punchy = fast peak detector, small knee, quicker release (FET-like, grabs and lets go).
+    // Both channels share one gain, so the voice doesn't wander in the stereo image.
+    // Mix blends the uncompressed signal back in (parallel compression); Makeup applies to the compressed part.
+    void compress (float* L, float* R, int n, const Params& p)
+    {
+        const int style = std::clamp (p.compStyle, 0, 2);
+        const float atMs = p.compAttack * (style == 2 ? 0.25f : 1.0f), rlMs = p.compRelease * (style == 2 ? 0.7f : 1.0f);
+        const float at = ballistic (atMs, sr), rl = ballistic (rlMs, sr);
+        const float slowAt = ballistic (atMs * 4.0f, sr), slowRl = ballistic (rlMs * 5.0f, sr);
+        const float W = style == 0 ? 0.0f : (style == 1 ? 10.0f : 2.0f);
+        const float rmsK = 1.0f - std::exp (-1.0f / (0.01f * (float) sr));   // 10 ms average
+        const Ramp mk (makeupGain, dbToGain (p.compMakeup), n), mx (compMixS, p.compMix, n);
+        float maxGr = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            float xDb;
+            if (style == 1)
+            {
+                compRms += ((L[i] * L[i] + R[i] * R[i]) - compRms) * rmsK;   // L²+R²: a sine reads at its peak level
+                compEnv = compRms + (compRms > compEnv ? at : rl) * (compEnv - compRms);
+                xDb = 10.0f * std::log10 (std::max (compEnv, 1.0e-12f));
+            }
+            else
+            {
+                const float x = std::max (std::abs (L[i]), std::abs (R[i]));
+                compEnv = x + (x > compEnv ? at : rl) * (compEnv - x);
+                xDb = gainToDb (compEnv);
+            }
+            float gr = curve (xDb, p.compThresh, p.compRatio, W);
+            if (style == 1)
+            {
+                compSlow = gr + (gr < compSlow ? slowAt : slowRl) * (compSlow - gr);
+                gr = 0.5f * (gr + compSlow);
+            }
+            maxGr = std::max (maxGr, -gr);
+            const float m = mx.at (i), wet = mk.at (i) * dbToGain (gr) * m + (1.0f - m);
+            L[i] *= wet; R[i] *= wet;
+        }
+        Meters::raise (meters.compGr, maxGr);
     }
 
     // Mud (bell), Presence (bell), Air (high shelf at 10 kHz). Coefficients follow the knobs through a short
@@ -289,7 +349,7 @@ private:
 
     double sr = 48000;
     Biquad hpf; float lastHpf = -1;
-    float compEnv = 0, makeupGain = -1;
+    float compEnv = 0, compRms = 0, lvRms = 0, compSlow = 0, makeupGain = -1, compMixS = -1, lvEnv = 0, lvSlow = 0;
     Biquad mud, pres, air;
     float mudG = 0, mudF = -1, presG = 0, presF = -1, airG = 0, airF = -1;
     Biquad dsSplit, dsDetect; float dsFreq = -1, dsEnv = 0;
