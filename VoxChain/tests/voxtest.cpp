@@ -150,6 +150,22 @@ int main()
         check (capped > -3.6, "de-esser: Range caps the reduction (dB)", capped);   // split phase: ~0.4 dB over
     }
     {
+        // doubler on band-limited noise: level kept, and the two sides become different (wider)
+        auto p = plain(); p.dblAmount = 1; p.dblWidth = 1;
+        vox::Engine e; e.prepare (kSr);
+        Signal s; s.l.resize (96000); uint32_t r = 7;
+        float lp = 0;
+        for (auto& v : s.l) { r ^= r << 13; r ^= r >> 17; r ^= r << 5; lp += ((float) (int32_t) r / 2147483648.0f * 0.3f - lp) * 0.2f; v = lp; }
+        s.r = s.l; const auto in = s.l;
+        run (e, s, p);
+        const double d = rmsDb (s.l, 48000, 96000) - rmsDb (in, 48000, 96000);
+        check (std::abs (d) < 1.5, "doubler: level kept (dB)", d);
+        double lr = 0, ll = 0, rr = 0;
+        for (size_t i = 48000; i < 96000; ++i) { lr += s.l[i] * s.r[i]; ll += s.l[i] * s.l[i]; rr += s.r[i] * s.r[i]; }
+        const double corr = lr / std::sqrt (ll * rr);
+        check (corr < 0.9 && corr > 0.2, "doubler: wider but still centred (L/R correlation)", corr);
+    }
+    {
         auto p = plain(); p.delayOn = true; p.delayMs = 100; p.delayFeedback = 0; p.delayMix = 0.5f;
         vox::Engine e; e.prepare (kSr);
         Signal s; s.l.assign (9600, 0.0f); s.r = s.l; s.l[0] = s.r[0] = 1.0f;

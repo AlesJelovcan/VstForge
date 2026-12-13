@@ -81,6 +81,8 @@ struct Params
     bool deessOn = true, deessListen = false;
     float deessThresh = -30, deessFreq = 6500, deessRange = 10;   // dB, Hz, dB
 
+    float dblAmount = 0, dblWidth = 0.8f;   // doubler: 0 = off
+
     bool delayOn = true;
     float delayMs = 250, delayFeedback = 0.3f, delayTone = 5000, delayMix = 0.15f;
 
@@ -108,6 +110,7 @@ public:
     void prepare (double sampleRate)
     {
         sr = sampleRate;
+        dblLine.prepare ((int) (sr * 0.05));
         delayL.prepare ((int) (sr * 2.1) + 8);
         delayR.prepare ((int) (sr * 2.1) + 8);
         reverb.prepare (sr);
@@ -122,6 +125,7 @@ public:
         for (auto* b : { &mud, &pres, &air }) { b->reset(); b->ready = false; }
         mudF = presF = airF = -1;
         satOn = false; satDriveS = -1;
+        dblOn = false; dblAmountS = dblWidthS = -1;
         dsSplit.reset(); dsDetect.reset(); dsFreq = -1; dsEnv = 0;
         delayL.clear(); delayR.clear(); fbLp[0] = fbLp[1] = 0;
         delaySamples = dFb = dMix = -1;
@@ -142,6 +146,7 @@ public:
         if (p.satDrive > 0.001f) warmth (L, R, n, p); else satOn = false;
         if (p.eqOn) eq (L, R, n, p);
         if (p.deessOn) deess (L, R, n, p);
+        if (p.dblAmount > 0.001f) doubler (L, R, n, p); else dblOn = false;
         if (p.delayOn) delay (L, R, n, p); else delaySamples = -1;
         reverbStage (L, R, n, p);
         output (L, R, n, p);
@@ -335,6 +340,40 @@ private:
         Meters::raise (meters.deessGr, maxGr);
     }
 
+    // Doubler: two extra "takes" of the voice, each a little late (17 / 26 ms) and drifting slowly in time,
+    // which also bends their pitch by a few cents, like a singer who never sings it exactly the same way twice.
+    // They sit left and right (Width), slightly darker and without the lowest lows, so the lead stays in front.
+    // The total level is kept the same: the more double, the less of the dry centre.
+    void doubler (float* L, float* R, int n, const Params& p)
+    {
+        if (! dblOn)
+        {
+            dblOn = true; dblLine.clear(); dblLp[0] = dblLp[1] = dblHp[0] = dblHp[1] = 0;
+            dblMod[0].init (0x2545F491u); dblMod[1].init (0x9E3779B9u);
+        }
+        const Ramp am (dblAmountS, p.dblAmount, n), wd (dblWidthS, p.dblWidth, n);
+        const float k = (float) sr * 0.001f, inc0 = 0.83f / (float) sr, inc1 = 1.07f / (float) sr;
+        const float lpc = 1.0f - std::exp (-kTwoPi * 7500.0f / (float) sr), hpc = 1.0f - std::exp (-kTwoPi * 160.0f / (float) sr);
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = am.at (i), w = wd.at (i);
+            dblLine.push (0.5f * (L[i] + R[i]));
+            float v[2] { dblLine.read ((17.0f + 1.6f * dblMod[0].next (inc0)) * k),
+                         dblLine.read ((26.0f + 1.9f * dblMod[1].next (inc1)) * k) };
+            for (int j = 0; j < 2; ++j)
+            {
+                dblLp[j] += (v[j] - dblLp[j]) * lpc;
+                dblHp[j] += (dblLp[j] - dblHp[j]) * hpc;
+                v[j] = dblLp[j] - dblHp[j];
+            }
+            // constant-power pan: voice 0 towards the left, voice 1 towards the right; Width 0 = both centred
+            const float ang = (1.0f - w) * 0.25f * kPi, near = std::cos (ang), far = std::sin (ang);
+            const float gv = 0.8f * a, norm = 1.0f / std::sqrt (1.0f + gv * gv);
+            L[i] = (L[i] + gv * (v[0] * near + v[1] * far)) * norm;
+            R[i] = (R[i] + gv * (v[1] * near + v[0] * far)) * norm;
+        }
+    }
+
     void delay (float* L, float* R, int n, const Params& p)
     {
         const float target = std::clamp (p.delayMs * 0.001f * (float) sr, 1.0f, (float) sr * 2.0f);
@@ -393,6 +432,8 @@ private:
     Biquad mud, pres, air;
     float mudG = 0, mudF = -1, presG = 0, presF = -1, airG = 0, airF = -1;
     Biquad dsSplit, dsDetect; float dsFreq = -1, dsEnv = 0;
+    bool dblOn = false; pedal::DelayLine dblLine; pedal::SmoothRandom dblMod[2];
+    float dblLp[2] {}, dblHp[2] {}, dblAmountS = -1, dblWidthS = -1;
     pedal::DelayLine delayL, delayR;
     float fbLp[2] {}, delaySamples = -1, dFb = -1, dMix = -1;
     pedal::Reverb reverb;

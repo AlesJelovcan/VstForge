@@ -86,6 +86,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout VoxChainProcessor::createLay
     add ("deessRange",  "De-esser Range",     NormalisableRange<float> (0.0f, 20.0f, 0.1f), 10.0f, "dB");
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "deessListen", 1 }, "De-esser Listen", false));
 
+    add ("dblAmount",   "Double",           NormalisableRange<float> (0.0f, 1.0f), 0.0f);
+    add ("dblWidth",    "Double Width",     NormalisableRange<float> (0.0f, 1.0f), 0.8f);
+
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "delayOn", 1 }, "Delay On", true));
     p.push_back (std::make_unique<AudioParameterBool> (ParameterID { "delaySync", 1 }, "Delay Sync", true));
     p.push_back (std::make_unique<AudioParameterChoice> (ParameterID { "delayDiv", 1 }, "Delay Division", delayDivisions, 1));
@@ -176,6 +179,9 @@ vox::Params VoxChainProcessor::currentParams()
     p.deessThresh = getParam ("deessThresh");
     p.deessFreq   = getParam ("deessFreq");
     p.deessRange  = getParam ("deessRange");
+
+    p.dblAmount = getParam ("dblAmount");
+    p.dblWidth  = getParam ("dblWidth");
 
     p.delayOn       = on ("delayOn");
     p.delayMs       = getDelayTimeMs();
