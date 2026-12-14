@@ -38,8 +38,9 @@ Piano, organ, strings and choir, generated live (more packs coming). [More](Synt
 
 ## PercForge: drums
 
-MIDI drum synth: generated acoustic (rock, jazz, metal), electronic and horror kits, plus your own samples.
-[More](PercForge/README.md)
+Drums drawn as a real kit (32 pads with rimshots, chokes and more cymbals): generated kits, your own samples and
+multi-hit recordings, a Drum page with attack / hold / decay, punch, EQ and compressor (with a picture of what they
+do), a 6-bus mixer, and a Grooves page for your MIDI files. [More](PercForge/README.md)
 
 ![PercForge](docs/screenshots/percforge.jpg)
 
