@@ -5,7 +5,7 @@
 // One table describes every per-pad control. Order = layout order in the editor.
 namespace perc
 {
-enum Group { gBody, gTone, gNoise, gMotion, gRes, gChar, gOut, gSample, gTrigger, kNumGroups };
+enum Group { gBody, gTone, gNoise, gMotion, gRes, gChar, gOut, gSample, gTrigger, gStrip, gShape, kNumGroups };
 
 struct ParamSpec
 {
@@ -80,8 +80,33 @@ inline const ParamSpec kSpecs[] {
 
     { "note",          "MIDI Note",     0.0f,  127.0f,   0.0f, "",   true,  gTrigger, false },
     { "choke",         "Choke",         0.0f,    4.0f,   0.0f, "",   true,  gTrigger, false },
+
+    // Channel strip: appended after everything else (host parameter order), kept when loading sounds or kits
+    { "eqLow",         "Low",         -12.0f,   12.0f,   0.0f, "dB", false, gStrip, false },
+    { "eqMidFreq",     "Mid Freq",    200.0f, 8000.0f,1000.0f, "Hz", false, gStrip, false },
+    { "eqMid",         "Mid",         -12.0f,   12.0f,   0.0f, "dB", false, gStrip, false },
+    { "eqHigh",        "High",        -12.0f,   12.0f,   0.0f, "dB", false, gStrip, false },
+    { "compThresh",    "Threshold",   -48.0f,    0.0f,   0.0f, "dB", false, gStrip, false },
+    { "compRatio",     "Ratio",         1.0f,   20.0f,   4.0f, ":1", false, gStrip, false },
+    { "compAttack",    "Attack",        0.1f,  100.0f,  10.0f, "ms", false, gStrip, false },
+    { "compRelease",   "Release",      10.0f, 1000.0f, 150.0f, "ms", false, gStrip, false },
+    { "compMakeup",    "Makeup",        0.0f,   24.0f,   0.0f, "dB", false, gStrip, false },
+    { "bus",           "Bus",           0.0f,    5.0f,   0.0f, "",   true,  gStrip, false },
+
+    // Drum shape: appended last (host order after the strip); defaults change nothing
+    { "sampleHold",    "Hold",          0.0f, 5000.0f, 300.0f, "ms", false, gShape, false },
+    { "lowCut",        "Low Cut",      20.0f, 2000.0f, 150.0f, "Hz", false, gShape, false },
+    { "highCut",       "High Cut",   1000.0f,20000.0f,6000.0f, "Hz", false, gShape, false },
+    { "punch",         "Punch",        -1.0f,    1.0f,   0.0f, "",   false, gShape, false },
+    { "sustain",       "Sustain",      -1.0f,    1.0f,   0.0f, "",   false, gShape, false },
+    // Mic levels (Full packs: close mics, overheads, room kept apart); -40 dB = off
+    { "micClose",      "Close Mic",   -40.0f,    6.0f,   0.0f, "dB", false, gShape, false },
+    { "micOH",         "Overheads",   -40.0f,    6.0f,   0.0f, "dB", false, gShape, false },
+    { "micRoom",       "Room Mic",    -40.0f,    6.0f,   0.0f, "dB", false, gShape, false },
 };
 constexpr int kNumSpecs = (int) (sizeof (kSpecs) / sizeof (kSpecs[0]));
+constexpr int kNumShapeSpecs = 8;
+constexpr int kFirstStripSpec = kNumSpecs - 10 - kNumShapeSpecs;   // host parameters for these come after the global ones
 
 // Pointer-to-member table, same order as kSpecs
 struct FieldRef { float PadParams::* f = nullptr; int PadParams::* i = nullptr; };
@@ -101,6 +126,11 @@ inline const FieldRef kFields[] {
     { &PadParams::sampleLevel }, { &PadParams::synthLevel }, { &PadParams::sampleTune }, { &PadParams::sampleStart },
     { &PadParams::sampleLength }, { nullptr, &PadParams::reverse },
     { nullptr, &PadParams::note }, { nullptr, &PadParams::choke },
+    { &PadParams::eqLow }, { &PadParams::eqMidFreq }, { &PadParams::eqMid }, { &PadParams::eqHigh },
+    { &PadParams::compThresh }, { &PadParams::compRatio }, { &PadParams::compAttack }, { &PadParams::compRelease },
+    { &PadParams::compMakeup }, { nullptr, &PadParams::bus },
+    { &PadParams::sampleHold }, { &PadParams::lowCut }, { &PadParams::highCut }, { &PadParams::punch }, { &PadParams::sustain },
+    { &PadParams::micClose }, { &PadParams::micOH }, { &PadParams::micRoom },
 };
 static_assert (sizeof (kFields) / sizeof (kFields[0]) == sizeof (kSpecs) / sizeof (kSpecs[0]), "tables out of sync");
 
@@ -128,7 +158,8 @@ inline int fieldIndex (const char* id)
 inline const char* groupName (int g)
 {
     static const char* n[kNumGroups] { "ACOUSTIC BODY", "TONE (electronic)", "NOISE / METAL", "MOTION", "RESONATOR", "CHARACTER",
-                                       "OUTPUT", "YOUR SAMPLE", "TRIGGER" };
+                                       "OUTPUT", "YOUR SAMPLE", "TRIGGER", "CHANNEL STRIP (EQ + compressor, before Space)",
+                                       "DRUM SHAPE (hold, cuts, transients)" };
     return n[g];
 }
 } // namespace perc

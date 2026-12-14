@@ -6,7 +6,9 @@
 // Per voice:  tone osc (pitch sweep + FM + shape)  ┐
 //             noise/metal/grain -> 2-pole bandpass ├─ mix -> LFO amp -> swell -> resonator
 //             click                                ┘     -> fold -> drive -> crush -> pan
-// Global:     dark FDN reverb ("Space") fed by each pad's send.
+// Per pad:    channel strip (3-band EQ -> compressor), then the Space send, so the room hears the
+//             compressed drum, like a send after the channel's dynamics on a mixing desk.
+// Global:     dark FDN reverb ("Space") fed by each pad's send, then the glue compressor.
 
 #include <algorithm>
 #include <array>
@@ -18,8 +20,9 @@
 
 namespace perc
 {
-constexpr int kNumPads = 16;
-constexpr int kVoicesPerPad = 4;
+constexpr int kNumPads = 32;
+constexpr int kNumBasePads = 16;   // the original pads; 16..31 are articulations and extra cymbals (Sounds.h)
+constexpr int kVoicesPerPad = 8;   // sampled cymbals ring 10 s or more and overlap
 constexpr int kMaxModes = 32;
 constexpr float kBodyGain = 0.5f;
 constexpr float kPi = 3.14159265358979f;
@@ -89,6 +92,54 @@ struct PadParams
     float wires         = 0.0f;    // snare wires buzzing with the head
     float pedal         = 0.0f;    // how much the hi-hat pedal (CC4) shortens this pad
     float velTone       = 0.5f;    // how much harder hits get brighter and bend up
+    // Channel strip (defaults change nothing, so old sessions sound the same)
+    float eqLow         = 0.0f;    // dB, shelf at 100 Hz
+    float eqMidFreq     = 1000.0f; // Hz
+    float eqMid         = 0.0f;    // dB, bell
+    float eqHigh        = 0.0f;    // dB, shelf at 8 kHz
+    float compThresh    = 0.0f;    // dB
+    float compRatio     = 1.0f;    // 1 = off
+    float compAttack    = 10.0f;   // ms
+    float compRelease   = 150.0f;  // ms
+    float compMakeup    = 0.0f;    // dB
+    int   bus           = 0;       // group bus: 0 kick, 1 snare, 2 toms, 3 hats, 4 cymbals, 5 perc
+    // Drum shape (defaults change nothing)
+    float sampleHold    = 0.0f;    // ms the sample plays at full level before Length's fade starts
+    float lowCut        = 20.0f;   // Hz, 12 dB/oct; 20 = off
+    float highCut       = 20000.0f;// Hz, 12 dB/oct; 20000 = off
+    float punch         = 0.0f;    // -1..1 transient shaper: louder / softer attack
+    float sustain       = 0.0f;    // -1..1 transient shaper: longer / shorter ring
+    // Mic levels for Full packs (dB; -40 = off): close mics, overheads, room
+    float micClose      = 0.0f;
+    float micOH         = 0.0f;
+    float micRoom       = 0.0f;
+};
+
+// ---------------------------------------------------------------- group busses
+constexpr int kNumBuses = 6;
+inline const char* busName (int b)
+{
+    static const char* n[kNumBuses] { "Kick", "Snare", "Toms", "Hats", "Cymbals", "Perc" };
+    return n[std::clamp (b, 0, kNumBuses - 1)];
+}
+// which bus a pad starts on (pad numbers as in Sounds.h)
+inline int defaultBus (int pad)
+{
+    switch (pad)
+    {
+        case 0: case 29:                                          return 0;
+        case 1: case 2: case 3:                                   return 1;
+        case 7: case 8: case 9: case 16: case 17: case 18: case 30: case 31: return 2;
+        case 4: case 5: case 6: case 19: case 20:                 return 3;
+        case 27: case 28:                                         return 5;
+        default:                                                  return 4;
+    }
+}
+struct BusParams
+{
+    float eqLow = 0, eqMidFreq = 1000, eqMid = 0, eqHigh = 0;
+    float compThresh = 0, compRatio = 1, compAttack = 10, compRelease = 150, compMakeup = 0;
+    float level = 0, pan = 0, room = 0;   // dB, -1..1, send to the Space
 };
 
 inline const char* materialName (int m)
@@ -137,6 +188,20 @@ struct Sample
 {
     std::vector<float> data;
     double sampleRate = 44100.0;
+    std::vector<float> side;  // stereo samples: (L - R) / 2; 'data' then holds (L + R) / 2. Empty = mono
+    // Full packs: the hit's mic groups kept apart (close, overheads, room), each mid + side, all the same length.
+    // Then 'data' / 'side' are unused; the voice mixes the mics with the pad's and the kit's mic levels.
+    struct Mic { std::vector<float> data, side; };
+    std::array<Mic, 3> mics;
+    bool multiMic = false;
+    size_t length() const
+    {
+        if (! multiMic) return data.size();
+        for (const auto& m : mics) if (! m.data.empty()) return m.data.size();
+        return 0;
+    }
+    float recVel = -1.0f;     // 1..127 when cut from a multi-hit take: the velocity it was played at
+    float spanDb = 0.0f;      // loudness range of its take (for gain fine-tuning between recorded hits)
 };
 
 // Expression buckets, chosen by velocity: Ghost, Soft, Hard, Accent
@@ -173,8 +238,15 @@ class Voice
 public:
     bool active = false;
 
-    void trigger (const PadParams& p, float velocity, double sampleRate, uint32_t seed, const Sample* smp = nullptr, float pedalClosed = 0.0f)
+    void trigger (const PadParams& p, float velocity, double sampleRate, uint32_t seed, const Sample* smp = nullptr, float pedalClosed = 0.0f,
+                  float sampleGainIn = 1.0f, const float* kitMicDb = nullptr)
     {
+        sampleGain = sampleGainIn;
+        {
+            const float padDb[3] { p.micClose, p.micOH, p.micRoom };
+            for (int m = 0; m < 3; ++m)
+                micGain[m] = padDb[m] <= -39.9f ? 0.0f : std::pow (10.0f, (padDb[m] + (kitMicDb != nullptr ? kitMicDb[m] : 0.0f)) / 20.0f);
+        }
         sr = sampleRate;
         invSr = (float) (1.0 / sampleRate);
         rng = seed | 1u;
@@ -250,17 +322,20 @@ public:
         const float velGain = (1.0f - p.velSens) + p.velSens * std::pow (vel, 1.5f);
         const float gain = velGain * chaosLevel * std::pow (10.0f, p.level / 20.0f);
         const float angle = (std::clamp (p.pan, -1.0f, 1.0f) + 1.0f) * kPi * 0.25f;
+        gainS = gain;   // a stereo sample's width rides on top of the pan
         gainL = gain * std::cos (angle) * 1.41421356f;
         gainR = gain * std::sin (angle) * 1.41421356f;
         sendAmt = p.space;
 
-        sample = (smp != nullptr && ! smp->data.empty()) ? smp : nullptr;
+        sample = (smp != nullptr && smp->length() > 1) ? smp : nullptr;
         if (sample != nullptr)
         {
             sampleInc = (float) (sample->sampleRate / sr) * std::exp2 ((p.sampleTune + chaosSemis) / 12.0f);
             sampleCoef = p.sampleLength >= 9990.0f ? 1.0f : decayCoef (p.sampleLength * chaosDecay, sr);
         }
         synthLvl = p.synthLevel;
+        // a recording played as it is: no drive colouring at all (and the stereo width stays exact)
+        cleanSample = synthLvl < 0.001f && p.drive < 0.001f && p.fold <= 0.0f && p.crush <= 0.0f;
 
         // --- acoustic body: modal resonators excited by a stick/mallet burst ---
         numModes = 0;
@@ -475,7 +550,7 @@ public:
                 }
             }
             float x = ((tone * toneAmp * toneLvl + filtered * noiseEnv * noiseLvl + body * bodyLvl) * synthLvl
-                       + smp * sampleEnv * prm.sampleLevel) * repeatGain
+                       + smp * sampleEnv * prm.sampleLevel * sampleGain) * repeatGain
                     + white * clickEnv * clickLvl * synthLvl;
 
             // --- envelopes (amp decays wait for the swell to finish) ---
@@ -486,7 +561,8 @@ public:
                 noiseEnv *= noiseCoef;
                 fmEnv    *= fmCoef;
                 fEnv     *= fEnvCoef;
-                sampleEnv *= sampleCoef;
+                if (holdLeft > 0) --holdLeft;
+                else              sampleEnv *= sampleCoef;
             }
             else
             {
@@ -518,7 +594,8 @@ public:
             // --- wavefolder, drive, crush ---
             if (prm.fold > 0.0f)
                 x = x * (1.0f - prm.fold) + prm.fold * std::sin (x * foldGain);
-            x = std::tanh (x * driveGain) * driveNorm;
+            if (! cleanSample)
+                x = std::tanh (x * driveGain) * driveNorm;
             if (crushOn)
             {
                 if (crushCount-- <= 0)
@@ -532,10 +609,15 @@ public:
             if (choking)
                 chokeGain *= chokeCoef;
             const float out = x * chokeGain;
-            const float l = out * gainL, r = out * gainR;
+            float l = out * gainL, r = out * gainR;
+            if (sideNow != 0.0f)
+            {
+                const float sd = sideNow * sampleEnv * prm.sampleLevel * sampleGain * repeatGain * chokeGain * gainS;
+                l += sd; r -= sd;
+            }
             L[i] += l;
             R[i] += r;
-            if (sendAmt > 0.0f)
+            if (sendAmt > 0.0f && sendL != nullptr)
             {
                 sendL[i] += l * sendAmt;
                 sendR[i] += r * sendAmt;
@@ -564,18 +646,22 @@ private:
         tEnv = 1.0f;
         if (sample != nullptr)
         {
-            const double len = (double) sample->data.size();
+            const double len = (double) sample->length();
             const double start = std::clamp ((double) prm.sampleStart, 0.0, 0.95) * len;
             samplePos = prm.reverse ? len - 1.0 - start : start;
             sampleEnv = 1.0f;
             samplePlaying = true;
+            holdLeft = sampleCoef < 1.0f ? (int) (prm.sampleHold * 0.001 * sr) : 0;
         }
     }
 
     float nextSample (float lfo)
     {
+        sideNow = 0.0f;
         if (sample == nullptr || ! samplePlaying)
             return 0.0f;
+        if (sample->multiMic)
+            return nextMultiMic (lfo);
         const auto& d = sample->data;
         const int n = (int) d.size();
         const int i0 = (int) samplePos;
@@ -586,6 +672,40 @@ private:
         }
         const float fr = (float) (samplePos - (double) i0);
         const float v = d[(size_t) i0] + (d[(size_t) i0 + 1] - d[(size_t) i0]) * fr;
+        if (! sample->side.empty() && (size_t) i0 + 1 < sample->side.size())
+        {
+            const auto& sd = sample->side;
+            sideNow = sd[(size_t) i0] + (sd[(size_t) i0 + 1] - sd[(size_t) i0]) * fr;
+        }
+        float inc = sampleInc;
+        if (lfoOn && prm.lfoPitch > 0.0f)
+            inc *= std::exp2 (lfo * prm.lfoPitch / 12.0f);
+        samplePos += prm.reverse ? -(double) inc : (double) inc;
+        return v;
+    }
+
+    // a Full-pack hit: each mic group read and mixed at its level
+    float nextMultiMic (float lfo)
+    {
+        const int n = (int) sample->length();
+        const int i0 = (int) samplePos;
+        if (i0 < 0 || i0 >= n - 1)
+        {
+            samplePlaying = false;
+            return 0.0f;
+        }
+        const float fr = (float) (samplePos - (double) i0);
+        float v = 0.0f, sd = 0.0f;
+        for (int m = 0; m < 3; ++m)
+        {
+            const auto& mic = sample->mics[(size_t) m];
+            if (micGain[m] <= 0.0f || mic.data.empty())
+                continue;
+            v += micGain[m] * (mic.data[(size_t) i0] + (mic.data[(size_t) i0 + 1] - mic.data[(size_t) i0]) * fr);
+            if (! mic.side.empty())
+                sd += micGain[m] * (mic.side[(size_t) i0] + (mic.side[(size_t) i0 + 1] - mic.side[(size_t) i0]) * fr);
+        }
+        sideNow = sd;
         float inc = sampleInc;
         if (lfoOn && prm.lfoPitch > 0.0f)
             inc *= std::exp2 (lfo * prm.lfoPitch / 12.0f);
@@ -632,14 +752,17 @@ private:
     float shapeK = 0.01f, shapeNorm = 1, foldGain = 1, driveGain = 1, driveNorm = 1;
     int crushHold = 1, crushCount = 0;
     float crushLevels = 65536, held = 0;
-    float gainL = 1, gainR = 1, sendAmt = 0;
+    float gainL = 1, gainR = 1, gainS = 1, sendAmt = 0, sideNow = 0;
+    bool cleanSample = false;
     int repeatsLeft = 0, repeatCounter = 0;
     float repeatGain = 1;
     int samplesLeft = 0;
     const Sample* sample = nullptr;
     double samplePos = 0.0;
-    float sampleInc = 1.0f, sampleEnv = 1.0f, sampleCoef = 1.0f, synthLvl = 1.0f;
+    float sampleInc = 1.0f, sampleEnv = 1.0f, sampleCoef = 1.0f, synthLvl = 1.0f, sampleGain = 1.0f;
     bool samplePlaying = false;
+    int holdLeft = 0;
+    float micGain[3] { 1.0f, 1.0f, 1.0f };
 
     // acoustic body
     int numModes = 0, modeCountdown = 0;
@@ -650,6 +773,220 @@ private:
     float excCoef = 1, excGain = 1, excNoise = 0.05f, excPrevWhite = 0, excLp1 = 0, excLp2 = 0;
     float tension = 0, tEnv = 0, tensionCoef = 0;
     float wireGain = 0, wireFollow = 0, wireHp = 0, wirePrev = 0;
+};
+
+inline float dbToGain (float db) { return std::pow (10.0f, db / 20.0f); }
+
+// RBJ biquad, stereo
+struct Biquad
+{
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    float z1[2] {}, z2[2] {};
+    enum Type { LowShelf, Peak, HighShelf, HighPass, LowPass };
+
+    void set (Type t, double sr, float freq, float gainDb, float q)
+    {
+        const double A = std::pow (10.0, gainDb / 40.0);
+        const double w = 2.0 * 3.14159265358979 * std::clamp ((double) freq, 10.0, 0.45 * sr) / sr;
+        const double cw = std::cos (w), sw = std::sin (w);
+        double B0, B1, B2, A0, A1, A2;
+        if (t == HighPass || t == LowPass)
+        {
+            const double alpha = sw / (2.0 * q);
+            const double c = t == LowPass ? 1.0 - cw : 1.0 + cw;
+            B0 = c / 2; B1 = t == LowPass ? c : -c; B2 = c / 2;
+            A0 = 1 + alpha; A1 = -2 * cw; A2 = 1 - alpha;
+        }
+        else if (t == Peak)
+        {
+            const double alpha = sw / (2.0 * q);
+            B0 = 1 + alpha * A; B1 = -2 * cw; B2 = 1 - alpha * A;
+            A0 = 1 + alpha / A; A1 = -2 * cw; A2 = 1 - alpha / A;
+        }
+        else
+        {
+            const double alpha = sw / 2.0 * std::sqrt (2.0);   // shelf slope 1
+            const double sa = 2.0 * std::sqrt (A) * alpha;
+            const double s = t == LowShelf ? -1.0 : 1.0;      // flips the cosine terms
+            B0 = A * ((A + 1) + s * (A - 1) * cw + sa);
+            B1 = -2 * s * A * ((A - 1) + s * (A + 1) * cw);
+            B2 = A * ((A + 1) + s * (A - 1) * cw - sa);
+            A0 = (A + 1) - s * (A - 1) * cw + sa;
+            A1 = 2 * s * ((A - 1) - s * (A + 1) * cw);
+            A2 = (A + 1) - s * (A - 1) * cw - sa;
+        }
+        b0 = (float) (B0 / A0); b1 = (float) (B1 / A0); b2 = (float) (B2 / A0);
+        a1 = (float) (A1 / A0); a2 = (float) (A2 / A0);
+    }
+
+    float process (int ch, float x)
+    {
+        const float y = b0 * x + z1[ch];
+        z1[ch] = b1 * x - a1 * y + z2[ch];
+        z2[ch] = b2 * x - a2 * y;
+        return y;
+    }
+    void reset() { z1[0] = z1[1] = z2[0] = z2[1] = 0.0f; }
+
+    // gain in dB at a frequency (for drawing the EQ curve)
+    float magnitudeDb (double freq, double sr) const
+    {
+        const double w = 2.0 * 3.14159265358979 * freq / sr;
+        const double c1 = std::cos (w), s1 = std::sin (w), c2 = std::cos (2 * w), s2 = std::sin (2 * w);
+        const double nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+        const double dr = 1 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+        return (float) (10.0 * std::log10 ((nr * nr + ni * ni) / std::max (1e-20, dr * dr + di * di)));
+    }
+};
+
+// Feed-forward compressor, stereo-linked peak detector, 6 dB soft knee
+struct Compressor
+{
+    void prepare (double sampleRate) { sr = sampleRate; env = 0.0f; }
+
+    void set (float thresholdDb, float ratioIn, float attackMs, float releaseMs, float makeupDb)
+    {
+        thr = thresholdDb;
+        ratio = std::max (1.0f, ratioIn);
+        att = std::exp (-1.0f / (float) (std::max (0.05f, attackMs) * 0.001 * sr));
+        rel = std::exp (-1.0f / (float) (std::max (1.0f, releaseMs) * 0.001 * sr));
+        makeup = makeupDb;
+    }
+
+    bool active() const { return ratio > 1.001f || std::abs (makeup) > 0.001f; }
+
+    void process (float* L, float* R, int n)
+    {
+        const float slope = 1.0f - 1.0f / ratio, knee = 6.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            const float lvl = std::max (std::abs (L[i]), std::abs (R[i]));
+            const float over = 20.0f * std::log10 (lvl + 1e-9f) - thr;
+            float gr = 0.0f;
+            if (over >= knee * 0.5f)       gr = slope * over;
+            else if (over > -knee * 0.5f)  gr = slope * (over + knee * 0.5f) * (over + knee * 0.5f) / (2.0f * knee);
+            env = gr > env ? att * env + (1.0f - att) * gr : rel * env + (1.0f - rel) * gr;
+            const float g = std::pow (10.0f, (makeup - env) / 20.0f);
+            L[i] *= g;
+            R[i] *= g;
+        }
+    }
+
+    float reductionDb() const { return env; }
+    bool settled() const { return env < 0.01f; }
+
+private:
+    double sr = 44100.0;
+    float thr = 0.0f, ratio = 1.0f, att = 0.0f, rel = 0.0f, makeup = 0.0f, env = 0.0f;
+};
+
+// Transient shaper: compares a fast and a slow envelope. Punch raises (or lowers) the level while the fast one leads
+// (the attack); Sustain raises (or lowers) it while a slow-release envelope is above the fast one (the ring).
+struct TransientShaper
+{
+    void prepare (double sampleRate)
+    {
+        auto c = [sampleRate] (float ms) { return std::exp (-1.0f / (float) (ms * 0.001 * sampleRate)); };
+        fastAtt = c (0.3f); fastRel = c (40.0f); slowAtt = c (15.0f); longRel = c (1500.0f);
+        fast = slow = longEnv = 0.0f;
+    }
+    void process (float* L, float* R, int n, float punch, float sustain)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = std::max (std::abs (L[i]), std::abs (R[i])) + 1e-6f;
+            fast    = x > fast ? fastAtt * fast + (1 - fastAtt) * x : fastRel * fast + (1 - fastRel) * x;
+            slow    = x > slow ? slowAtt * slow + (1 - slowAtt) * x : fastRel * slow + (1 - fastRel) * x;
+            longEnv = x > longEnv ? fastAtt * longEnv + (1 - fastAtt) * x : longRel * longEnv + (1 - longRel) * x;
+            const float attackDb = std::min (24.0f, std::max (0.0f, 20.0f * std::log10 (fast / slow)));
+            const float ringDb   = std::min (24.0f, std::max (0.0f, 20.0f * std::log10 (longEnv / fast)));
+            const float db = std::clamp (punch * attackDb * 0.6f + sustain * ringDb * 0.6f, -18.0f, 18.0f);
+            const float g = std::pow (10.0f, db / 20.0f);
+            L[i] *= g;
+            R[i] *= g;
+        }
+    }
+    float fastAtt = 0, fastRel = 0, slowAtt = 0, longRel = 0, fast = 0, slow = 0, longEnv = 0;
+};
+
+// One pad's channel strip: low / high cut, transient shaper, EQ, then compressor
+class PadStrip
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        comp.prepare (sampleRate);
+        shaper.prepare (sampleRate);
+        for (auto& b : eq) b.reset();
+        for (auto& b : cuts) b.reset();
+        last = {};
+        last.eqMidFreq = -1.0f;   // forces the first update
+        last.lowCut = last.highCut = -1.0f;
+    }
+
+    void update (const PadParams& p)
+    {
+        if (p.eqLow != last.eqLow)                                  eq[0].set (Biquad::LowShelf, sr, 100.0f, p.eqLow, 0.7f);
+        if (p.eqMid != last.eqMid || p.eqMidFreq != last.eqMidFreq) eq[1].set (Biquad::Peak, sr, p.eqMidFreq, p.eqMid, 1.0f);
+        if (p.eqHigh != last.eqHigh)                                eq[2].set (Biquad::HighShelf, sr, 8000.0f, p.eqHigh, 0.7f);
+        if (p.lowCut != last.lowCut)                                cuts[0].set (Biquad::HighPass, sr, p.lowCut, 0.0f, 0.7071f);
+        if (p.highCut != last.highCut)                              cuts[1].set (Biquad::LowPass, sr, std::min (p.highCut, (float) (0.45 * sr)), 0.0f, 0.7071f);
+        if (p.compThresh != last.compThresh || p.compRatio != last.compRatio || p.compAttack != last.compAttack
+            || p.compRelease != last.compRelease || p.compMakeup != last.compMakeup)
+            comp.set (p.compThresh, p.compRatio, p.compAttack, p.compRelease, p.compMakeup);
+        eqOn[0] = std::abs (p.eqLow) > 0.01f;
+        eqOn[1] = std::abs (p.eqMid) > 0.01f;
+        eqOn[2] = std::abs (p.eqHigh) > 0.01f;
+        cutOn[0] = p.lowCut > 20.5f;
+        cutOn[1] = p.highCut < 19990.0f && p.highCut < 0.45 * sr;
+        punch = p.punch;
+        sustain = p.sustain;
+        last = p;
+    }
+
+    void process (float* L, float* R, int n)
+    {
+        for (int b = 0; b < 2; ++b)
+            if (cutOn[b])
+                for (int i = 0; i < n; ++i)
+                {
+                    L[i] = cuts[b].process (0, L[i]);
+                    R[i] = cuts[b].process (1, R[i]);
+                }
+        if (std::abs (punch) > 0.001f || std::abs (sustain) > 0.001f)
+            shaper.process (L, R, n, punch, sustain);
+        for (int b = 0; b < 3; ++b)
+            if (eqOn[b])
+                for (int i = 0; i < n; ++i)
+                {
+                    L[i] = eq[b].process (0, L[i]);
+                    R[i] = eq[b].process (1, R[i]);
+                }
+        if (comp.active())
+            comp.process (L, R, n);
+    }
+
+    float reductionDb() const { return comp.reductionDb(); }
+    bool settled() const { return comp.settled(); }
+
+    // the EQ + cuts response in dB at a frequency (for drawing)
+    float responseDb (double freq) const
+    {
+        float db = 0.0f;
+        for (int b = 0; b < 3; ++b) if (eqOn[b]) db += eq[b].magnitudeDb (freq, sr);
+        for (int b = 0; b < 2; ++b) if (cutOn[b]) db += cuts[b].magnitudeDb (freq, sr);
+        return db;
+    }
+
+private:
+    double sr = 44100.0;
+    Biquad eq[3], cuts[2];
+    bool eqOn[3] {}, cutOn[2] {};
+    TransientShaper shaper;
+    float punch = 0.0f, sustain = 0.0f;
+    Compressor comp;
+    PadParams last;
 };
 
 // Dark 8-line feedback delay network reverb
@@ -737,7 +1074,14 @@ public:
     // Published by the plugin (message thread); read on the audio thread
     std::array<std::atomic<const SampleSet*>, kNumPads> sampleSets {};
     float spaceSize = 0.5f, spaceDark = 0.5f, spaceLevel = 0.5f;
+    float glue = 0.0f;       // master bus compressor amount, 0 = off
+    std::array<BusParams, kNumBuses> buses {};
+    std::array<std::atomic<float>, kNumBuses> busReduction {};
+    // gain reduction in dB for the meters (audio thread writes, editor reads)
+    std::array<std::atomic<float>, kNumPads> padReduction {};
+    std::atomic<float> glueReduction { 0.0f };
     float hatPedal = 0.0f;   // 0 = pedal up (open) .. 1 = pedal down (closed), from MIDI CC4
+    float micLevelDb[3] { 0.0f, 0.0f, 0.0f };   // the whole kit's close / overhead / room mic levels (Full packs)
 
     void prepare (double sampleRate)
     {
@@ -746,6 +1090,10 @@ public:
             for (auto& v : pv)
                 v.active = false;
         reverb.prepare (sampleRate);
+        for (auto& st : strips) st.prepare (sampleRate);
+        for (auto& st : busStrips) st.prepare (sampleRate);
+        glueComp.prepare (sampleRate);
+        lastGlue = -1.0f;
     }
 
     void noteOn (int note, float velocity)
@@ -766,9 +1114,9 @@ public:
 
         auto& pv = voices[(size_t) p];
         auto& slot = nextVoice[(size_t) p];
-        if (prm.bodyLevel > 0.0f)
+        if (prm.bodyLevel > 0.0f || (prm.synthLevel < 0.01f && sampleSets[(size_t) p].load() != nullptr))
         {
-            // acoustic: hits ring on and overlap like a real drum; only the oldest is faded
+            // acoustic and sampled: hits ring on and overlap like a real drum; only the oldest is faded
             auto& oldest = pv[(size_t) ((slot + 1) % kVoicesPerPad)];
             if (oldest.active) oldest.choke();
         }
@@ -777,7 +1125,9 @@ public:
             for (auto& v : pv)
                 if (v.active) v.choke();   // electronic: fade the previous hit
         }
-        pv[(size_t) slot].trigger (prm, velocity, sr, seed += 0x9E3779B9u, pickSample (p, velocity), hatPedal);
+        float sampleGain = 1.0f;
+        const Sample* smp = pickSample (p, velocity, sampleGain);
+        pv[(size_t) slot].trigger (prm, velocity, sr, seed += 0x9E3779B9u, smp, hatPedal, sampleGain, micLevelDb);
         slot = (slot + 1) % kVoicesPerPad;
         hitCounter[(size_t) p].fetch_add (1);
     }
@@ -791,25 +1141,90 @@ public:
             lastSize = spaceSize;
             lastDark = spaceDark;
         }
+        if (glue != lastGlue)
+        {
+            // one knob: more glue = lower threshold and a little more ratio, level kept about the same
+            const float thr = -4.0f - glue * 20.0f, ratio = 1.0f + glue * 3.0f;
+            glueComp.set (thr, glue > 0.001f ? ratio : 1.0f, 10.0f, 180.0f, -thr * (1.0f - 1.0f / ratio) * 0.45f);
+            lastGlue = glue;
+        }
         while (n > 0)
         {
             const int c = std::min (n, kChunk);
             std::fill (sendL, sendL + c, 0.0f);
             std::fill (sendR, sendR + c, 0.0f);
-            for (auto& pv : voices)
+            for (int b = 0; b < kNumBuses; ++b) { std::fill (busL[b], busL[b] + c, 0.0f); std::fill (busR[b], busR[b] + c, 0.0f); busUsed[b] = false; }
+            for (int p = 0; p < kNumPads; ++p)
+            {
+                auto& pv = voices[(size_t) p];
+                bool any = false;
+                for (auto& v : pv) any = any || v.active;
+                auto& st = strips[(size_t) p];
+                if (! any && st.settled())
+                {
+                    padReduction[(size_t) p].store (0.0f, std::memory_order_relaxed);
+                    continue;
+                }
+                std::fill (padL, padL + c, 0.0f);
+                std::fill (padR, padR + c, 0.0f);
                 for (auto& v : pv)
                     if (v.active)
-                        v.render (L, R, sendL, sendR, c);
+                        v.render (padL, padR, nullptr, nullptr, c);
+                st.update (pads[(size_t) p]);
+                st.process (padL, padR, c);
+                const float send = pads[(size_t) p].space;
+                const int b = std::clamp (pads[(size_t) p].bus, 0, kNumBuses - 1);
+                busUsed[b] = true;
+                for (int i = 0; i < c; ++i)
+                {
+                    busL[b][i] += padL[i];
+                    busR[b][i] += padR[i];
+                    sendL[i] += padL[i] * send;
+                    sendR[i] += padR[i] * send;
+                }
+                padReduction[(size_t) p].store (st.reductionDb(), std::memory_order_relaxed);
+            }
+            // group busses: EQ, compressor, level, pan, room send (all neutral by default = straight through)
+            for (int b = 0; b < kNumBuses; ++b)
+            {
+                auto& st = busStrips[(size_t) b];
+                if (! busUsed[b] && st.settled())
+                {
+                    busReduction[(size_t) b].store (0.0f, std::memory_order_relaxed);
+                    continue;
+                }
+                const auto& bp = buses[(size_t) b];
+                PadParams sp;
+                sp.eqLow = bp.eqLow; sp.eqMidFreq = bp.eqMidFreq; sp.eqMid = bp.eqMid; sp.eqHigh = bp.eqHigh;
+                sp.compThresh = bp.compThresh; sp.compRatio = bp.compRatio; sp.compAttack = bp.compAttack;
+                sp.compRelease = bp.compRelease; sp.compMakeup = bp.compMakeup;
+                st.update (sp);
+                st.process (busL[b], busR[b], c);
+                const float g = dbToGain (bp.level), pan = std::clamp (bp.pan, -1.0f, 1.0f);
+                const float gl = g * (pan > 0.0f ? 1.0f - pan : 1.0f), gr = g * (pan < 0.0f ? 1.0f + pan : 1.0f);
+                for (int i = 0; i < c; ++i)
+                {
+                    const float l = busL[b][i] * gl, r = busR[b][i] * gr;
+                    L[i] += l; R[i] += r;
+                    sendL[i] += l * bp.room; sendR[i] += r * bp.room;
+                }
+                busReduction[(size_t) b].store (st.reductionDb(), std::memory_order_relaxed);
+            }
             reverb.process (sendL, sendR, L, R, c, spaceLevel * 0.6f);
+            if (glueComp.active())
+                glueComp.process (L, R, c);
+            glueReduction.store (glueComp.reductionDb(), std::memory_order_relaxed);
             L += c; R += c; n -= c;
         }
     }
 
-private:
     // Velocity picks the bucket (falls back to the nearest bucket that has sounds);
     // within a bucket, rotate randomly without repeating the same file twice in a row.
-    const Sample* pickSample (int p, float velocity)
+    // Hits cut from a multi-hit take know the velocity they were played at: then only the few
+    // recorded closest to this velocity take turns, and the gain is nudged toward the exact velocity.
+    const Sample* pickSample (int p, float velocity, float& gainOut)
     {
+        gainOut = 1.0f;
         const SampleSet* set = sampleSets[(size_t) p].load();
         if (set == nullptr)
             return nullptr;
@@ -822,14 +1237,45 @@ private:
                 if (bucket.empty()) continue;
                 const int count = (int) bucket.size();
                 seed = seed * 1664525u + 1013904223u;
-                int idx = (int) ((seed >> 8) % (uint32_t) count);
                 auto& last = lastPick[(size_t) p][(size_t) b];
+                if (bucket[0]->recVel > 0.0f)
+                {
+                    const float want127 = std::clamp (velocity, 0.0f, 1.0f) * 127.0f;
+                    constexpr int K = 3;
+                    int best[K] { -1, -1, -1 };
+                    float bestD[K] { 1e9f, 1e9f, 1e9f };
+                    for (int i = 0; i < count; ++i)
+                    {
+                        const float d = std::abs (bucket[(size_t) i]->recVel - want127);
+                        for (int k = 0; k < K; ++k)
+                            if (d < bestD[k])
+                            {
+                                for (int m = K - 1; m > k; --m) { bestD[m] = bestD[m - 1]; best[m] = best[m - 1]; }
+                                bestD[k] = d; best[k] = i;
+                                break;
+                            }
+                    }
+                    int n = 0;
+                    while (n < K && best[n] >= 0) ++n;
+                    int idx = best[(seed >> 8) % (uint32_t) n];
+                    if (n > 1 && idx == last)
+                        for (int k = 0; k < n; ++k)
+                            if (best[k] != last) { idx = best[k]; break; }
+                    last = idx;
+                    const auto& smp = *bucket[(size_t) idx];
+                    const float dB = std::clamp ((want127 - smp.recVel) / 127.0f * smp.spanDb, -6.0f, 6.0f);
+                    gainOut = dbToGain (dB);
+                    return &smp;
+                }
+                int idx = (int) ((seed >> 8) % (uint32_t) count);
                 if (count > 1 && idx == last) idx = (idx + 1) % count;
                 last = idx;
                 return bucket[(size_t) idx].get();
             }
         return nullptr;
     }
+
+private:
     std::array<std::array<int, kNumBuckets>, kNumPads> lastPick {};
 
     static constexpr int kChunk = 256;
@@ -840,5 +1286,84 @@ private:
     SpaceReverb reverb;
     float lastSize = -1.0f, lastDark = -1.0f;
     float sendL[kChunk] {}, sendR[kChunk] {};
+    float padL[kChunk] {}, padR[kChunk] {};
+    std::array<PadStrip, kNumPads> strips;
+    std::array<PadStrip, kNumBuses> busStrips;
+    float busL[kNumBuses][kChunk] {}, busR[kNumBuses][kChunk] {};
+    bool busUsed[kNumBuses] {};
+    Compressor glueComp;
+    float lastGlue = -1.0f;
+};
+
+// One hit of one pad rendered offline, for drawing what Attack, Hold, Length, the cuts, Punch / Sustain and the
+// compressor do (UI thread; never on the audio thread). Levels are peak dB per point, kStepMs apart.
+class HitPreview
+{
+public:
+    static constexpr float kStepMs = 0.25f;
+    std::vector<float> raw;      // the hit as recorded (no envelope, no strip)
+    std::vector<float> shaped;   // after the envelope, cuts, transient shaper and EQ = what the compressor hears
+    std::vector<float> out;      // after the compressor
+    std::vector<float> gr;       // compressor gain reduction, dB (positive)
+
+    void render (const PadParams& p, const Sample* smp, float velocity, double sampleRate, float maxMs)
+    {
+        if (voice == nullptr) voice = std::make_unique<Voice>();
+        PadParams plain = p;   // as recorded: only the level / pan / velocity that feed the compressor
+        plain.attack = 0.0f; plain.sampleHold = 0.0f; plain.sampleLength = 10000.0f;
+        plain.lowCut = 20.0f; plain.highCut = 20000.0f; plain.punch = plain.sustain = 0.0f;
+        plain.eqLow = plain.eqMid = plain.eqHigh = 0.0f;
+        plain.compRatio = 1.0f; plain.compMakeup = 0.0f;
+        PadParams noComp = p;
+        noComp.compRatio = 1.0f; noComp.compMakeup = 0.0f;
+        pass (plain, smp, velocity, sampleRate, maxMs, raw, nullptr);
+        pass (noComp, smp, velocity, sampleRate, maxMs, shaped, nullptr);
+        pass (p, smp, velocity, sampleRate, maxMs, out, &gr);
+        // the three can end at different times: same length, silence after the end
+        const size_t n = std::max ({ raw.size(), shaped.size(), out.size() });
+        for (auto* v : { &raw, &shaped, &out }) v->resize (n, -120.0f);
+        gr.resize (n, 0.0f);
+    }
+
+    // the strip's EQ + cut response for these settings (dB)
+    static float eqResponseDb (const PadParams& p, double freq, double sampleRate)
+    {
+        PadStrip st;
+        st.prepare (sampleRate);
+        st.update (p);
+        return st.responseDb (freq);
+    }
+
+private:
+    void pass (const PadParams& p, const Sample* smp, float velocity, double sr, float maxMs,
+               std::vector<float>& level, std::vector<float>* reduction)
+    {
+        level.clear();
+        if (reduction != nullptr) reduction->clear();
+        PadStrip strip;
+        strip.prepare (sr);
+        strip.update (p);
+        voice->trigger (p, velocity, sr, 0x5eed1234u, smp, 0.0f, 1.0f);   // same seed: the three passes match
+        const int step = std::max (1, (int) (kStepMs * 0.001 * sr));
+        const int total = (int) (maxMs * 0.001 * sr);
+        std::vector<float> L ((size_t) step), R ((size_t) step);
+        int quiet = 0;
+        for (int pos = 0; pos < total; pos += step)
+        {
+            std::fill (L.begin(), L.end(), 0.0f);
+            std::fill (R.begin(), R.end(), 0.0f);
+            if (voice->active)
+                voice->render (L.data(), R.data(), nullptr, nullptr, step);
+            strip.process (L.data(), R.data(), step);
+            float pk = 0.0f;
+            for (int i = 0; i < step; ++i) pk = std::max ({ pk, std::abs (L[(size_t) i]), std::abs (R[(size_t) i]) });
+            const float db = 20.0f * std::log10 (pk + 1e-9f);
+            level.push_back (db);
+            if (reduction != nullptr) reduction->push_back (strip.reductionDb());
+            quiet = (! voice->active && db < -100.0f) ? quiet + 1 : 0;
+            if (quiet > 40) break;   // 10 ms of silence after the voice ended
+        }
+    }
+    std::unique_ptr<Voice> voice;   // big (resonator buffer): on the heap
 };
 } // namespace perc
