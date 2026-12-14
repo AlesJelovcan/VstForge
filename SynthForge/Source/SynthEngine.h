@@ -18,7 +18,7 @@ constexpr int kChunk = 64;   // voices render in chunks of at most this many sam
 // Output level per model: measured with tests/leveltest.cpp so every instrument plays at about the same loudness
 inline float modelGain (int model)
 {
-    static const float g[kNumModels] { 1.0f, 1.0f, 1.0f, 1.0f };
+    static const float g[kNumModels] { 1.57f, 0.79f, 1.05f, 0.52f };
     return (model >= 0 && model < kNumModels) ? g[model] : 1.0f;
 }
 
@@ -173,6 +173,7 @@ public:
     float attack = 0.0f, release = 0.2f;     // 0..1 knob positions
     float space = 0.2f;                      // reverb 0..1
     float volumeDb = 0.0f;
+    float trimDb = 0.0f;                     // the sound's level trim (Packs.h)
 
     Engine()
     {
@@ -187,7 +188,7 @@ public:
         reverb.prepare (sr);
         organBus.prepare (sr);
         allNotesOff (true);
-        outGain = dbToGain (volumeDb);
+        outGain = dbToGain (volumeDb + trimDb);
     }
 
     // ---- MIDI ----
@@ -281,7 +282,7 @@ public:
             reverb.process (l, r, n, clamp01 (space));
 
             // volume ramps across the chunk; a soft clip keeps chords from going over 0 dB harshly
-            const float target = dbToGain (volumeDb);
+            const float target = dbToGain (volumeDb + trimDb);
             const float step = (target - outGain) / (float) n;
             for (int i = 0; i < n; ++i)
             {
