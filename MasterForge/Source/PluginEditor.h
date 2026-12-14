@@ -1,19 +1,11 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "HardwareLook.h"
 #include <juce_dsp/juce_dsp.h>
 
-// Knobs: dark caps with a gold arc (from the centre for +/- controls)
-class MasterLook : public juce::LookAndFeel_V4
-{
-public:
-    MasterLook();
-    void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float start, float end, juce::Slider&) override;
-    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool over, bool down) override;
-};
-
-// Spectrum (input and output) with the EQ curve on top. Drag a dot to move a band, scroll on a bell to change its
-// width, double-click a dot to reset its gain. The dashed lines are the dynamics crossovers: drag them sideways.
+// Spectrum (input and output) with the EQ curve on top, in an LCD screen. Drag a dot to move a band, scroll on a
+// bell to change its width, double-click a dot to reset it. The dashed lines are the dynamics crossovers: drag them.
 class SpectrumView : public juce::Component
 {
 public:
@@ -28,7 +20,7 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
-    struct Handle { int freq, gain, q; const char* label; };   // param indices, -1 = none
+    struct Handle { int freq, gain, q; const char* label; juce::Colour colour; };   // param indices, -1 = none
     static constexpr int kFftOrder = 12, kFftSize = 1 << kFftOrder;
     static constexpr float kMinDb = -90.0f, kEqRange = 15.0f;
 
@@ -38,6 +30,7 @@ private:
     float eqForY (float y) const;
     juce::Point<float> handlePos (int i) const;
     int handleAt (juce::Point<float>) const;   // handle index, 100 + crossover, or -1
+    std::vector<int> paramsOf (int target) const;
     void analyse (const mf::SpectrumFeed&, std::vector<float>& smoothed);
     void setParam (int p, float value);
 
@@ -72,38 +65,51 @@ private:
         juce::TextButton button;
         std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachment;
     };
-    struct Panel
+    // One hardware module: badge + on button on the title line, a grid of knobs, LED ladders on the right.
+    struct Section
     {
         juce::String title;
-        int onParam = -1;              // -1: always on
+        juce::Colour colour;
+        int onParam = -1;
         std::vector<Knob*> knobs;
         int cols = 1;
-        juce::Rectangle<int> area;
+        std::vector<int> ladders;           // gain-reduction meters (indexes into meterValues)
+        std::vector<juce::Component*> topButtons;
         Toggle* power = nullptr;
+        juce::Rectangle<int> area;
     };
 
-    Knob* knob (int param, const juce::String& text);
-    Toggle* toggle (int param, const juce::String& text);
-    void layoutPanel (Panel&);
-    void drawMeter (juce::Graphics&, juce::Rectangle<float>, float level, float hold, bool gr) const;
+    Knob* knob (int param, const juce::String& text, const juce::String& tip);
+    Toggle* toggle (int param, const juce::String& text, const juce::String& tip);
+    Section& section (const juce::String& title, juce::Colour colour, int onParam, int cols);
+    int sectionWidth (const Section&) const;
+    void layoutSection (Section&);
+    void renderBackdrop();
+    void drawLadder (juce::Graphics&, juce::Rectangle<int>, int meter, juce::Colour) const;
+    void drawVu (juce::Graphics&, juce::Rectangle<float>, float db, const juce::String& name) const;
+    void drawLoudness (juce::Graphics&) const;
+    juce::Rectangle<int> ladderArea (const Section&) const;
 
     MasterForgeProcessor& proc;
-    MasterLook look;
+    HardwareLook look;
+    juce::TooltipWindow tooltips { this, 600 };
+    juce::Image painting;   // optional artwork behind the rack (built in from MasterForge/art/ when present)
+    juce::Image backdrop;   // painting or sky + plates + screws + badges, rendered once per size
     SpectrumView spectrum;
 
     std::vector<std::unique_ptr<Knob>> knobs;
     std::vector<std::unique_ptr<Toggle>> toggles;
-    std::vector<Panel> panels;
+    std::vector<Section> sections;
     Toggle *compareButton = nullptr, *truePeakButton = nullptr;
 
     juce::ComboBox presetBox, soloBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> soloAttachment;
-    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, resetLoudness { "Reset" };
+    juce::TextButton prevPreset { "<" }, nextPreset { ">" }, resetLoudness { "RESET" };
 
-    juce::Rectangle<int> loudArea, grArea, limGrArea;
-    // meter state (UI thread)
-    float outL = 0, outR = 0, holdL = 0, holdR = 0, band[3] {}, lim = 0;
-    int holdTicks = 0;
+    juce::Rectangle<int> screenPlate, loudPlate, loudText, vuArea;
+    enum { mLow, mMid, mHigh, mLim, kNumMeters };
+    float meterValues[kNumMeters] {};       // gain reduction, dB (positive)
+    float needle[2] { -60.0f, -60.0f };     // VU needles: in, out
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MasterForgeEditor)
 };

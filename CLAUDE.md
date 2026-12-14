@@ -39,6 +39,7 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
 - `MasterForge/Source`: `MasterParams.h` (parameter table `kSpecs` + enum `P`, presets; plain C++), `MasterEngine.h`
   (EQ, 3-band LR4 dynamics + width, 4x oversampled saturation/air, true-peak look-ahead limiter, BS.1770 loudness,
   spectrum feeds; plain C++, real-time safe, constant latency reported to the host), processor, editor.
+  `HardwareLook.h` = a copy of VoxChain's `VoxLook` (keep the two looks in step); backdrop from `MasterForge/art/`.
   Param ids are stored in sessions: never rename/remove, append at the end of `P`/`kSpecs`.
   `MasterForge/tests/run.sh` (engine tests, `--full` + sanitizers, `--render [mix.wav]` presets/clicks/aliasing).
 - `reaper/`: `PercForge_Humanizer.jsfx`, `Keep odd/even notes in MIDI selection.lua`.

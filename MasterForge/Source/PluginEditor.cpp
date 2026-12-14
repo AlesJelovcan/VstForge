@@ -1,88 +1,77 @@
 #include "PluginEditor.h"
+#if MASTERFORGE_ART
+ #include "MasterArt.h"
+#endif
 
-namespace Colours
+namespace
 {
-    const juce::Colour bg       { 0xff101216 };
-    const juce::Colour panel    { 0xff1a1d24 };
-    const juce::Colour outline  { 0xff2c313b };
-    const juce::Colour accent   { 0xffe8b04a };   // gold
-    const juce::Colour accent2  { 0xff5fb8d6 };   // blue: input spectrum, gain reduction
-    const juce::Colour warn     { 0xffe0584f };
-    const juce::Colour text     { 0xffe8e9ec };
-    const juce::Colour dimText  { 0xff878e99 };
-}
+    constexpr int kCellW = 64;      // one knob
+    constexpr int kLadderW = 16;
+    constexpr int kTitleH = 32;
+    constexpr int kVuW = 118, kVuH = 92;
 
-static juce::Font font (float size, bool bold = false)
-{
-    return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
-}
+    juce::Font font (float size, bool bold = false)
+    {
+        return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
+    }
 
-// =====================================================================================  look
+    // an LCD window set into the panel (same as VoxChain's choice windows)
+    void lcdWindow (juce::Graphics& g, juce::Rectangle<float> r, float corner = 4.0f)
+    {
+        g.setColour (Colours::lcd);
+        g.fillRoundedRectangle (r, corner);
+        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.7f), 0.0f, r.getY(),
+                                                 juce::Colours::transparentBlack, 0.0f, r.getY() + 8.0f, false));
+        g.fillRoundedRectangle (r, corner);
+        g.setColour (juce::Colours::white.withAlpha (0.12f));
+        g.drawRoundedRectangle (r, corner, 1.0f);
+    }
 
-MasterLook::MasterLook()
-{
-    setColour (juce::Slider::textBoxTextColourId, Colours::text);
-    setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    setColour (juce::Label::textColourId, Colours::dimText);
-    setColour (juce::Label::outlineColourId, juce::Colours::transparentBlack);
-    setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
-    setColour (juce::Slider::textBoxHighlightColourId, Colours::accent.withAlpha (0.4f));
-    setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
-    setColour (juce::TextEditor::focusedOutlineColourId, Colours::accent);
-    setColour (juce::ComboBox::backgroundColourId, Colours::panel);
-    setColour (juce::ComboBox::outlineColourId, Colours::outline);
-    setColour (juce::ComboBox::textColourId, Colours::text);
-    setColour (juce::ComboBox::arrowColourId, Colours::accent);
-    setColour (juce::PopupMenu::backgroundColourId, Colours::panel);
-    setColour (juce::PopupMenu::textColourId, Colours::text);
-    setColour (juce::PopupMenu::highlightedBackgroundColourId, Colours::accent.withAlpha (0.3f));
-    setColour (juce::TextButton::textColourOffId, Colours::dimText);
-    setColour (juce::TextButton::textColourOnId, Colours::bg);
-    setColour (juce::TextButton::buttonColourId, Colours::panel);
-    setColour (juce::TextButton::buttonOnColourId, Colours::accent);
-}
+    // LCD text with a slight glow
+    void lcdText (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r, juce::Justification j, juce::Colour ink)
+    {
+        g.setColour (ink.withAlpha (0.25f));
+        g.drawText (t, r.translated (0.0f, 0.5f).expanded (0.5f), j, false);
+        g.setColour (ink);
+        g.drawText (t, r, j, false);
+    }
 
-void MasterLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float start, float end, juce::Slider& s)
-{
-    const auto r = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (3.0f);
-    const float radius = juce::jmin (r.getWidth(), r.getHeight()) * 0.5f;
-    const auto c = r.getCentre();
-    const float angle = start + pos * (end - start);
-    const bool bipolar = (bool) s.getProperties()["bipolar"];
-    const float from = bipolar ? (start + end) * 0.5f : start;
+    void plate (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, juce::Colour colour, int& screw)
+    {
+        // shadow, then a smoked plate the backdrop shows through
+        for (int i = 6; i >= 1; --i)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.07f));
+            g.fillRoundedRectangle (r.expanded ((float) i * 0.6f).translated (0.0f, (float) i * 0.7f), 7.0f);
+        }
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0x8a181b20), 0.0f, r.getY(), juce::Colour (0xa608090b), 0.0f, r.getBottom(), false));
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.16f));   // bevel: light top edge, dark outline
+        g.drawLine (r.getX() + 6.0f, r.getY() + 0.5f, r.getRight() - 6.0f, r.getY() + 0.5f, 1.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.8f));
+        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        g.setColour (colour.withAlpha (0.65f));
+        g.fillRect (r.getX() + 1.0f, r.getY() + 3.0f, 2.0f, r.getHeight() - 6.0f);   // colour edge on the left
 
-    juce::Path track;
-    track.addCentredArc (c.x, c.y, radius - 2, radius - 2, 0, start, end, true);
-    g.setColour (Colours::outline);
-    g.strokePath (track, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        for (auto p : { r.getTopLeft() + juce::Point<float> (7.0f, 7.0f), r.getTopRight() + juce::Point<float> (-7.0f, 7.0f),
+                        r.getBottomLeft() + juce::Point<float> (7.0f, -7.0f), r.getBottomRight() + juce::Point<float> (-7.0f, -7.0f) })
+            hw::drawScrew (g, p, 3.6f, (float) (screw++ * 37 % 180) * 0.0174533f);
 
-    juce::Path arc;
-    arc.addCentredArc (c.x, c.y, radius - 2, radius - 2, 0, juce::jmin (from, angle), juce::jmax (from, angle), true);
-    g.setColour (s.isEnabled() ? Colours::accent : Colours::dimText);
-    g.strokePath (arc, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        // enamel badge with the module's name
+        g.setFont (font (12.0f, true));
+        const float bw = (float) title.length() * 8.6f + 16.0f;
+        const juce::Rectangle<float> badge (r.getX() + 18.0f, r.getY() + 9.0f, bw, 20.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.6f));
+        g.fillRoundedRectangle (badge.translated (0.0f, 1.5f), 3.0f);
+        g.setGradientFill (juce::ColourGradient (colour.brighter (0.25f), 0.0f, badge.getY(), colour.darker (0.35f), 0.0f, badge.getBottom(), false));
+        g.fillRoundedRectangle (badge, 3.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.drawHorizontalLine ((int) badge.getY() + 1, badge.getX() + 2.0f, badge.getRight() - 2.0f);
+        g.setColour (juce::Colour (0xff121316));
+        g.drawText (title, badge, juce::Justification::centred, false);
+    }
 
-    const float capR = radius - 7;
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff343944), c.x, c.y - capR, juce::Colour (0xff1c1f26), c.x, c.y + capR, false));
-    g.fillEllipse (c.x - capR, c.y - capR, capR * 2, capR * 2);
-    g.setColour (juce::Colours::black.withAlpha (0.5f));
-    g.drawEllipse (c.x - capR, c.y - capR, capR * 2, capR * 2, 1.0f);
-
-    juce::Path tick;
-    tick.addRoundedRectangle (-1.5f, -capR + 3, 3.0f, capR * 0.45f, 1.5f);
-    g.setColour (Colours::text);
-    g.fillPath (tick, juce::AffineTransform::rotation (angle).translated (c.x, c.y));
-}
-
-void MasterLook::drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& colour, bool over, bool down)
-{
-    auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-    auto c = colour;
-    if (over) c = c.brighter (0.1f);
-    if (down) c = c.darker (0.1f);
-    g.setColour (c);
-    g.fillRoundedRectangle (r, 4.0f);
-    g.setColour (b.getToggleState() ? c.brighter (0.2f) : Colours::outline);
-    g.drawRoundedRectangle (r, 4.0f, 1.0f);
+    int badgeWidth (const juce::String& title) { return (int) ((float) title.length() * 8.6f) + 16 + 30; }
 }
 
 // =====================================================================================  spectrum + EQ
@@ -92,12 +81,11 @@ SpectrumView::SpectrumView (MasterForgeProcessor& p) : proc (p)
     fftData.assign ((size_t) kFftSize * 2, 0.0f);
     inSpec.assign ((size_t) kFftSize / 2, kMinDb);
     outSpec.assign ((size_t) kFftSize / 2, kMinDb);
-    handles = { { mf::pLowCut, -1, -1, "Cut" },
-                { mf::pLsFreq, mf::pLsGain, -1, "Low" },
-                { mf::pB1Freq, mf::pB1Gain, mf::pB1Q, "1" },
-                { mf::pB2Freq, mf::pB2Gain, mf::pB2Q, "2" },
-                { mf::pHsFreq, mf::pHsGain, -1, "High" } };
-    setRepaintsOnMouseActivity (false);
+    handles = { { mf::pLowCut, -1, -1, "C", Colours::clean },
+                { mf::pLsFreq, mf::pLsGain, -1, "L", Colours::eq },
+                { mf::pB1Freq, mf::pB1Gain, mf::pB1Q, "1", Colours::eq },
+                { mf::pB2Freq, mf::pB2Gain, mf::pB2Q, "2", Colours::eq },
+                { mf::pHsFreq, mf::pHsGain, -1, "H", Colours::eq } };
 }
 
 float SpectrumView::xForFreq (float f) const { return (float) getWidth() * std::log (f / 20.0f) / std::log (1000.0f); }
@@ -126,26 +114,26 @@ int SpectrumView::handleAt (juce::Point<float> p) const
     return -1;
 }
 
+std::vector<int> SpectrumView::paramsOf (int target) const
+{
+    if (target >= 100) return { target == 100 ? mf::pXLow : mf::pXHigh };
+    const auto& h = handles[(size_t) target];
+    if (h.gain >= 0) return { h.freq, h.gain };
+    return { h.freq };
+}
+
 void SpectrumView::setParam (int p, float value)
 {
     if (auto* rp = proc.param (p))
         rp->setValueNotifyingHost (rp->convertTo0to1 (juce::jlimit (mf::kSpecs[p].min, mf::kSpecs[p].max, value)));
 }
 
-static std::vector<int> paramsOf (int target, const std::vector<int>& handleParams)
-{
-    if (target >= 100) return { target == 100 ? mf::pXLow : mf::pXHigh };
-    return handleParams;
-}
-
 void SpectrumView::mouseDown (const juce::MouseEvent& e)
 {
     dragging = handleAt (e.position);
-    if (dragging < 0) return;
-    std::vector<int> ps;
-    if (dragging < 100) { const auto& h = handles[(size_t) dragging]; ps = { h.freq }; if (h.gain >= 0) ps.push_back (h.gain); }
-    for (int p : paramsOf (dragging, ps))
-        if (auto* rp = proc.param (p)) rp->beginChangeGesture();
+    if (dragging >= 0)
+        for (int p : paramsOf (dragging))
+            if (auto* rp = proc.param (p)) rp->beginChangeGesture();
 }
 
 void SpectrumView::mouseDrag (const juce::MouseEvent& e)
@@ -153,9 +141,7 @@ void SpectrumView::mouseDrag (const juce::MouseEvent& e)
     if (dragging < 0) return;
     const float f = freqForX (juce::jlimit (0.0f, (float) getWidth(), e.position.x));
     if (dragging >= 100)
-    {
         setParam (dragging == 100 ? mf::pXLow : mf::pXHigh, f);
-    }
     else
     {
         const auto& h = handles[(size_t) dragging];
@@ -168,11 +154,9 @@ void SpectrumView::mouseDrag (const juce::MouseEvent& e)
 
 void SpectrumView::mouseUp (const juce::MouseEvent&)
 {
-    if (dragging < 0) return;
-    std::vector<int> ps;
-    if (dragging < 100) { const auto& h = handles[(size_t) dragging]; ps = { h.freq }; if (h.gain >= 0) ps.push_back (h.gain); }
-    for (int p : paramsOf (dragging, ps))
-        if (auto* rp = proc.param (p)) rp->endChangeGesture();
+    if (dragging >= 0)
+        for (int p : paramsOf (dragging))
+            if (auto* rp = proc.param (p)) rp->endChangeGesture();
     dragging = -1;
 }
 
@@ -189,8 +173,7 @@ void SpectrumView::mouseDoubleClick (const juce::MouseEvent& e)
     const int i = handleAt (e.position);
     if (i < 0 || i >= 100) return;
     const auto& h = handles[(size_t) i];
-    const int p = h.gain >= 0 ? h.gain : h.freq;
-    if (auto* rp = proc.param (p))
+    if (auto* rp = proc.param (h.gain >= 0 ? h.gain : h.freq))
     {
         rp->beginChangeGesture();
         rp->setValueNotifyingHost (rp->getDefaultValue());
@@ -221,7 +204,7 @@ void SpectrumView::analyse (const mf::SpectrumFeed& feed, std::vector<float>& sm
     const float fs = (float) proc.getSampleRateOrDefault();
     for (size_t k = 1; k < smoothed.size(); ++k)
     {
-        // a sine reads its level; +3 dB per octave above 1 kHz (and less below) so a mix looks level
+        // a sine reads its level; tilted +3 dB per octave around 1 kHz so a balanced mix looks level
         const float f = (float) k * fs / (float) kFftSize;
         const float db = juce::Decibels::gainToDecibels (fftData[k] * 4.0f / (float) kFftSize, kMinDb)
                        + 3.0f * std::log2 (juce::jmax (f, 1.0f) / 1000.0f);
@@ -240,29 +223,30 @@ void SpectrumView::update()
 void SpectrumView::paint (juce::Graphics& g)
 {
     const float W = (float) getWidth(), H = (float) getHeight();
-    g.setColour (juce::Colour (0xff0c0e12));
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    lcdWindow (g, getLocalBounds().toFloat());
+    g.saveState();
+    g.reduceClipRegion (getLocalBounds().reduced (1));
 
-    // grid
-    g.setFont (font (10.0f));
+    // grid, printed faintly on the screen
+    g.setFont (font (9.5f, true));
     for (float f : { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
     {
         const float x = xForFreq (f);
-        g.setColour (Colours::outline.withAlpha (0.6f));
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
         g.drawVerticalLine ((int) x, 0, H);
-        g.setColour (Colours::dimText);
+        g.setColour (Colours::dimText.withAlpha (0.8f));
         g.drawText (f >= 1000 ? juce::String ((int) f / 1000) + "k" : juce::String ((int) f), (int) x + 3, (int) H - 14, 30, 12, juce::Justification::left);
     }
     for (float db : { -12.0f, -6.0f, 0.0f, 6.0f, 12.0f })
     {
         const float y = yForEq (db);
-        g.setColour (Colours::outline.withAlpha (std::abs (db) < 0.1f ? 0.9f : 0.5f));
+        g.setColour (juce::Colours::white.withAlpha (std::abs (db) < 0.1f ? 0.16f : 0.07f));
         g.drawHorizontalLine ((int) y, 0, W);
-        g.setColour (Colours::dimText);
-        g.drawText ((db > 0 ? "+" : "") + juce::String ((int) db), (int) W - 28, (int) y - 12, 24, 12, juce::Justification::right);
+        g.setColour (Colours::dimText.withAlpha (0.8f));
+        g.drawText ((db > 0 ? "+" : "") + juce::String ((int) db), (int) W - 30, (int) y - 12, 26, 12, juce::Justification::right);
     }
 
-    // spectra
+    // spectra: input in bone, output in the EQ's teal
     const float fs = (float) proc.getSampleRateOrDefault();
     auto spectrumPath = [&] (const std::vector<float>& spec)
     {
@@ -282,32 +266,32 @@ void SpectrumView::paint (juce::Graphics& g)
         return p;
     };
     const auto inP = spectrumPath (inSpec), outP = spectrumPath (outSpec);
-    g.setColour (Colours::accent2.withAlpha (0.18f));
+    g.setColour (Colours::clean.withAlpha (0.10f));
     g.fillPath (inP);
-    g.setColour (Colours::accent.withAlpha (0.12f));
+    g.setGradientFill (juce::ColourGradient (Colours::eq.withAlpha (0.28f), 0, 0, Colours::eq.withAlpha (0.04f), 0, H, false));
     g.fillPath (outP);
-    g.setColour (Colours::accent.withAlpha (0.55f));
+    g.setColour (Colours::eq.withAlpha (0.7f));
     g.strokePath (outP, juce::PathStrokeType (1.0f));
 
     const auto s = proc.currentSettings();
 
-    // crossovers
+    // crossovers, in the dynamics colour
     const float dash[] { 4.0f, 4.0f };
-    const bool mbOn = s[mf::pMbOn] > 0.5f || s[mf::pImgOn] > 0.5f;
+    const bool bandsUsed = s[mf::pMbOn] > 0.5f || s[mf::pImgOn] > 0.5f;
     for (int k = 0; k < 2; ++k)
     {
         const float x = xForFreq (s[(size_t) (k == 0 ? mf::pXLow : mf::pXHigh)]);
-        g.setColour (Colours::accent2.withAlpha (hover == 100 + k || dragging == 100 + k ? 0.9f : (mbOn ? 0.5f : 0.2f)));
-        g.drawDashedLine ({ x, 0, x, H }, dash, 2, 1.0f);
+        g.setColour (Colours::dyn.withAlpha (hover == 100 + k || dragging == 100 + k ? 0.95f : (bandsUsed ? 0.55f : 0.2f)));
+        g.drawDashedLine ({ x, 0, x, H }, dash, 2, 1.2f);
     }
-    g.setColour (Colours::accent2.withAlpha (0.7f));
     g.setFont (font (10.0f, true));
     const float xl = xForFreq (s[mf::pXLow]), xh = xForFreq (s[mf::pXHigh]);
-    g.drawText ("LOW", 0, 4, (int) xl, 12, juce::Justification::centred);
-    g.drawText ("MID", (int) xl, 4, (int) (xh - xl), 12, juce::Justification::centred);
-    g.drawText ("HIGH", (int) xh, 4, (int) (W - xh), 12, juce::Justification::centred);
+    const auto ink = Colours::dyn.withAlpha (bandsUsed ? 0.9f : 0.35f);
+    lcdText (g, "LOW", { 0, 6, xl, 12 }, juce::Justification::centred, ink);
+    lcdText (g, "MID", { xl, 6, xh - xl, 12 }, juce::Justification::centred, ink);
+    lcdText (g, "HIGH", { xh, 6, W - xh, 12 }, juce::Justification::centred, ink);
 
-    // EQ curve
+    // EQ curve, glowing
     const bool eqOn = s[mf::pEqOn] > 0.5f;
     juce::Path curve;
     for (float x = 0; x <= W; x += 2.0f)
@@ -315,47 +299,57 @@ void SpectrumView::paint (juce::Graphics& g)
         const float y = yForEq ((float) mf::eqResponseDb (s, freqForX (x), fs));
         if (curve.isEmpty()) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
     }
-    g.setColour ((eqOn ? Colours::text : Colours::dimText).withAlpha (eqOn ? 0.9f : 0.4f));
-    g.strokePath (curve, juce::PathStrokeType (2.0f));
+    const auto curveInk = eqOn ? Colours::text : Colours::dimText.withAlpha (0.5f);
+    g.setColour (curveInk.withAlpha (0.18f));
+    g.strokePath (curve, juce::PathStrokeType (5.0f));
+    g.setColour (curveInk);
+    g.strokePath (curve, juce::PathStrokeType (1.8f));
 
-    // handles
+    // handles: little LEDs
     for (int i = 0; i < (int) handles.size(); ++i)
     {
         const auto p = handlePos (i);
+        const auto& h = handles[(size_t) i];
         const bool hot = hover == i || dragging == i;
-        g.setColour ((eqOn ? Colours::accent : Colours::dimText).withAlpha (hot ? 1.0f : 0.8f));
-        g.fillEllipse (p.x - 6, p.y - 6, 12, 12);
-        g.setColour (Colours::bg);
+        const auto c = eqOn ? h.colour : Colours::dimText;
+        if (hot || eqOn)
+        {
+            g.setGradientFill (juce::ColourGradient (c.withAlpha (hot ? 0.6f : 0.3f), p.x, p.y, c.withAlpha (0.0f), p.x + 16.0f, p.y, true));
+            g.fillEllipse (p.x - 16, p.y - 16, 32, 32);
+        }
+        g.setGradientFill (juce::ColourGradient (c.brighter (0.6f), p.x - 2, p.y - 3, c, p.x + 3, p.y + 4, true));
+        g.fillEllipse (p.x - 7, p.y - 7, 14, 14);
+        g.setColour (juce::Colours::black.withAlpha (0.8f));
+        g.drawEllipse (p.x - 7, p.y - 7, 14, 14, 0.8f);
+        g.setColour (juce::Colour (0xff121316));
         g.setFont (font (9.0f, true));
-        g.drawText (juce::String (handles[(size_t) i].label).substring (0, 1), juce::Rectangle<float> (p.x - 6, p.y - 6, 12, 12), juce::Justification::centred);
+        g.drawText (h.label, juce::Rectangle<float> (p.x - 7, p.y - 7, 14, 14), juce::Justification::centred);
         if (hot)
         {
-            const auto& h = handles[(size_t) i];
             juce::String t = proc.param (h.freq)->getCurrentValueAsText();
             if (h.gain >= 0) t << "  " << proc.param (h.gain)->getCurrentValueAsText();
             if (h.q >= 0) t << "  width " << juce::String (s[(size_t) h.q], 1);
-            g.setColour (Colours::text);
-            g.setFont (font (11.0f));
-            g.drawText (t, juce::Rectangle<float> (p.x - 110, p.y - 26, 220, 14), juce::Justification::centred);
+            g.setFont (font (11.0f, true));
+            lcdText (g, t, juce::Rectangle<float> (p.x - 110, p.y - 28, 220, 14), juce::Justification::centred, Colours::eq);
         }
     }
-    g.setColour (Colours::outline);
-    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 6.0f, 1.0f);
+    g.restoreState();
 }
 
 // =====================================================================================  editor
 
-MasterForgeEditor::Knob* MasterForgeEditor::knob (int param, const juce::String& text)
+MasterForgeEditor::Knob* MasterForgeEditor::knob (int param, const juce::String& text, const juce::String& tip)
 {
     auto k = std::make_unique<Knob>();
-    k->slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 15);
+    const auto& s = mf::kSpecs[param];
+    k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 16);
+    k->slider.setTooltip (tip);
+    if (s.min < 0 && std::abs (s.min + s.max) < 0.01f)
+        k->slider.getProperties().set (hw::kBipolar, true);   // the lit scale grows from the middle
     k->label.setText (text, juce::dontSendNotification);
     k->label.setJustificationType (juce::Justification::centred);
-    k->label.setFont (font (11.0f));
-    const auto& s = mf::kSpecs[param];
-    k->slider.getProperties().set ("bipolar", s.min < 0 && std::abs (s.min + s.max) < 0.01f);
-    k->slider.setTooltip (s.name);
+    k->label.setFont (font (11.0f, true));
+    k->label.setTooltip (tip);
     addAndMakeVisible (k->slider);
     addAndMakeVisible (k->label);
     k->attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, s.id, k->slider);
@@ -363,60 +357,126 @@ MasterForgeEditor::Knob* MasterForgeEditor::knob (int param, const juce::String&
     return knobs.back().get();
 }
 
-MasterForgeEditor::Toggle* MasterForgeEditor::toggle (int param, const juce::String& text)
+MasterForgeEditor::Toggle* MasterForgeEditor::toggle (int param, const juce::String& text, const juce::String& tip)
 {
     auto t = std::make_unique<Toggle>();
     t->button.setButtonText (text);
     t->button.setClickingTogglesState (true);
+    t->button.setTooltip (tip);
     addAndMakeVisible (t->button);
     t->attachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, mf::kSpecs[param].id, t->button);
     toggles.push_back (std::move (t));
     return toggles.back().get();
 }
 
+MasterForgeEditor::Section& MasterForgeEditor::section (const juce::String& title, juce::Colour colour, int onParam, int cols)
+{
+    Section s;
+    s.title = title; s.colour = colour; s.onParam = onParam; s.cols = cols;
+    sections.push_back (std::move (s));
+    return sections.back();
+}
+
 MasterForgeEditor::MasterForgeEditor (MasterForgeProcessor& p)
     : AudioProcessorEditor (&p), proc (p), spectrum (p)
 {
     setLookAndFeel (&look);
+#if MASTERFORGE_ART
+    {
+        int size = 0;
+        if (auto* data = MasterArt::getNamedResource (MasterArt::namedResourceList[0], size))
+            painting = juce::ImageCache::getFromMemory (data, size);
+    }
+#endif
     addAndMakeVisible (spectrum);
 
     using namespace mf;
-    auto makePanel = [] (const char* title, int on, std::vector<Knob*> ks, int cols)
     {
-        Panel pn;
-        pn.title = title; pn.onParam = on; pn.knobs = std::move (ks); pn.cols = cols;
-        return pn;
-    };
-    panels.push_back (makePanel ("EQ", pEqOn, { knob (pLowCut, "Low Cut"), knob (pLsFreq, "Low Freq"), knob (pLsGain, "Low"), knob (pHsFreq, "High Freq"),
-                                       knob (pB1Freq, "Bell 1"), knob (pB1Gain, "Gain"), knob (pB1Q, "Width"), knob (pHsGain, "High"),
-                                       knob (pB2Freq, "Bell 2"), knob (pB2Gain, "Gain"), knob (pB2Q, "Width") }, 4));
-    panels.push_back (makePanel ("DYNAMICS", pMbOn, { knob (pThrLow, "Low Thresh"), knob (pRatioLow, "Ratio"), knob (pGainLow, "Makeup"),
-                                             knob (pXLow, "Low/Mid"), knob (pMbAttack, "Attack"),
-                                             knob (pThrMid, "Mid Thresh"), knob (pRatioMid, "Ratio"), knob (pGainMid, "Makeup"),
-                                             knob (pXHigh, "Mid/High"), knob (pMbRelease, "Release"),
-                                             knob (pThrHigh, "High Thresh"), knob (pRatioHigh, "Ratio"), knob (pGainHigh, "Makeup") }, 5));
-    panels.push_back (makePanel ("WIDTH", pImgOn, { knob (pWidthLow, "Low"), knob (pWidthMid, "Mid"), knob (pWidthHigh, "High"), knob (pMonoBass, "Mono Bass") }, 2));
-    panels.push_back (makePanel ("SATURATION", pSatOn, { knob (pDrive, "Drive"), knob (pSatMix, "Mix"), knob (pAirAmount, "Air"), knob (pAirFreq, "Air Freq") }, 2));
-    panels.push_back (makePanel ("LIMITER", pLimOn, { knob (pLimGain, "Push"), knob (pCeiling, "Ceiling"), knob (pLimRelease, "Release") }, 2));
-    panels.push_back (makePanel ("LEVEL", -1, { knob (pInGain, "Input"), knob (pOutGain, "Output") }, 1));
-    for (auto& pn : panels)
-        if (pn.onParam >= 0)
-            pn.power = toggle (pn.onParam, "ON");
+        auto& s = section ("EQ", Colours::eq, pEqOn, 4);
+        s.knobs = { knob (pLowCut, "Low Cut", "Removes rumble below this frequency that nobody hears but that eats loudness."),
+                    knob (pLsFreq, "Low Freq", "Where the low shelf starts."),
+                    knob (pLsGain, "Low", "More or less bass: everything below Low Freq."),
+                    knob (pHsFreq, "High Freq", "Where the high shelf starts."),
+                    knob (pB1Freq, "Bell 1", "First bell: usually low mids (mud around 200-500 Hz)."),
+                    knob (pB1Gain, "Gain", "Boost or cut around Bell 1."),
+                    knob (pB1Q, "Width", "Higher = a narrower bell."),
+                    knob (pHsGain, "High", "More or less top end: everything above High Freq."),
+                    knob (pB2Freq, "Bell 2", "Second bell: usually presence or harshness (2-5 kHz)."),
+                    knob (pB2Gain, "Gain", "Boost or cut around Bell 2."),
+                    knob (pB2Q, "Width", "Higher = a narrower bell.") };
+    }
+    {
+        auto& s = section ("DYNAMICS", Colours::dyn, pMbOn, 5);
+        s.knobs = { knob (pThrLow, "Low Thr", "Lows louder than this get turned down."),
+                    knob (pRatioLow, "Ratio", "How hard: 2:1 is gentle, 6:1 is firm."),
+                    knob (pGainLow, "Makeup", "Turns the low band back up after compression."),
+                    knob (pXLow, "Low/Mid", "Where low ends and mid begins (also the dashed line on the screen)."),
+                    knob (pMbAttack, "Attack", "How fast it grabs. Slower lets drum hits through."),
+                    knob (pThrMid, "Mid Thr", "Mids louder than this get turned down."),
+                    knob (pRatioMid, "Ratio", "How hard: 2:1 is gentle, 6:1 is firm."),
+                    knob (pGainMid, "Makeup", "Turns the mid band back up after compression."),
+                    knob (pXHigh, "Mid/High", "Where mid ends and high begins."),
+                    knob (pMbRelease, "Release", "How fast it lets go."),
+                    knob (pThrHigh, "High Thr", "Highs louder than this get turned down (tames harsh cymbals)."),
+                    knob (pRatioHigh, "Ratio", "How hard: 2:1 is gentle, 6:1 is firm."),
+                    knob (pGainHigh, "Makeup", "Turns the high band back up after compression.") };
+        s.ladders = { mLow, mMid, mHigh };
+        soloBox.addItemList ({ "SOLO OFF", "SOLO LOW", "SOLO MID", "SOLO HIGH" }, 1);
+        soloBox.setTooltip ("Listen to one band alone");
+        soloBox.setColour (juce::ComboBox::textColourId, Colours::dyn);
+        addAndMakeVisible (soloBox);
+        soloAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, kSpecs[pSolo].id, soloBox);
+        s.topButtons = { &soloBox };
+    }
+    {
+        auto& s = section ("WIDTH", Colours::width, pImgOn, 2);
+        s.knobs = { knob (pWidthLow, "Low", "Stereo width of the lows. Less is tighter."),
+                    knob (pWidthMid, "Mid", "Stereo width of the mids."),
+                    knob (pWidthHigh, "High", "Stereo width of the highs. More sounds wider and airier."),
+                    knob (pMonoBass, "Mono Bass", "Everything below this is mono: a solid centre for kick and bass.") };
+    }
+    {
+        auto& s = section ("SATURATION", Colours::sat, pSatOn, 2);
+        s.knobs = { knob (pDrive, "Drive", "Rounds off peaks like tape. Quiet parts keep their level."),
+                    knob (pSatMix, "Mix", "Blend of saturated and clean."),
+                    knob (pAirAmount, "Air", "Adds sheen and sparkle above Air Freq."),
+                    knob (pAirFreq, "Air Freq", "Where the air starts.") };
+    }
+    {
+        auto& s = section ("LIMITER", Colours::limiter, pLimOn, 2);
+        s.knobs = { knob (pLimGain, "Push", "Drives the song into the limiter: this is what makes it louder."),
+                    knob (pCeiling, "Ceiling", "The highest level that gets out. -1 dB is safe for streaming."),
+                    knob (pLimRelease, "Release", "How fast it lets go. Short is louder, long is smoother.") };
+        s.ladders = { mLim };
+        truePeakButton = toggle (pTruePeak, "TRUE PEAK", "Also catches the peaks between samples, so the file stays under the ceiling after MP3 or streaming conversion.");
+        s.topButtons = { &truePeakButton->button };
+    }
+    {
+        auto& s = section ("LEVEL", Colours::level, -1, 1);
+        s.knobs = { knob (pInGain, "Input", "Level going in."),
+                    knob (pOutGain, "Output", "Level after the limiter.") };
+    }
+    for (auto& s : sections)
+    {
+        for (auto* k : s.knobs)
+            k->slider.setColour (juce::Slider::rotarySliderFillColourId, s.colour);
+        if (s.onParam >= 0)
+        {
+            s.power = toggle (s.onParam, "ON", "Switch " + s.title.toLowerCase() + " on or off");
+            s.power->button.setColour (juce::TextButton::buttonOnColourId, s.colour);
+        }
+    }
+    truePeakButton->button.setColour (juce::TextButton::buttonOnColourId, Colours::limiter);
 
-    truePeakButton = toggle (pTruePeak, "True peak");
-    truePeakButton->button.setTooltip ("Also catch the peaks between samples, so the file stays under the ceiling after conversion to MP3 or streaming");
-    compareButton = toggle (pCompare, "Compare at same loudness");
-    compareButton->button.setTooltip ("Hear your original mix, turned up or down to the loudness of the result, so louder doesn't fool your ears");
-
-    soloBox.addItemList ({ "Solo: off", "Solo: low", "Solo: mid", "Solo: high" }, 1);
-    soloBox.setTooltip ("Listen to one band alone");
-    addAndMakeVisible (soloBox);
-    soloAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, kSpecs[pSolo].id, soloBox);
+    compareButton = toggle (pCompare, "COMPARE", "Hear your original mix at the same loudness as the result, so louder doesn't fool your ears.");
+    compareButton->button.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffffd166));
 
     for (int i = 0; i < proc.getNumPrograms(); ++i)
         presetBox.addItem (proc.getProgramName (i), i + 1);
     presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
     presetBox.onChange = [this] { proc.setCurrentProgram (presetBox.getSelectedId() - 1); };
+    presetBox.setTooltip ("Starting points by style. Every knob can be changed afterwards.");
+    presetBox.setColour (juce::ComboBox::textColourId, Colours::limiter);
     addAndMakeVisible (presetBox);
     auto step = [this] (int d)
     {
@@ -427,11 +487,15 @@ MasterForgeEditor::MasterForgeEditor (MasterForgeProcessor& p)
     prevPreset.onClick = [step] { step (-1); };
     nextPreset.onClick = [step] { step (1); };
     resetLoudness.onClick = [this] { proc.engine.resetLoudness.store (true); };
-    resetLoudness.setTooltip ("Start measuring the integrated loudness and true peak again");
+    resetLoudness.setTooltip ("Start measuring the whole-song loudness and the highest true peak again");
+    resetLoudness.setColour (juce::TextButton::buttonOnColourId, Colours::loud);
     for (auto* b : { &prevPreset, &nextPreset, &resetLoudness })
+    {
+        b->getProperties().set ("noLed", true);
         addAndMakeVisible (*b);
+    }
 
-    setSize (1200, 740);
+    setSize (1480, 790);
     startTimerHz (30);
 }
 
@@ -441,246 +505,321 @@ MasterForgeEditor::~MasterForgeEditor()
     setLookAndFeel (nullptr);
 }
 
-void MasterForgeEditor::timerCallback()
+int MasterForgeEditor::sectionWidth (const Section& s) const
 {
-    spectrum.update();
-
-    auto& m = proc.engine.meters;
-    auto decay = [] (float& v, float in) { v = juce::jmax (in, v * 0.85f); };
-    decay (outL, m.outPeakL.exchange (0.0f));
-    decay (outR, m.outPeakR.exchange (0.0f));
-    if (outL > holdL || outR > holdR || ++holdTicks > 45) { holdL = outL; holdR = outR; holdTicks = 0; }
-    for (int b = 0; b < 3; ++b)
-        band[b] = juce::jmin (m.bandGr[b].exchange (0.0f), band[b] * 0.8f);
-    lim = juce::jmin (m.limGr.exchange (0.0f), lim * 0.8f);
-
-    // switched-off modules and controls that do nothing right now look dimmed
-    const auto s = proc.currentSettings();
-    for (auto& pn : panels)
-    {
-        const bool on = pn.onParam < 0 || s[(size_t) pn.onParam] > 0.5f;
-        for (auto* k : pn.knobs)
-        {
-            k->slider.setAlpha (on ? 1.0f : 0.4f);
-            k->label.setAlpha (on ? 1.0f : 0.4f);
-        }
-    }
-    const bool satOn = s[mf::pSatOn] > 0.5f;
-    for (auto* k : panels[3].knobs)
-        if (k->slider.getProperties()["air"]) k->slider.setAlpha (satOn ? 1.0f : 0.4f);
-    truePeakButton->button.setAlpha (s[mf::pLimOn] > 0.5f ? 1.0f : 0.4f);
-    soloBox.setAlpha (s[mf::pMbOn] > 0.5f || s[mf::pImgOn] > 0.5f || s[mf::pSolo] > 0.5f ? 1.0f : 0.6f);
-
-    if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
-        presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
-
-    repaint (loudArea);
-    repaint (grArea);
-    repaint (limGrArea);
+    int top = badgeWidth (s.title);
+    if (s.power != nullptr) top += 50;
+    for (auto* c : s.topButtons) top += c->getWidth() > 0 ? c->getWidth() + 6 : 106;
+    const int body = s.cols * kCellW + (s.ladders.empty() ? 0 : 10 + (int) s.ladders.size() * (kLadderW + 6));
+    return juce::jmax (top, body + 24);
 }
 
-void MasterForgeEditor::drawMeter (juce::Graphics& g, juce::Rectangle<float> r, float level, float hold, bool gr) const
+juce::Rectangle<int> MasterForgeEditor::ladderArea (const Section& s) const
 {
-    g.setColour (juce::Colour (0xff0c0e12));
-    g.fillRoundedRectangle (r, 2.0f);
-    if (gr)
-    {
-        // gain reduction grows downwards from the top: 0 .. -12 dB
-        const float frac = juce::jlimit (0.0f, 1.0f, -level / 12.0f);
-        g.setColour (Colours::accent2);
-        g.fillRect (r.withHeight (r.getHeight() * frac));
-        return;
-    }
-    auto toFrac = [] (float v) { return juce::jlimit (0.0f, 1.0f, (juce::Decibels::gainToDecibels (v, -60.0f) + 48.0f) / 48.0f); };
-    const float f = toFrac (level);
-    g.setColour (level > 0.999f ? Colours::warn : Colours::accent);
-    g.fillRect (r.withTrimmedTop (r.getHeight() * (1.0f - f)));
-    g.setColour (hold > 0.999f ? Colours::warn : Colours::text);
-    g.fillRect (r.getX(), r.getBottom() - r.getHeight() * toFrac (hold) - 1, r.getWidth(), 2.0f);
+    auto r = s.area.reduced (12).withTrimmedTop (kTitleH + 6).withTrimmedBottom (4);
+    return r.removeFromRight ((int) s.ladders.size() * (kLadderW + 6));
 }
 
-void MasterForgeEditor::paint (juce::Graphics& g)
+void MasterForgeEditor::layoutSection (Section& s)
 {
-    g.fillAll (Colours::bg);
-    g.setColour (Colours::text);
-    g.setFont (font (22.0f, true));
-    g.drawText ("MASTERFORGE", 16, 10, 220, 28, juce::Justification::centredLeft);
-    g.setColour (Colours::dimText);
-    g.setFont (font (12.0f));
-    g.drawText ("mastering suite", 186, 14, 200, 22, juce::Justification::centredLeft);
-
-    auto drawPanel = [&g] (juce::Rectangle<int> r, const juce::String& title)
+    auto title = s.area.reduced (12, 0).withTrimmedTop (9).withHeight (22);
+    if (s.power != nullptr)
+        s.power->button.setBounds (title.removeFromRight (46));
+    for (auto it = s.topButtons.rbegin(); it != s.topButtons.rend(); ++it)
     {
-        g.setColour (Colours::panel);
-        g.fillRoundedRectangle (r.toFloat(), 8.0f);
-        g.setColour (Colours::outline);
-        g.drawRoundedRectangle (r.toFloat(), 8.0f, 1.0f);
-        g.setColour (Colours::accent);
-        g.setFont (font (12.0f, true));
-        g.drawText (title, r.getX() + 10, r.getY() + 6, r.getWidth() - 20, 16, juce::Justification::centredLeft);
-    };
-    for (auto& pn : panels)
-        drawPanel (pn.area, pn.title);
-
-    // dynamics: gain reduction per band
-    {
-        auto r = grArea.toFloat();
-        g.setFont (font (10.0f));
-        const float w = r.getWidth() / 3.0f;
-        const char* names[] { "L", "M", "H" };
-        for (int b = 0; b < 3; ++b)
-        {
-            auto col = juce::Rectangle<float> (r.getX() + b * w, r.getY(), w, r.getHeight()).reduced (5, 0);
-            g.setColour (Colours::dimText);
-            g.drawText (names[b], col.removeFromBottom (12), juce::Justification::centred);
-            drawMeter (g, col, band[b], 0, true);
-        }
-    }
-    // limiter gain reduction
-    {
-        auto r = limGrArea.toFloat();
-        g.setColour (Colours::dimText);
-        g.setFont (font (10.0f));
-        g.drawText ("Reduction " + juce::String (lim, 1) + " dB", r.removeFromTop (14), juce::Justification::centred);
-        r = r.reduced (4, 2);
-        g.setColour (juce::Colour (0xff0c0e12));
-        g.fillRoundedRectangle (r, 2.0f);
-        g.setColour (Colours::accent2);
-        const float frac = juce::jlimit (0.0f, 1.0f, -lim / 12.0f);
-        g.fillRect (r.withTrimmedLeft (r.getWidth() * (1.0f - frac)));
+        title.removeFromRight (6);
+        (*it)->setBounds (title.removeFromRight (100));
     }
 
-    // loudness panel
+    auto body = s.area.reduced (12).withTrimmedTop (kTitleH + 2);
+    if (! s.ladders.empty()) body.removeFromRight ((int) s.ladders.size() * (kLadderW + 6) + 6);
+    body = body.withSizeKeepingCentre (juce::jmin (body.getWidth(), s.cols * kCellW), body.getHeight());
+    const int rows = 3, rh = body.getHeight() / rows;
+    for (size_t i = 0; i < s.knobs.size(); ++i)
     {
-        drawPanel (loudArea, "LOUDNESS");
-        auto& m = proc.engine.meters;
-        auto r = loudArea.reduced (12);
-        r.removeFromTop (22);
-        auto meters = r.removeFromRight (34);
-        r.removeFromRight (8);
-        auto lufs = [] (float v) { return v <= -99.0f ? juce::String ("--") : juce::String (v, 1); };
-
-        g.setColour (Colours::text);
-        g.setFont (font (34.0f, true));
-        g.drawText (lufs (m.shortTerm.load()), r.removeFromTop (40), juce::Justification::centredLeft);
-        g.setColour (Colours::dimText);
-        g.setFont (font (11.0f));
-        g.drawText ("LUFS short-term (last 3 s)", r.removeFromTop (16), juce::Justification::centredLeft);
-        r.removeFromTop (8);
-
-        auto row = [&] (const juce::String& name, const juce::String& value, juce::Colour c)
-        {
-            auto line = r.removeFromTop (22);
-            g.setColour (Colours::dimText);
-            g.setFont (font (12.0f));
-            g.drawText (name, line, juce::Justification::centredLeft);
-            g.setColour (c);
-            g.setFont (font (14.0f, true));
-            g.drawText (value, line, juce::Justification::centredRight);
-        };
-        row ("Integrated (whole song)", lufs (m.integrated.load()) + " LUFS", Colours::text);
-        row ("Momentary", lufs (m.momentary.load()) + " LUFS", Colours::text);
-        const float tp = juce::Decibels::gainToDecibels (m.truePeakMax.load(), -100.0f);
-        const auto s = proc.currentSettings();
-        row ("True peak (highest)", tp <= -99.0f ? juce::String ("--") : juce::String (tp, 1) + " dB",
-             tp > s[mf::pCeiling] + 0.05f && s[mf::pLimOn] > 0.5f ? Colours::warn : Colours::text);
-        const float gainMatch = m.shortTerm.load() - m.inShortTerm.load();
-        row ("Louder than the original", m.inShortTerm.load() <= -99.0f ? juce::String ("--")
-                                         : (gainMatch >= 0 ? "+" : "") + juce::String (gainMatch, 1) + " dB", Colours::text);
-
-        // correlation: -1 (out of phase) .. +1 (mono)
-        r.removeFromTop (8);
-        g.setColour (Colours::dimText);
-        g.setFont (font (11.0f));
-        g.drawText ("Stereo correlation", r.removeFromTop (14), juce::Justification::centredLeft);
-        auto bar = r.removeFromTop (10).toFloat();
-        g.setColour (juce::Colour (0xff0c0e12));
-        g.fillRoundedRectangle (bar, 2.0f);
-        const float c = juce::jlimit (-1.0f, 1.0f, m.correlation.load());
-        const float cx = bar.getCentreX(), x = bar.getX() + (c + 1.0f) * 0.5f * bar.getWidth();
-        g.setColour (c < 0 ? Colours::warn : Colours::accent);
-        g.fillRect (juce::Rectangle<float> (juce::jmin (cx, x), bar.getY(), std::abs (x - cx), bar.getHeight()));
-        g.setColour (Colours::dimText);
-        g.drawVerticalLine ((int) cx, bar.getY() - 2, bar.getBottom() + 2);
-        auto labels = r.removeFromTop (14);
-        g.setFont (font (10.0f));
-        g.drawText ("-1", labels, juce::Justification::centredLeft);
-        g.drawText ("+1", labels, juce::Justification::centredRight);
-
-        // output level meters
-        auto mL = meters.removeFromLeft (15).toFloat(), mR = meters.removeFromRight (15).toFloat();
-        auto bottom = mL.removeFromBottom (14); mR.removeFromBottom (14);
-        drawMeter (g, mL, outL, holdL, false);
-        drawMeter (g, mR, outR, holdR, false);
-        g.setColour (Colours::dimText);
-        g.drawText ("OUT", bottom.withWidth (34), juce::Justification::centred);
-    }
-}
-
-void MasterForgeEditor::layoutPanel (Panel& pn)
-{
-    auto inner = pn.area.reduced (6);
-    auto top = inner.removeFromTop (22);
-    if (pn.power != nullptr)
-        pn.power->button.setBounds (top.removeFromRight (40).reduced (0, 2));
-    inner.removeFromTop (4);
-    const int rows = 3;
-    const int cw = inner.getWidth() / pn.cols, rh = inner.getHeight() / rows;
-    for (size_t i = 0; i < pn.knobs.size(); ++i)
-    {
-        juce::Rectangle<int> cell (inner.getX() + (int) (i % (size_t) pn.cols) * cw, inner.getY() + (int) (i / (size_t) pn.cols) * rh, cw, rh);
-        pn.knobs[i]->label.setBounds (cell.removeFromTop (14));
-        pn.knobs[i]->slider.setBounds (cell);
+        juce::Rectangle<int> cell (body.getX() + (int) (i % (size_t) s.cols) * kCellW, body.getY() + (int) (i / (size_t) s.cols) * rh, kCellW, rh);
+        s.knobs[i]->label.setBounds (cell.removeFromTop (16));
+        s.knobs[i]->slider.setBounds (cell.withTrimmedTop (2));
     }
 }
 
 void MasterForgeEditor::resized()
 {
-    auto area = getLocalBounds().reduced (12);
-    auto header = area.removeFromTop (36);
-    compareButton->button.setBounds (header.removeFromRight (200).reduced (0, 4));
-    header.removeFromRight (12);
-    nextPreset.setBounds (header.removeFromRight (28).reduced (0, 4));
-    presetBox.setBounds (header.removeFromRight (210).reduced (2, 4));
-    prevPreset.setBounds (header.removeFromRight (28).reduced (0, 4));
-    area.removeFromTop (8);
+    auto area = getLocalBounds().reduced (14);
+    auto header = area.removeFromTop (46);
+    compareButton->button.setBounds (header.removeFromRight (110).withSizeKeepingCentre (110, 26));
+    header.removeFromRight (16);
+    nextPreset.setBounds (header.removeFromRight (30).withSizeKeepingCentre (30, 26));
+    header.removeFromRight (4);
+    presetBox.setBounds (header.removeFromRight (220).withSizeKeepingCentre (220, 28));
+    header.removeFromRight (4);
+    prevPreset.setBounds (header.removeFromRight (30).withSizeKeepingCentre (30, 26));
+    area.removeFromTop (4);
 
-    auto bottom = area.removeFromBottom (300);
-    area.removeFromBottom (8);
-    loudArea = area.removeFromRight (270);
-    area.removeFromRight (8);
-    spectrum.setBounds (area);
-    resetLoudness.setBounds (loudArea.getRight() - 64, loudArea.getY() + 6, 54, 20);
+    const int gap = 10;
+    auto top = area.removeFromTop (330);
+    area.removeFromTop (gap);
 
-    // panel widths follow their knob columns
-    const float weights[] { 4.0f, 5.0f, 2.0f, 2.0f, 2.2f, 1.2f };
-    float total = 0;
-    for (float w : weights) total += w;
-    const int gap = 8, avail = bottom.getWidth() - gap * ((int) panels.size() - 1);
-    for (size_t i = 0; i < panels.size(); ++i)
+    // top row: the screen, and the loudness panel with its VU meters
+    loudPlate = top.removeFromRight (420);
+    top.removeFromRight (gap);
+    screenPlate = top;
+    spectrum.setBounds (screenPlate.reduced (12).withTrimmedTop (kTitleH + 2));
+    resetLoudness.setBounds (loudPlate.getRight() - 12 - 70, loudPlate.getY() + 9, 70, 22);
+    auto inner = loudPlate.reduced (12).withTrimmedTop (kTitleH + 2);
+    vuArea = inner.removeFromRight (kVuW + 4);
+    inner.removeFromRight (10);
+    loudText = inner;
+
+    // bottom row: the modules; spare width goes to the bigger ones
+    int natural = 0;
+    for (auto& s : sections) natural += sectionWidth (s);
+    const int spare = juce::jmax (0, area.getWidth() - natural - gap * ((int) sections.size() - 1));
+    for (size_t i = 0; i < sections.size(); ++i)
     {
-        const int w = i + 1 == panels.size() ? bottom.getWidth() : juce::roundToInt ((float) avail * weights[i] / total);
-        panels[i].area = bottom.removeFromLeft (w);
-        bottom.removeFromLeft (gap);
-        layoutPanel (panels[i]);
+        auto& s = sections[i];
+        const int w = i + 1 == sections.size() ? area.getWidth() : sectionWidth (s) + spare * sectionWidth (s) / juce::jmax (1, natural);
+        s.area = area.removeFromLeft (w);
+        area.removeFromLeft (gap);
+        layoutSection (s);
+    }
+    renderBackdrop();
+}
+
+// Everything that doesn't move, drawn once: the artwork (or a night sky), the plates with screws and badges, the title.
+void MasterForgeEditor::renderBackdrop()
+{
+    const int w = getWidth(), h = getHeight();
+    backdrop = juce::Image (juce::Image::RGB, juce::jmax (1, w), juce::jmax (1, h), true);
+    juce::Graphics g (backdrop);
+
+    if (painting.isValid())
+    {
+        const float scale = juce::jmax ((float) w / (float) painting.getWidth(), (float) h / (float) painting.getHeight());
+        const float pw = (float) painting.getWidth() * scale, ph = (float) painting.getHeight() * scale;
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (painting, juce::Rectangle<float> (((float) w - pw) * 0.5f, ((float) h - ph) * 0.25f, pw, ph));
+    }
+    else
+    {
+        // VoxChain's night sky
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1d5d66), 0.0f, 0.0f, juce::Colour (0xff050608), 0.0f, (float) h * 0.55f, false));
+        g.fillAll();
+        juce::Random rnd (11);
+        for (int i = 0; i < 280; ++i)
+        {
+            const float x = rnd.nextFloat() * (float) w, y = rnd.nextFloat() * (float) h, s = rnd.nextFloat() * 1.4f + 0.3f;
+            g.setColour (juce::Colours::white.withAlpha (rnd.nextFloat() * 0.6f + 0.2f));
+            g.fillEllipse (x, y, s, s);
+        }
+        g.setGradientFill (juce::ColourGradient (Colours::limiter.withAlpha (0.5f), (float) w * 0.5f, 30.0f,
+                                                 Colours::limiter.withAlpha (0.0f), (float) w * 0.5f + 160.0f, 30.0f, true));
+        g.fillEllipse ((float) w * 0.5f - 160.0f, -130.0f, 320.0f, 320.0f);
     }
 
-    // dynamics: solo next to the title, band meters in the free cells of the last row
+    // darken the top so the title reads on a busy painting
+    g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.6f), 0.0f, 0.0f, juce::Colours::transparentBlack, 0.0f, 80.0f, false));
+    g.fillRect (0, 0, w, 80);
+    g.setFont (font (30.0f, true));
+    hw::engraved (g, "MASTERFORGE", { 18.0f, 12.0f, 260.0f, 36.0f }, juce::Justification::centredLeft, Colours::text);
+    g.setFont (font (12.5f, true));
+    hw::engraved (g, "MASTERING SUITE", { 252.0f, 22.0f, 200.0f, 20.0f }, juce::Justification::centredLeft, Colours::clean);
+
+    int screw = 0;
+    plate (g, screenPlate.toFloat(), "SPECTRUM + EQ", Colours::clean, screw);
+    plate (g, loudPlate.toFloat(), "LOUDNESS", Colours::loud, screw);
+    for (auto& s : sections)
+        plate (g, s.area.toFloat(), s.title, s.colour, screw);
+}
+
+void MasterForgeEditor::timerCallback()
+{
+    spectrum.update();
+
+    auto& m = proc.engine.meters;
+    const float gr[kNumMeters] { -m.bandGr[0].exchange (0.0f), -m.bandGr[1].exchange (0.0f), -m.bandGr[2].exchange (0.0f), -m.limGr.exchange (0.0f) };
+    for (int i = 0; i < kNumMeters; ++i)
+        meterValues[i] = juce::jmax (gr[i], meterValues[i] - 0.8f);   // jump up at once, fall back gently
+    const float in = juce::Decibels::gainToDecibels (m.inPeak.exchange (0.0f), -60.0f);
+    const float out = juce::Decibels::gainToDecibels (juce::jmax (m.outPeakL.exchange (0.0f), m.outPeakR.exchange (0.0f)), -60.0f);
+    needle[0] += (in - needle[0]) * 0.35f;   // VU needles: a little mass, so they swing rather than jump
+    needle[1] += (out - needle[1]) * 0.35f;
+
+    // dim what is off or has no effect right now
+    const auto s = proc.currentSettings();
+    for (auto& sec : sections)
     {
-        auto& d = panels[1];
-        soloBox.setBounds (d.area.getX() + 90, d.area.getY() + 7, 100, 18);
-        auto inner = d.area.reduced (6);
-        inner.removeFromTop (26);
-        const int cw = inner.getWidth() / 5, rh = inner.getHeight() / 3;
-        grArea = { inner.getX() + 3 * cw, inner.getY() + 2 * rh + 6, 2 * cw, rh - 10 };
+        const bool on = sec.onParam < 0 || s[(size_t) sec.onParam] > 0.5f;
+        for (auto* k : sec.knobs) { k->slider.setAlpha (on ? 1.0f : 0.4f); k->label.setAlpha (on ? 1.0f : 0.5f); }
+        for (auto* c : sec.topButtons) c->setAlpha (on ? 1.0f : 0.5f);
     }
-    // limiter: true-peak switch and the reduction bar in the free space of the last rows
+    if (s[mf::pMonoBass] < 20.0f) sections[2].knobs[3]->slider.setAlpha (0.4f);
+    if (s[mf::pAirAmount] < 0.001f) sections[3].knobs[3]->slider.setAlpha (0.4f);
+    if (s[mf::pSatMix] < 0.001f) sections[3].knobs[0]->slider.setAlpha (0.4f);
+    truePeakButton->button.setAlpha (s[mf::pLimOn] > 0.5f ? 1.0f : 0.5f);
+    if (s[mf::pSolo] > 0.5f) soloBox.setAlpha (1.0f);   // solo works even with dynamics off
+
+    if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
+        presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
+
+    repaint (loudPlate);
+    for (auto& sec : sections)
+        if (! sec.ladders.empty())
+            repaint (ladderArea (sec));
+}
+
+void MasterForgeEditor::drawLadder (juce::Graphics& g, juce::Rectangle<int> r, int meter, juce::Colour colour) const
+{
+    static const char* names[kNumMeters] { "L", "M", "H", "GR" };
+    auto label = r.removeFromBottom (14).toFloat();
+    g.setFont (font (9.0f, true));
+    hw::engraved (g, names[meter], label.expanded (8.0f, 0.0f), juce::Justification::centred, Colours::dimText);
+
+    // a column of LEDs: gain reduction lights from the top down, 0..12 dB
+    auto bar = r.toFloat().reduced (0.0f, 2.0f);
+    g.setColour (Colours::lcd);
+    g.fillRoundedRectangle (bar, 2.5f);
+    g.setColour (juce::Colours::white.withAlpha (0.1f));
+    g.drawRoundedRectangle (bar, 2.5f, 0.8f);
+    const int n = 14;
+    const float seg = (bar.getHeight() - 4.0f) / (float) n;
+    const float v = meterValues[meter];
+    for (int i = 0; i < n; ++i)
     {
-        auto& l = panels[4];
-        auto inner = l.area.reduced (6);
-        inner.removeFromTop (26);
-        const int cw = inner.getWidth() / 2, rh = inner.getHeight() / 3;
-        truePeakButton->button.setBounds (inner.getX() + cw + 4, inner.getY() + rh + 26, cw - 8, 24);
-        limGrArea = { inner.getX() + 4, inner.getY() + 2 * rh + 10, inner.getWidth() - 8, 34 };
+        const bool lit = v > (float) i * 12.0f / (float) n + 0.15f;
+        const juce::Rectangle<float> led (bar.getX() + 3.0f, bar.getY() + 2.0f + (float) i * seg + 1.0f, bar.getWidth() - 6.0f, seg - 2.0f);
+        g.setColour (lit ? colour : colour.withAlpha (0.12f));
+        g.fillRoundedRectangle (led, 1.0f);
     }
+}
+
+// a needle VU, as in VoxChain
+void MasterForgeEditor::drawVu (juce::Graphics& g, juce::Rectangle<float> r, float db, const juce::String& name) const
+{
+    g.setColour (juce::Colours::black.withAlpha (0.7f));
+    g.fillRoundedRectangle (r.translated (0.0f, 2.0f), 5.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff4a4e55), 0.0f, r.getY(), juce::Colour (0xff15171a), 0.0f, r.getBottom(), false));
+    g.fillRoundedRectangle (r, 5.0f);
+    const auto face = r.reduced (5.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff6e6bc), face.getCentreX(), face.getY(), juce::Colour (0xffcdb47e), face.getCentreX(), face.getBottom(), false));
+    g.fillRoundedRectangle (face, 3.0f);
+
+    const juce::Point<float> pivot (face.getCentreX(), face.getBottom() + face.getHeight() * 0.18f);
+    const float len = face.getHeight() * 0.98f;
+    auto angleFor = [] (float d)
+    {
+        auto pos = [] (float x) { return std::pow (10.0f, x / 40.0f); };
+        return juce::jmap (pos (juce::jlimit (-40.0f, 3.0f, d)), pos (-40.0f), pos (3.0f), -0.82f, 0.82f);
+    };
+
+    g.saveState();
+    g.reduceClipRegion (face.toNearestInt());
+    juce::Path red;
+    red.addCentredArc (pivot.x, pivot.y, len * 0.86f, len * 0.86f, 0.0f, angleFor (-6.0f), angleFor (3.0f), true);
+    g.setColour (juce::Colour (0xffc4302b));
+    g.strokePath (red, juce::PathStrokeType (3.0f));
+    g.setFont (font (8.5f, true));
+    for (int d : { -40, -30, -20, -15, -10, -6, -3, 0, 3 })
+    {
+        const float a = angleFor ((float) d);
+        const auto p1 = pivot.getPointOnCircumference (len * 0.8f, a), p2 = pivot.getPointOnCircumference (len * 0.9f, a);
+        g.setColour (d > -6 ? juce::Colour (0xffb0201c) : juce::Colour (0xff2a2418));
+        g.drawLine ({ p1, p2 }, 1.2f);
+        if (d == -20 || d == -10 || d == -6 || d == -3 || d == 0 || d == 3)
+        {
+            const auto t = pivot.getPointOnCircumference (len * 0.7f, a);
+            g.drawText (d > 0 ? "+" + juce::String (d) : juce::String (d), juce::Rectangle<float> (20.0f, 10.0f).withCentre (t), juce::Justification::centred, false);
+        }
+    }
+    g.setColour (juce::Colour (0xff2a2418));
+    g.setFont (font (10.0f, true));
+    g.drawText (name, face.withTrimmedTop (face.getHeight() * 0.5f).withTrimmedBottom (4.0f), juce::Justification::centredBottom, false);
+    const float a = angleFor (db);
+    g.setColour (juce::Colours::black.withAlpha (0.25f));
+    g.drawLine ({ pivot.translated (2.0f, 1.0f), pivot.getPointOnCircumference (len * 0.92f, a).translated (2.0f, 1.0f) }, 1.4f);
+    g.setColour (juce::Colour (0xff1a1410));
+    g.drawLine ({ pivot, pivot.getPointOnCircumference (len * 0.92f, a) }, 1.4f);
+    g.restoreState();
+
+    g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.28f), face.getX(), face.getY(),
+                                             juce::Colours::white.withAlpha (0.0f), face.getX(), face.getCentreY(), false));
+    g.fillRoundedRectangle (face.withHeight (face.getHeight() * 0.45f), 3.0f);
+}
+
+// the loudness readout: an LCD with the numbers, the correlation bar, and the VU meters beside it
+void MasterForgeEditor::drawLoudness (juce::Graphics& g) const
+{
+    auto& m = proc.engine.meters;
+    const auto s = proc.currentSettings();
+    const auto ink = Colours::loud;
+    auto r = loudText.toFloat();
+    lcdWindow (g, r);
+    r = r.reduced (12.0f, 8.0f);
+    auto lufs = [] (float v) { return v <= -99.0f ? juce::String ("--") : juce::String (v, 1); };
+
+    g.setFont (font (38.0f, true));
+    lcdText (g, lufs (m.shortTerm.load()), r.removeFromTop (44.0f), juce::Justification::centredLeft, ink);
+    g.setFont (font (10.0f, true));
+    lcdText (g, "LUFS SHORT-TERM (LAST 3 S)", r.removeFromTop (14.0f), juce::Justification::centredLeft, ink.withAlpha (0.6f));
+    r.removeFromTop (10.0f);
+
+    auto row = [&] (const juce::String& name, const juce::String& value, juce::Colour c)
+    {
+        auto line = r.removeFromTop (21.0f);
+        g.setFont (font (10.5f, true));
+        lcdText (g, name, line, juce::Justification::centredLeft, ink.withAlpha (0.6f));
+        g.setFont (font (14.0f, true));
+        lcdText (g, value, line, juce::Justification::centredRight, c);
+    };
+    row ("WHOLE SONG", lufs (m.integrated.load()) + " LUFS", ink);
+    row ("MOMENTARY", lufs (m.momentary.load()) + " LUFS", ink);
+    const float tp = juce::Decibels::gainToDecibels (m.truePeakMax.load(), -100.0f);
+    row ("TRUE PEAK (HIGHEST)", tp <= -99.0f ? juce::String ("--") : juce::String (tp, 1) + " dB",
+         tp > s[mf::pCeiling] + 0.05f && s[mf::pLimOn] > 0.5f ? Colours::warn : ink);
+    const float louder = m.shortTerm.load() - m.inShortTerm.load();
+    row ("LOUDER THAN ORIGINAL", m.inShortTerm.load() <= -99.0f ? juce::String ("--") : (louder >= 0 ? "+" : "") + juce::String (louder, 1) + " dB", ink);
+
+    // correlation: -1 (cancels in mono) .. +1 (mono)
+    r.removeFromTop (10.0f);
+    g.setFont (font (10.0f, true));
+    lcdText (g, "STEREO CORRELATION", r.removeFromTop (13.0f), juce::Justification::centredLeft, ink.withAlpha (0.6f));
+    auto bar = r.removeFromTop (12.0f);
+    const int n = 20;
+    const float c = juce::jlimit (-1.0f, 1.0f, m.correlation.load());
+    const float segW = bar.getWidth() / (float) n;
+    for (int i = 0; i < n; ++i)
+    {
+        const float v0 = -1.0f + 2.0f * (float) i / (float) n, v1 = v0 + 2.0f / (float) n;
+        const bool lit = c >= 0 ? (v1 > 0.0f && v0 < c) : (v0 < 0.0f && v1 > c);
+        const auto col = v0 < 0 ? Colours::warn : ink;
+        g.setColour (lit ? col : col.withAlpha (0.12f));
+        g.fillRoundedRectangle (bar.getX() + (float) i * segW + 1.0f, bar.getY(), segW - 2.0f, bar.getHeight(), 1.0f);
+    }
+    auto labels = r.removeFromTop (13.0f);
+    g.setFont (font (9.0f, true));
+    lcdText (g, "-1", labels, juce::Justification::centredLeft, ink.withAlpha (0.6f));
+    lcdText (g, "+1", labels, juce::Justification::centredRight, ink.withAlpha (0.6f));
+
+    auto vu = vuArea.toFloat();
+    const float vh = juce::jmin ((float) kVuH, (vu.getHeight() - 10.0f) / 2.0f);
+    drawVu (g, vu.removeFromTop (vh), needle[0], "IN");
+    vu.removeFromTop (vu.getHeight() - vh);
+    drawVu (g, vu, needle[1], "OUT");
+}
+
+void MasterForgeEditor::paint (juce::Graphics& g)
+{
+    if (backdrop.isValid())
+        g.drawImageAt (backdrop, 0, 0);
+    else
+        g.fillAll (Colours::bg);
+
+    drawLoudness (g);
+    for (auto& s : sections)
+        if (! s.ladders.empty())
+        {
+            auto meters = ladderArea (s);
+            for (int m : s.ladders)
+                drawLadder (g, meters.removeFromLeft (kLadderW + 6).withTrimmedRight (6), m, s.colour);
+        }
 }

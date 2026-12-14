@@ -34,6 +34,11 @@ Hip-Hop Low End, Club Electronic, Acoustic & Jazz, Warm Lo-fi, Spoken Word), the
 Louder always sounds "better" at first. This button plays your original mix, turned up to the same loudness as the
 result, so you can judge whether the processing really helps.
 
+## Look
+Same hardware look as VoxChain: metal knobs, LED buttons, LCD windows and needle VU meters. The painting behind the
+rack is built in from `MasterForge/art/` (the first picture there). Put a different picture there and rebuild to
+change it; with no picture a night sky is drawn.
+
 ## Latency
 About 3.6 ms (oversampling + the limiter looking ahead). It is the same whatever is switched on, and the plugin
 reports it to the host, so REAPER keeps everything in time.

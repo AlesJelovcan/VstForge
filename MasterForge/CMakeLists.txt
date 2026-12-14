@@ -39,6 +39,16 @@ target_sources(MasterForge PRIVATE
     Source/PluginEditor.cpp
 )
 
+# the artwork behind the rack: the first picture in art/ is built into the plugin (none = a night sky is drawn)
+file(GLOB MASTERFORGE_ART_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/art/*.jpg ${CMAKE_CURRENT_SOURCE_DIR}/art/*.png)
+if(MASTERFORGE_ART_FILES)
+    list(GET MASTERFORGE_ART_FILES 0 MASTERFORGE_ART_FILE)
+    juce_add_binary_data(MasterForgeArt HEADER_NAME MasterArt.h NAMESPACE MasterArt SOURCES ${MASTERFORGE_ART_FILE})
+    set_target_properties(MasterForgeArt PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(MasterForge PRIVATE MasterForgeArt)
+    target_compile_definitions(MasterForge PRIVATE MASTERFORGE_ART=1)
+endif()
+
 target_compile_definitions(MasterForge PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
