@@ -206,6 +206,8 @@ inline const ParamSpec kParams[] {
     { "bsSquash",    "Squash",         mBass, kFloat, 0, 1, 0.4f, 0, "", nullptr },
     { "bsLevel",     "Volume",         mBass, kFloat, -12, 12, 0, 0, "dB", nullptr },
     { "bsPlaying",   "Playing",        mBass, kChoice, 0, 1, 0, 0, "", "Single notes|Chords" },
+    // harmonizer, later: every note of a chord gets its own harmony (the last knob of the type, see typeKnobs)
+    { "hmPlaying",   "Playing",        mHarm, kChoice, 0, 1, 0, 0, "", "Single notes|Chords" },
     // routing (Helix style): Split -> Path A / Path B -> Merge. module -2 = Split block, -3 = Merge block
     { "spType",      "Split Type",     kSplitBlock, kChoice, 0, 2, 0, 0, "", "Y Split|A/B Route|Crossover" },
     { "spRoute",     "Route To",       kSplitBlock, kFloat, -1, 1, 0, 0, "", nullptr },
@@ -237,6 +239,7 @@ enum ParamIndex
     pRvSize, pRvDiffusion, pRvBass, pRvModRate,
     pLoopOn, pLpSend, pLpReturn, pLpMix, pLpPhase,
     pBsOn, pBsOctave, pBsBass, pBsSub, pBsDry, pBsTone, pBsSquash, pBsLevel, pBsPlaying,
+    pHmPlaying,
     pSpType, pSpRoute, pSpFreq, pMgALevel, pMgAPan, pMgBLevel, pMgBPan, pMgBPhase,
     kNumParams
 };
@@ -409,8 +412,11 @@ inline const char* inactiveReason (int i, const float* v)
                                  : is (pHmMode, 12) ? "Chromatic (fixed) ignores the key" : nullptr;
         case pHmMode:     return bothVoicesOff ? "Both voices are off" : nullptr;
         case pHmDetune:
-        case pHmOnset:    return bothVoicesOff ? "Both voices are off" : nullptr;
+        case pHmPlaying:  return bothVoicesOff ? "Both voices are off" : nullptr;
+        case pHmOnset:    return bothVoicesOff ? "Both voices are off"
+                                 : is (pHmPlaying, 1) ? "Chords: each note gets its harmony straight away" : nullptr;
         case pHmGlide:    return bothVoicesOff ? "Both voices are off"
+                                 : is (pHmPlaying, 1) ? "Chords: each note gets its harmony straight away"
                                  : is (pHmOnset, 1) ? "Only used when Onset is Slide" : nullptr;
         case pHmV1Level:
         case pHmV1Pan:    return is (pHmV1, 0) ? "Voice 1 is off" : nullptr;

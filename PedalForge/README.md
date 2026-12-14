@@ -37,8 +37,12 @@ choose **Param > Learn** and move your expression pedal (or any MIDI controller)
   each with its own level and **pan**. Classic twin-guitar: Voice 1 = +3rd panned left, Voice 2 = +5th panned right.
 - **Detune** thickens the voices (Voice 1 sharp, Voice 2 flat). With Unison it works as a doubler.
 - The panel shows the note you're playing and the notes each voice is singing.
-- It follows single notes (like a real harmony pedal), not chords. Range: about 36 Hz (low B/A on 7/8-strings,
+- **Playing: Single notes** follows single notes, like a real harmony pedal. Range: about 36 Hz (low B/A on 7/8-strings,
   drop tunings) up to the top frets.
+- **Playing: Chords** harmonizes chords: every note of the chord moves by its own interval in the key (a 3rd above C
+  is E, above E is G, above G is B), so a strummed C major with "+3rd" gives E minor, not a chord shifted out of key.
+  Up to 6 notes. The harmony comes in about 85 ms after the strum (low chord notes need that long to be told apart),
+  so it suits strummed and held chords more than fast riffs; Onset and Glide do nothing in this mode.
 - At each pick attack the harmony voices duck out, and fade back in on the right note as soon as it's confirmed
   (about 40 ms for guitar notes, a little longer for the lowest strings). So you never hear the previous note's harmony
   or a warble while it decides. Very fast runs will have the harmony entering slightly behind each note.
