@@ -85,17 +85,78 @@ struct Biquad
     }
 };
 
+// ---------------------------------------------------------------- state-variable filter (trapezoidal, Simper)
+// Used for everything that moves: unlike a direct-form biquad it stays clean while its frequency or gain change.
+// Its response equals the RBJ cookbook filter of the same type (bilinear transform of the same analog prototype).
+struct SvfCoefs
+{
+    double g = 0.1, k = 1.4142, m0 = 0, m1 = 0, m2 = 1;
+    double a1 = 0, a2 = 0, a3 = 0;
+    void finish() { a1 = 1.0 / (1.0 + g * (g + k)); a2 = g * a1; a3 = g * a2; }
+    // |H| at f, for drawing
+    double magnitude (double f, double fs) const
+    {
+        const double W = std::tan (kPi * std::min (f, fs * 0.4999) / fs) / g;
+        const double dr = 1 - W * W, di = k * W, den = dr * dr + di * di;
+        // m1 * jW / D + m2 / D, with 1/D = (dr - j di) / den
+        const double br = (W * di) / den, bi = (W * dr) / den;   // jW / D
+        const double lr = dr / den, li = -di / den;              // 1 / D
+        const double hr = m0 + m1 * br + m2 * lr, hi = m1 * bi + m2 * li;
+        return std::sqrt (hr * hr + hi * hi);
+    }
+};
+
+namespace svf
+{
+    inline double warp (double f, double fs) { return std::tan (kPi * std::clamp (f, 1.0, fs * 0.49) / fs); }
+    inline SvfCoefs make (double g, double k, double m0, double m1, double m2) { SvfCoefs c { g, k, m0, m1, m2 }; c.finish(); return c; }
+    inline SvfCoefs lowpass (double f, double q, double fs)  { return make (warp (f, fs), 1 / q, 0, 0, 1); }
+    inline SvfCoefs highpass (double f, double q, double fs) { return make (warp (f, fs), 1 / q, 1, -1 / q, -1); }
+    inline SvfCoefs allpass (double f, double q, double fs)  { return make (warp (f, fs), 1 / q, 1, -2 / q, 0); }
+    inline SvfCoefs bell (double f, double db, double q, double fs)
+    {
+        const double A = std::pow (10.0, db / 40.0), k = 1 / (q * A);
+        return make (warp (f, fs), k, 1, k * (A * A - 1), 0);
+    }
+    inline SvfCoefs lowShelf (double f, double db, double fs)
+    {
+        const double A = std::pow (10.0, db / 40.0), k = std::sqrt (2.0);
+        return make (warp (f, fs) / std::sqrt (A), k, 1, k * (A - 1), A * A - 1);
+    }
+    inline SvfCoefs highShelf (double f, double db, double fs)
+    {
+        const double A = std::pow (10.0, db / 40.0), k = std::sqrt (2.0);
+        return make (warp (f, fs) * std::sqrt (A), k, A * A, k * (1 - A) * A, 1 - A * A);
+    }
+}
+
+struct Svf
+{
+    SvfCoefs c;
+    double ic1[2] {}, ic2[2] {};
+    void reset() { ic1[0] = ic1[1] = ic2[0] = ic2[1] = 0; }
+    inline float process (float x, int ch)
+    {
+        const double v0 = x, v3 = v0 - ic2[ch];
+        const double v1 = c.a1 * ic1[ch] + c.a2 * v3;
+        const double v2 = ic2[ch] + c.a2 * ic1[ch] + c.a3 * v3;
+        ic1[ch] = 2 * v1 - ic1[ch];
+        ic2[ch] = 2 * v2 - ic2[ch];
+        return (float) (c.m0 * v0 + c.m1 * v1 + c.m2 * v2);
+    }
+};
+
 // ---------------------------------------------------------------- the EQ (shared with the editor's curve)
-struct EqCoefs { Coefs cut1, cut2, ls, b1, b2, hs; };
+struct EqCoefs { SvfCoefs cut1, cut2, ls, b1, b2, hs; };
 
 inline EqCoefs eqCoefs (const float* v, double fs)
 {
     // low cut: 4th-order Butterworth
-    return { design::highpass (v[pLowCut], 0.5412, fs), design::highpass (v[pLowCut], 1.3066, fs),
-             design::lowShelf (v[pLsFreq], v[pLsGain], fs),
-             design::peak (v[pB1Freq], v[pB1Gain], v[pB1Q], fs),
-             design::peak (v[pB2Freq], v[pB2Gain], v[pB2Q], fs),
-             design::highShelf (v[pHsFreq], v[pHsGain], fs) };
+    return { svf::highpass (v[pLowCut], 0.5412, fs), svf::highpass (v[pLowCut], 1.3066, fs),
+             svf::lowShelf (v[pLsFreq], v[pLsGain], fs),
+             svf::bell (v[pB1Freq], v[pB1Gain], v[pB1Q], fs),
+             svf::bell (v[pB2Freq], v[pB2Gain], v[pB2Q], fs),
+             svf::highShelf (v[pHsFreq], v[pHsGain], fs) };
 }
 
 inline double eqResponseDb (const Settings& s, double f, double fs)
@@ -103,22 +164,22 @@ inline double eqResponseDb (const Settings& s, double f, double fs)
     const auto e = eqCoefs (s.data(), fs);
     double m = 1;
     for (auto* k : { &e.cut1, &e.cut2, &e.ls, &e.b1, &e.b2, &e.hs })
-        m *= design::magnitude (*k, f, fs);
+        m *= k->magnitude (f, fs);
     return 20.0 * std::log10 (std::max (m, 1.0e-9));
 }
 
 // ---------------------------------------------------------------- 3-band Linkwitz-Riley split (sums to an all-pass)
 struct Crossover3
 {
-    Biquad lp1a, lp1b, hp1a, hp1b, lp2a, lp2b, hp2a, hp2b, ap2;
+    Svf lp1a, lp1b, hp1a, hp1b, lp2a, lp2b, hp2a, hp2b, ap2;
     void set (double f1, double f2, double fs)
     {
         const double q = std::sqrt (0.5);
-        lp1a.c = lp1b.c = design::lowpass (f1, q, fs);
-        hp1a.c = hp1b.c = design::highpass (f1, q, fs);
-        lp2a.c = lp2b.c = design::lowpass (f2, q, fs);
-        hp2a.c = hp2b.c = design::highpass (f2, q, fs);
-        ap2.c = design::allpass (f2, q, fs);   // keeps the low band in phase with mid + high
+        lp1a.c = lp1b.c = svf::lowpass (f1, q, fs);
+        hp1a.c = hp1b.c = svf::highpass (f1, q, fs);
+        lp2a.c = lp2b.c = svf::lowpass (f2, q, fs);
+        hp2a.c = hp2b.c = svf::highpass (f2, q, fs);
+        ap2.c = svf::allpass (f2, q, fs);   // keeps the low band in phase with mid + high
     }
     void reset() { for (auto* b : { &lp1a, &lp1b, &hp1a, &hp1b, &lp2a, &lp2b, &hp2a, &hp2b, &ap2 }) b->reset(); }
     inline void split (float x, int ch, float& lo, float& mid, float& hi)
@@ -148,59 +209,82 @@ struct BandComp
     }
 };
 
-// ---------------------------------------------------------------- 2x oversampling (linear-phase half-band FIR)
-// 127 taps: flat to ~20 kHz at 44.1 kHz, images below -80 dB. Delay: 63 samples at the base rate.
-struct HalfBand
+// ---------------------------------------------------------------- 4x oversampling: two linear-phase half-band stages
+// A half-band FIR (cut-off at a quarter of the higher rate) has every other tap zero. Up and down through one stage
+// delays by `centre` samples of the lower rate.
+template <int kTaps>
+struct HalfBandStage
 {
-    static constexpr int kTaps = 127, kMid = 63;
+    static constexpr int kCentre = (kTaps - 1) / 2;
+    static constexpr int kHist = 256;   // ring size (power of two, > kTaps)
+    static_assert (kTaps < kHist / 2, "ring too small");
     double h[kTaps] {};
-    HalfBand()
+    int nz[2][kTaps] {}, nzCount[2] {};   // non-zero taps by parity
+    double xh[2][kHist] {}; int xp[2] {};   // lower-rate input history
+    double vh[2][kHist] {}; int vp[2] {};   // higher-rate history for the down filter
+
+    explicit HalfBandStage (double beta)
     {
-        auto bessel0 = [] (double x) { double s = 1, t = 1; for (int k = 1; k < 30; ++k) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; } return s; };
-        const double beta = 9.0;
+        auto bessel0 = [] (double x) { double s = 1, t = 1; for (int k = 1; k < 40; ++k) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; } return s; };
         for (int n = 0; n < kTaps; ++n)
         {
-            const double m = n - kMid, sinc = m == 0 ? 0.5 : std::sin (kPi * m * 0.5) / (kPi * m);
-            const double r = m / kMid;
-            h[n] = sinc * bessel0 (beta * std::sqrt (std::max (0.0, 1 - r * r))) / bessel0 (beta);
+            const double m = n - kCentre, sinc = m == 0 ? 0.5 : std::sin (kPi * m * 0.5) / (kPi * m);
+            const double r = m / (kCentre + 1.0);
+            h[n] = std::abs (sinc) < 1e-12 ? 0.0 : sinc * bessel0 (beta * std::sqrt (std::max (0.0, 1 - r * r))) / bessel0 (beta);
+            if (h[n] != 0.0) nz[n & 1][nzCount[n & 1]++] = n;
         }
+    }
+    void reset() { for (int c = 0; c < 2; ++c) { std::fill (xh[c], xh[c] + kHist, 0.0); std::fill (vh[c], vh[c] + kHist, 0.0); xp[c] = vp[c] = 0; } }
+
+    // one lower-rate sample in, two higher-rate samples out (gain 2 makes up for the zero-stuffing)
+    inline void up (float x, int ch, float& y0, float& y1)
+    {
+        xp[ch] = (xp[ch] + kHist - 1) & (kHist - 1);
+        xh[ch][xp[ch]] = x;
+        for (int q = 0; q < 2; ++q)
+        {
+            double acc = 0;
+            for (int i = 0; i < nzCount[q]; ++i)
+            {
+                const int k = nz[q][i];   // k - q is even: it reads input (k - q) / 2 samples back
+                acc += h[k] * xh[ch][(xp[ch] + (k - q) / 2) & (kHist - 1)];
+            }
+            (q == 0 ? y0 : y1) = (float) (2.0 * acc);
+        }
+    }
+    // two higher-rate samples in, one out: keeps the phase that lines up with the input samples
+    inline float down (float a, float b, int ch)
+    {
+        auto push = [&] (double v) { vp[ch] = (vp[ch] + kHist - 1) & (kHist - 1); vh[ch][vp[ch]] = v; };
+        push (a);
+        double acc = 0;
+        for (int q = 0; q < 2; ++q)
+            for (int i = 0; i < nzCount[q]; ++i)
+                acc += h[nz[q][i]] * vh[ch][(vp[ch] + nz[q][i]) & (kHist - 1)];
+        push (b);
+        return (float) acc;
     }
 };
 
-struct Oversampler2x
+// stage 1 (1x <-> 2x): flat to 20 kHz at 44.1 kHz. Stage 2 (2x <-> 4x) has a wide transition, so it is short.
+// Images and aliases below about -90 dB. Delay: 63 + 16 / 2 = 71 samples at the base rate.
+struct Oversampler4x
 {
-    // up: x[n] -> two samples. Even outputs use the even taps (x2 gain), odd outputs are the centre tap (a delay).
-    double hist[2][64] {};          // base-rate input history, per channel
-    int hp[2] {};
-    double dhist[2][128] {};        // 2x-rate history for the down filter
-    int dp[2] {};
-    const HalfBand& hb;
-    explicit Oversampler2x (const HalfBand& b) : hb (b) {}
-    void reset()
+    static constexpr int kDelay = 63 + 8;
+    HalfBandStage<127> s1 { 9.5 };
+    HalfBandStage<33> s2 { 9.5 };
+    void reset() { s1.reset(); s2.reset(); }
+    inline void up (float x, int ch, float* y)   // y[4]
     {
-        for (int c = 0; c < 2; ++c) { std::fill (hist[c], hist[c] + 64, 0.0); std::fill (dhist[c], dhist[c] + 128, 0.0); hp[c] = dp[c] = 0; }
+        float a, b;
+        s1.up (x, ch, a, b);
+        s2.up (a, ch, y[0], y[1]);
+        s2.up (b, ch, y[2], y[3]);
     }
-    inline void up (float x, int ch, float& y0, float& y1)
+    inline float down (const float* y, int ch)
     {
-        hp[ch] = (hp[ch] + 63) & 63;
-        hist[ch][hp[ch]] = x;
-        double acc = 0;
-        for (int i = 0; i < 64; ++i)
-            acc += hb.h[2 * i] * hist[ch][(hp[ch] + i) & 63];
-        y0 = (float) (2.0 * acc);
-        y1 = (float) hist[ch][(hp[ch] + 31) & 63];   // centre tap: 2 * 0.5
-    }
-    inline float down (float a, float b, int ch)
-    {
-        auto push = [&] (double v) { dp[ch] = (dp[ch] + 127) & 127; dhist[ch][dp[ch]] = v; };
-        // keep the even phase (the one that lines up with the input samples): 63 samples of delay in all
-        push (a);
-        double acc = 0;
-        for (int k = 0; k < HalfBand::kTaps; k += 2)
-            acc += hb.h[k] * dhist[ch][(dp[ch] + k) & 127];
-        acc += hb.h[HalfBand::kMid] * dhist[ch][(dp[ch] + HalfBand::kMid) & 127];
-        push (b);
-        return (float) acc;
+        const float a = s2.down (y[0], y[1], ch), b = s2.down (y[2], y[3], ch);
+        return s1.down (a, b, ch);
     }
 };
 
@@ -356,7 +440,7 @@ struct Meters
 class Engine
 {
 public:
-    Engine() : os (hb) {}
+    Engine() = default;
 
     void prepare (double sampleRate, int /*maxBlock*/)
     {
@@ -365,11 +449,11 @@ public:
         // the gain is held kGuard samples either side of each peak, so it is flat where the waveform between
         // samples is rebuilt: otherwise the gain's own movement pushes true peaks over the ceiling
         limDelay = look - 1 + TruePeak::kDelay + kGuard;
-        totalLatency = HalfBand::kMid + limDelay;
+        totalLatency = Oversampler4x::kDelay + limDelay;
         limReq.assign ((size_t) (look + 2 * kGuard), 1.0f);
         limBox.assign ((size_t) look, 1.0f);
         for (auto& d : limAudio) d.assign ((size_t) limDelay, 0.0f);   // ring length = delay
-        for (auto& d : satDry)   d.assign ((size_t) HalfBand::kMid, 0.0f);
+        for (auto& d : satDry)   d.assign ((size_t) Oversampler4x::kDelay, 0.0f);
         for (auto& d : dryAll)   d.assign ((size_t) totalLatency, 0.0f);
         corrA = 1.0 - std::exp (-1.0 / (0.3 * fs));
         outLoud.prepare (fs); inLoud.prepare (fs);
@@ -403,7 +487,7 @@ public:
     void setSettings (const Settings& s)
     {
         target = s;
-        if (! hasTarget) { cur = s; snapFades(); hasTarget = true; updateCoefs (true); }
+        if (! hasTarget) { cur = prev = s; snapFades(); hasTarget = true; updateCoefs (true); }
     }
 
     // stereo in place (pass the same buffer twice for mono)
@@ -440,6 +524,7 @@ private:
         for (int b = 0; b < 3; ++b) soloG[b] = soloTarget (b);
         monoFade = cur[pMonoBass] >= 20.0f ? 1.0f : 0.0f;
         gIn = dbToGain (cur[pInGain]); gOut = dbToGain (cur[pOutGain]); gLim = dbToGain (cur[pLimGain]);
+        satK = satKFrom = 0.25f * std::pow (24.0f, cur[pDrive]);
         compareFade = cur[pCompare] > 0.5f ? 1.0f : 0.0f;
     }
     enum { mEq, mMb, mImg, mSat, mLim, kMods };
@@ -453,6 +538,7 @@ private:
     void smooth (int len)
     {
         const float k = 1.0f - std::exp (-(float) len / (0.03f * (float) fs));
+        prev = cur;   // values at the start of this sub-block: per-sample values glide from prev to cur
         for (int i = 0; i < kNumParams; ++i)
             if (kSpecs[i].kind == kFloat)
                 cur[(size_t) i] += (target[(size_t) i] - cur[(size_t) i]) * k;
@@ -476,7 +562,7 @@ private:
         aRms = 1.0 - std::exp (-1.0 / (0.005 * fs));
         limRel = 1.0f - (float) std::exp (-1.0 / (0.001 * cur[pLimRelease] * fs));
         ceilLin = dbToGain (cur[pCeiling]);
-        satK = 0.25f * std::pow (24.0f, cur[pDrive]);
+        satKFrom = satK; satK = 0.25f * std::pow (24.0f, cur[pDrive]);
     }
 
     void updateCoefs (bool force)
@@ -491,17 +577,25 @@ private:
         if (changed ({ pLowCut, pLsFreq, pLsGain, pB1Freq, pB1Gain, pB1Q, pB2Freq, pB2Gain, pB2Q, pHsFreq, pHsGain }))
         {
             const auto e = eqCoefs (cur.data(), fs);
-            cut1.c = e.cut1; cut2.c = e.cut2; ls.c = e.ls; b1.c = e.b1; b2.c = e.b2; hs.c = e.hs;
+            const SvfCoefs* to[6] { &e.cut1, &e.cut2, &e.ls, &e.b1, &e.b2, &e.hs };
+            for (int i = 0; i < 6; ++i) { eqFrom[i] = force ? *to[i] : eqTo[i]; eqTo[i] = *to[i]; }
+            eqGlide = ! force;
+        }
+        else if (eqGlide)
+        {
+            for (int i = 0; i < 6; ++i) eqFrom[i] = eqTo[i];
+            eqGlide = false;
         }
         if (changed ({ pXLow, pXHigh }))
             xo.set (cur[pXLow], std::max (cur[pXHigh], cur[pXLow] * 1.5f), fs);
         if (changed ({ pMonoBass }))
-            sideHp1.c = sideHp2.c = design::highpass (std::max (20.0f, cur[pMonoBass]), std::sqrt (0.5), fs);
+            sideHp1.c = sideHp2.c = svf::highpass (std::max (20.0f, cur[pMonoBass]), std::sqrt (0.5), fs);
         if (changed ({ pAirFreq }))
-            airHp1.c = airHp2.c = design::highpass (cur[pAirFreq], std::sqrt (0.5), fs * 2.0);   // runs oversampled
+            airHp1.c = airHp2.c = svf::highpass (cur[pAirFreq], std::sqrt (0.5), fs * 4.0);   // runs oversampled
     }
 
     static inline float lerp (float a, float b, float t) { return a + (b - a) * t; }
+    inline float pv (int id, float t) const { return lerp (prev[(size_t) id], cur[(size_t) id], t); }
 
     inline void processSample (float& L, float& R)
     {
@@ -517,10 +611,22 @@ private:
         const float gi = lerp (gInFrom, gIn, t);
         float l = inL * gi, r = inR * gi;
 
-        // 1. EQ
+        // 1. EQ (while a setting moves, its filters glide sample by sample: big gain moves stay smooth)
         {
             float el = l, er = r;
-            for (auto* b : { &cut1, &cut2, &ls, &b1, &b2, &hs }) { el = b->process (el, 0); er = b->process (er, 1); }
+            Svf* eq[6] { &cut1, &cut2, &ls, &b1, &b2, &hs };
+            for (int i = 0; i < 6; ++i)
+            {
+                if (eqGlide)
+                {
+                    auto& c = eq[i]->c; const auto& a = eqFrom[i]; const auto& b = eqTo[i];
+                    c.g = a.g + (b.g - a.g) * t; c.k = a.k + (b.k - a.k) * t;
+                    c.m0 = a.m0 + (b.m0 - a.m0) * t; c.m1 = a.m1 + (b.m1 - a.m1) * t; c.m2 = a.m2 + (b.m2 - a.m2) * t;
+                    c.finish();
+                }
+                else if (subPos == 1) eq[i]->c = eqTo[i];
+                el = eq[i]->process (el, 0); er = eq[i]->process (er, 1);
+            }
             l = lerp (l, el, f[mEq]); r = lerp (r, er, f[mEq]);
         }
 
@@ -534,11 +640,11 @@ private:
                              gainId[3] { pGainLow, pGainMid, pGainHigh }, widthId[3] { pWidthLow, pWidthMid, pWidthHigh };
             for (int b = 0; b < 3; ++b)
             {
-                const float gr = comp[b].process (bl[b], br[b], cur[(size_t) thrId[b]], cur[(size_t) ratioId[b]], aRms, aAtt, aRel);
+                const float gr = comp[b].process (bl[b], br[b], pv (thrId[b], t), pv (ratioId[b], t), aRms, aAtt, aRel);
                 Meters::lower (meters.bandGr[b], gr * f[mMb]);
-                const float g = lerp (1.0f, dbToGain (gr + cur[(size_t) gainId[b]]), f[mMb]);
+                const float g = lerp (1.0f, dbToGain (gr + pv (gainId[b], t)), f[mMb]);
                 float m = 0.5f * (bl[b] + br[b]) * g, s = 0.5f * (bl[b] - br[b]) * g;
-                s *= lerp (1.0f, cur[(size_t) widthId[b]], f[mImg]);
+                s *= lerp (1.0f, pv (widthId[b], t), f[mImg]);
                 const float solo = lerp (soloFrom[b], soloG[b], t);
                 l += (m + s) * solo; r += (m - s) * solo;
             }
@@ -550,22 +656,21 @@ private:
             l = m + s2; r = m - s2;
         }
 
-        // 4. saturation + air, 2x oversampled (always runs, so its delay never changes)
+        // 4. saturation + air, 4x oversampled (always runs, so its delay never changes)
         {
+            const float k = lerp (satKFrom, satK, t), mix = pv (pSatMix, t), air = pv (pAirAmount, t);
             float o[2] { l, r };
             for (int ch = 0; ch < 2; ++ch)
             {
-                float u[2];
-                os.up (o[ch], ch, u[0], u[1]);
+                float u[4];
+                os.up (o[ch], ch, u);
                 for (auto& x : u)
                 {
-                    const float sat = std::tanh (satK * x) / satK;
-                    float y = lerp (x, sat, cur[pSatMix]);
-                    const float h = (ch == 0 ? airHp2.process (airHp1.process (x, 0), 0) : airHp2.process (airHp1.process (x, 1), 1));
-                    y += cur[pAirAmount] * std::tanh (4.0f * h) * 0.25f;   // lifts the top, softly saturated so it stays smooth
-                    x = y;
+                    const float sat = std::tanh (k * x) / k;   // unity gain for quiet signals, rounds off peaks
+                    const float h = airHp2.process (airHp1.process (x, ch), ch);
+                    x = lerp (x, sat, mix) + air * std::tanh (4.0f * h) * 0.25f;   // air lifts the top, softly saturated
                 }
-                const float wet = os.down (u[0], u[1], ch);
+                const float wet = os.down (u, ch);
                 auto& d = satDry[(size_t) ch];
                 const float dry = d[(size_t) satPos];
                 d[(size_t) satPos] = o[ch];
@@ -631,21 +736,22 @@ private:
     }
 
     double fs = 48000.0;
-    Settings target {}, cur {}, used {};
+    Settings target {}, cur {}, prev {}, used {};
     bool hasTarget = false;
     float fade[kMods] {}, fadeFrom[kMods] {}, soloG[3] { 1, 1, 1 }, soloFrom[3] { 1, 1, 1 };
     float monoFade = 0, monoFrom = 0, compareFade = 0, compareFrom = 0;
     float gIn = 1, gInFrom = 1, gOut = 1, gOutFrom = 1, gLim = 1, gLimFrom = 1;
     int subLen = 1, subPos = 0;
 
-    Biquad cut1, cut2, ls, b1, b2, hs, sideHp1, sideHp2, airHp1, airHp2;
+    Svf cut1, cut2, ls, b1, b2, hs, sideHp1, sideHp2, airHp1, airHp2;
+    SvfCoefs eqFrom[6], eqTo[6];
+    bool eqGlide = false;
     Crossover3 xo;
     BandComp comp[3];
     double aAtt = 0.99, aRel = 0.999, aRms = 0.01;
 
-    HalfBand hb;
-    Oversampler2x os;
-    float satK = 1.0f;
+    Oversampler4x os;
+    float satK = 1.0f, satKFrom = 1.0f;
     std::vector<float> satDry[2]; int satPos = 0;
 
     TruePeak tpLim[2], tpOut;
