@@ -6,6 +6,8 @@ out/
 # test binaries and renders
 PedalForge/tests/bin/
 PedalForge/tests/renders/
+MasterForge/tests/bin/
+MasterForge/tests/renders/
 *.raw
 *.o
 # editors / OS
