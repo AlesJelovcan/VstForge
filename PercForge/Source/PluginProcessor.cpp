@@ -205,6 +205,11 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     float* L = scratch.getWritePointer (0);
     float* R = scratch.getWritePointer (1);
 
+    if (auto* ph = getPlayHead())
+        if (const auto pos = ph->getPosition())
+            if (const auto bpm = pos->getBpm())
+                hostBpm.store (*bpm);
+
     // this block's hits: the host's MIDI and a groove previewed from the Grooves page, in time order
     using Ev = perc::Humanizer::Event;
     std::array<Ev, 1024> evs;

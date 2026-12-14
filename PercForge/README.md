@@ -149,6 +149,20 @@ or off, Play / Stop), see its notes per drum, and grab **Drag to track** (or the
 the file. **Save MIDI...** writes it anywhere instead (then in REAPER: Insert > Media file). General MIDI drum notes play
 the matching pads. The folder is remembered for next time (it is a PercForge setting, not part of a project).
 
+## Beat generator
+On the Grooves page press **Beat generator** (next to "My MIDI files"). Pick a **Style** (rock, pop / dance, funk, shuffle /
+jazz, latin / reggae, hip hop, punk, metal: double kick, gallop, thrash, breakdown and the blast beats: traditional,
+hammer, bomb, euro), then:
+- **Length:** 1 to 32 bars. **Fills:** a fill at the end of every bar / 2 / 4 / 8 bars, then a crash. **Fill length:**
+  1 beat, 2 beats or the whole bar.
+- **Cymbal:** what plays the time (hi-hat, open hat, ride, bell, crash, china; or the style's own).
+- **Variation:** 0 = the plain pattern every bar; more = extra kicks, ghost notes, open hats, hat rolls, jazz comping,
+  so every bar is a little different. **Swing:** the off sixteenths (100 % = triplet feel).
+- **New variation (dice):** same settings, new variation and fills. **Surprise me:** a new style from the same family,
+  length, fills and variation.
+It plays at the song's tempo. **Drag to track** puts exactly what you hear on a track (General MIDI notes, so it also
+works with other drum plugins); **Save MIDI...** writes it to a file.
+
 ## Humanize
 The **HUMANIZE** row on top of the Grooves page makes programmed drums feel played, live: your MIDI items are never
 changed, switch it off and they play exactly as written. It works on everything that plays the kit (MIDI items, live

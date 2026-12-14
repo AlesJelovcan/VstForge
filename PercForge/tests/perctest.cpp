@@ -5,6 +5,7 @@
 #include "MultiHit.h"
 #include "Grooves.h"
 #include "Humanizer.h"
+#include "BeatGen.h"
 #include "Params.h"
 #include <chrono>
 #include <cstdio>
@@ -539,6 +540,62 @@ static void testHumanizer()
     }
 }
 
+// Beat generator: every style makes hits inside the groove, the same seed gives the same groove, variation changes it,
+// fills put toms / snare runs at the end of every Nth bar and a crash after them, blasts keep their density
+static void testBeatGen()
+{
+    const auto& st = beatgen::styles();
+    bool inside = true, sameSeed = true, varies = true, fills = true, crashes = true;
+    for (int i = 0; i < (int) st.size(); ++i)
+    {
+        beatgen::Settings s;
+        s.style = i; s.bars = 8; s.fillEvery = 4; s.variation = 0.6f; s.seed = 5;
+        const auto a = beatgen::generate (s);
+        for (const auto& h : a)
+            inside = inside && h.beat >= 0.0 && h.beat < 32.0 && h.vel > 0.0f && h.vel <= 1.0f && h.note >= 35 && h.note <= 81;
+        const auto b = beatgen::generate (s);
+        sameSeed = sameSeed && a.size() == b.size() && std::equal (a.begin(), a.end(), b.begin(), [] (const auto& x, const auto& y)
+                                                                    { return x.beat == y.beat && x.note == y.note && x.vel == y.vel; });
+        bool differs = false;
+        for (uint32_t seed = 6; seed < 12 && ! differs; ++seed)
+        {
+            s.seed = seed;
+            const auto c = beatgen::generate (s);
+            differs = c.size() != a.size();
+            for (size_t k = 0; ! differs && k < c.size(); ++k) differs = c[k].beat != a[k].beat || c[k].note != a[k].note;
+        }
+        varies = varies && differs;
+        // bars 4 and 8 (beats 14-16, 30-32) are fills: some toms or snares there; bar 5 starts with a crash
+        auto countIn = [&] (double from, double to, std::initializer_list<int> notes)
+        {
+            int n = 0;
+            for (const auto& h : a) if (h.beat >= from && h.beat < to && std::find (notes.begin(), notes.end(), h.note) != notes.end()) ++n;
+            return n;
+        };
+        using namespace beatgen;
+        fills = fills && countIn (14.0, 16.0, { kSnare, kTomHi, kTomMid, kFloor, kCrash }) >= 2 && countIn (30.0, 32.0, { kSnare, kTomHi, kTomMid, kFloor, kCrash }) >= 2;
+        crashes = crashes && countIn (16.0, 16.01, { kCrash, kCrash2, kChina }) == 1 && countIn (0.0, 0.01, { kCrash, kCrash2, kChina }) == 1;
+        if (! (fills && crashes)) { std::printf ("   style %s\n", st[(size_t) i].name); fills = crashes = true; inside = false; }
+    }
+    check (inside, "beat generator: every style, hits inside the groove", (double) st.size());
+    check (sameSeed, "beat generator: same seed, same groove");
+    check (varies, "beat generator: a new seed varies every style");
+    check (fills && crashes, "beat generator: fills every 4th bar, crash after them and at the start");
+    beatgen::Settings plain;
+    plain.variation = 0.0f; plain.fillEvery = 0; plain.crashStart = false; plain.bars = 2;
+    plain.style = 0;
+    const auto rock = beatgen::generate (plain);
+    check (rock.size() == 2 * (3 + 2 + 8), "beat generator: plain Rock 8ths = 3 kicks, 2 snares, 8 hats a bar", (double) rock.size());
+    for (int i = 0; i < (int) st.size(); ++i)
+        if (std::string (st[(size_t) i].name) == "Blast beat: bomb")
+        {
+            plain.style = i;
+            int kicks = 0;
+            for (const auto& h : beatgen::generate (plain)) kicks += h.note == beatgen::kKick;
+            check (kicks == 32, "beat generator: bomb blast = 16th-note double kick", kicks);
+        }
+}
+
 int main()
 {
     testDetection ("snare", 40, 0.40f);
@@ -552,6 +609,7 @@ int main()
     testMics();
     testGroovePlayer();
     testHumanizer();
+    testBeatGen();
     std::printf (failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
 }

@@ -590,7 +590,7 @@ void PercForgeEditor::paint (juce::Graphics& g)
     if (page == pageBuilder)
         drawPanel (g, pageRect, "BUILD A KIT FROM REAL DRUMS", Colours::accent2);
     else if (page == pageGrooves)
-        drawPanel (g, pageRect, "GROOVES: your MIDI files, played on this kit", Colours::accent2);
+        drawPanel (g, pageRect, "GROOVES: humanize, beat generator and your MIDI files, played on this kit", Colours::accent2);
     else if (page == pageDrum)
         drawPanel (g, pageRect, "DRUM: " + proc.getPadName (selectedPad) + "  (pad " + juce::String (selectedPad + 1) + ")", Colours::accent2);
     else if (page == pageMixer)

@@ -114,6 +114,7 @@ public:
     std::shared_ptr<perc::SampleSet> getSampleSet (int pad) const { return liveSets[(size_t) pad]; }
     // Grooves page: a MIDI file played on the kit (the editor owns the sequences, see GroovesView.h)
     perc::GroovePlayer groovePlayer;
+    std::atomic<double> hostBpm { 0.0 };   // the song's tempo (0 = the host has none), for the beat generator
     // the processor keeps every sequence handed to the player until the audio thread has let go of it
     void playGroove (std::shared_ptr<perc::GrooveSeq> seq)
     {
