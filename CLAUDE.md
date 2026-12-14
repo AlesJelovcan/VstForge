@@ -64,7 +64,6 @@ PedalForge/tests/run.sh --reverb   # reverb metrics new vs reference + before/af
 VoxChain/tests/run.sh              # VoxChain engine tests (seconds)
 SynthForge/tests/run.sh            # SynthForge engine + level tests (seconds)
 MasterForge/tests/run.sh           # MasterForge engine tests (--full: sanitizers, --render: presets on a mix)
-MasterForge/tests/run.sh           # mastering engine tests (~40 s); --full adds sanitizers
 ```
 Show compile errors compactly: `cmake --build build 2>&1 | grep -E "error" -A3 | head -80`.
 Linux build deps are listed in README.md. If JUCE can't be downloaded in a sandbox, the engine tests still run.
