@@ -4,7 +4,7 @@ A MIDI instrument with the sounds you reach for every day, like the instrument b
 piano, organ, strings, choir, and more in later packs. Nothing is sampled. Every note is synthesised,
 so the plugin stays a few MB and every sound can be shaped with a handful of knobs.
 
-![SynthForge: the sound library on the left, the Rock Organ's knobs and a chord on the keyboard](docs/screenshot.jpg)
+![SynthForge: the sound library on the left, the Rock Organ's knobs and a chord on the keyboard](../docs/screenshots/synthforge.jpg)
 
 The look matches VoxChain and MasterForge. Put a picture in [`art/`](art) and rebuild to have it behind the panels.
 

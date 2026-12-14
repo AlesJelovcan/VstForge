@@ -1,6 +1,6 @@
 # MasterForge: mastering suite (VST3 / AU / LV2 / standalone)
 
-![MasterForge](../docs/masterforge.jpg)
+![MasterForge](../docs/screenshots/masterforge.jpg)
 
 Put it last on your master bus. Signal flow, each module with its own **ON** switch:
 

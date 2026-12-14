@@ -1488,7 +1488,8 @@ void PedalForgeEditor::buildControls()
         if (type == pedal::mPedalWah)
             hint = "Rock it with your expression pedal: in REAPER click the Pedal knob, then the FX window's Param > Learn, and move your pedal.";
         if (type == pedal::mHarm)
-            hint = "Play single notes. Pick Key and Scale, or press Learn key and play the root note (or a phrase) for a few seconds.";
+            hint = "Single notes, or set Playing to Chords for strummed chords. Pick Key and Scale, or press Learn key and play the "
+                   "root note (or a phrase) for a few seconds.";
         if (type == pedal::mLoop)
             hint = "Load your amp plugin (e.g. TONE3000) here. Pedals before it go into the amp, pedals after it come after. "
                    "Mix below 100% blends in the clean signal (kept in time with the amp).";

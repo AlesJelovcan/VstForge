@@ -178,3 +178,19 @@ Windows builds: see the repo's top README (GitHub Actions builds them for you).
 - `Source/BoardLayout.h`: pedalboard geometry (rows, split/merge, cables, drop targets), plain C++
 - `Source/PluginEditor.*`: the pedalboard interface
 - `tests/`: engine tests and measurements
+
+## Skins
+
+Click **SKIN** at the top. "Faces" (my drawings) is built in, and you can make your own: in the SKIN menu choose
+**Open skins folder**, create a folder named after your skin, and put one picture per pedal in it:
+`gate`, `swell`, `env`, `vibe`, `phase`, `flange`, `chorus`, `trem`, `rotary`, `delay`, `verb`, `wah`, `harm`, `loop`
+(`.png` or `.jpg`, tall pictures fit best). An optional `colours.txt` sets each pedal's colour, switch style,
+font and name:
+```
+delay = #a55b29
+delay.switch = ring             // stomp, topper, soft, ring or pad
+delay.font = Creepster-Regular.ttf
+delay.label = ECHO
+delay.title = #ffe36e           // colour of the name
+```
+[`skins/Faces`](skins/Faces) is a complete example.
