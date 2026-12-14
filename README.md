@@ -9,8 +9,9 @@ It gives you the common pedals that a NAM capture or an IR can't do: modulation,
 
 ## What PedalForge does
 
-- **14 pedals:** noise gate, auto swell, envelope filter, wah, uni-vibe, phaser, flanger, chorus, tremolo,
-  rotary, delay, reverb (a dozen studio-style types), harmonizer, and the FX Loop.
+- **15 pedals:** noise gate, auto swell, envelope filter, wah, uni-vibe, phaser, flanger, chorus, tremolo,
+  rotary, delay, reverb (a dozen studio-style types), harmonizer, bass (your guitar an octave or two down,
+  single notes or the lowest string of a strum), and the FX Loop.
 - **FX Loop for your amp.** It loads another plugin, made with the [TONE3000](https://www.tone3000.com) plugin in
   mind, but any VST3 works. Put pedals before it or after it, just like in front of an amp or in its effects loop.
 - **Any order, parallel paths.** Drag pedals around, split the signal into two paths and merge it back,
