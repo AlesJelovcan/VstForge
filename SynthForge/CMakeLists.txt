@@ -39,6 +39,16 @@ target_sources(SynthForge PRIVATE
     Source/PluginEditor.cpp
 )
 
+# the artwork behind the panels: the first picture in art/ is built into the plugin (none = a night sky is drawn)
+file(GLOB SYNTHFORGE_ART_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/art/*.jpg ${CMAKE_CURRENT_SOURCE_DIR}/art/*.png)
+if(SYNTHFORGE_ART_FILES)
+    list(GET SYNTHFORGE_ART_FILES 0 SYNTHFORGE_ART_FILE)
+    juce_add_binary_data(SynthForgeArt HEADER_NAME SynthArt.h NAMESPACE SynthArt SOURCES ${SYNTHFORGE_ART_FILE})
+    set_target_properties(SynthForgeArt PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(SynthForge PRIVATE SynthForgeArt)
+    target_compile_definitions(SynthForge PRIVATE SYNTHFORGE_ART=1)
+endif()
+
 target_compile_definitions(SynthForge PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0

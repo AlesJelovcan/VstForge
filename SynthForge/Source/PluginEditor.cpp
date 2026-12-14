@@ -1,32 +1,80 @@
 #include "PluginEditor.h"
+#if SYNTHFORGE_ART
+ #include "SynthArt.h"
+#endif
 
-namespace Colours
+namespace
 {
-    const juce::Colour bg       { 0xff121419 };
-    const juce::Colour panel    { 0xff1c1f26 };
-    const juce::Colour outline  { 0xff2d313b };
-    const juce::Colour accent   { 0xffe9b949 };   // warm gold
-    const juce::Colour accent2  { 0xff5fc9b4 };   // teal
-    const juce::Colour text     { 0xffe8e9ec };
-    const juce::Colour dimText  { 0xff8b919b };
-}
+    constexpr int kTitleH = 32;   // plate title line (badge)
+    constexpr int kKnobLabelH = 18, kValueH = 17;
 
-static juce::Font font (float size, bool bold = false)
-{
-    return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
-}
-
-static void drawPanel (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title)
-{
-    g.setColour (Colours::panel);
-    g.fillRoundedRectangle (r.toFloat(), 8.0f);
-    g.setColour (Colours::outline);
-    g.drawRoundedRectangle (r.toFloat(), 8.0f, 1.0f);
-    if (title.isNotEmpty())
+    juce::Font font (float size, bool bold = false)
     {
-        g.setColour (Colours::accent);
-        g.setFont (font (11.0f, true));
-        g.drawText (title, r.getX() + 12, r.getY() + 6, r.getWidth() - 24, 14, juce::Justification::centredLeft);
+        return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
+    }
+
+    // an LCD window set into the panel (same as VoxChain's and MasterForge's)
+    void lcdWindow (juce::Graphics& g, juce::Rectangle<float> r, float corner = 4.0f)
+    {
+        g.setColour (Colours::lcd);
+        g.fillRoundedRectangle (r, corner);
+        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.7f), 0.0f, r.getY(),
+                                                 juce::Colours::transparentBlack, 0.0f, r.getY() + 8.0f, false));
+        g.fillRoundedRectangle (r, corner);
+        g.setColour (juce::Colours::white.withAlpha (0.12f));
+        g.drawRoundedRectangle (r, corner, 1.0f);
+    }
+
+    // LCD text with a slight glow
+    void lcdText (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r, juce::Justification j, juce::Colour ink)
+    {
+        g.setColour (ink.withAlpha (0.25f));
+        g.drawText (t, r.translated (0.0f, 0.5f).expanded (0.5f), j, false);
+        g.setColour (ink);
+        g.drawText (t, r, j, false);
+    }
+
+    // a smoked plate the artwork shows through, with screws and an enamel badge (as in MasterForge)
+    void plate (juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title, juce::Colour colour, int& screw)
+    {
+        for (int i = 6; i >= 1; --i)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.07f));
+            g.fillRoundedRectangle (r.expanded ((float) i * 0.6f).translated (0.0f, (float) i * 0.7f), 7.0f);
+        }
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0x8a181b20), 0.0f, r.getY(), juce::Colour (0xa608090b), 0.0f, r.getBottom(), false));
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.16f));
+        g.drawLine (r.getX() + 6.0f, r.getY() + 0.5f, r.getRight() - 6.0f, r.getY() + 0.5f, 1.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.8f));
+        g.drawRoundedRectangle (r, 6.0f, 1.0f);
+        g.setColour (colour.withAlpha (0.65f));
+        g.fillRect (r.getX() + 1.0f, r.getY() + 3.0f, 2.0f, r.getHeight() - 6.0f);
+
+        for (auto p : { r.getTopLeft() + juce::Point<float> (7.0f, 7.0f), r.getTopRight() + juce::Point<float> (-7.0f, 7.0f),
+                        r.getBottomLeft() + juce::Point<float> (7.0f, -7.0f), r.getBottomRight() + juce::Point<float> (-7.0f, -7.0f) })
+            hw::drawScrew (g, p, 3.6f, (float) (screw++ * 37 % 180) * 0.0174533f);
+
+        if (title.isEmpty())
+            return;
+        g.setFont (font (12.0f, true));
+        const float bw = (float) title.length() * 8.6f + 16.0f;
+        const juce::Rectangle<float> badge (r.getX() + 18.0f, r.getY() + 9.0f, bw, 20.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.6f));
+        g.fillRoundedRectangle (badge.translated (0.0f, 1.5f), 3.0f);
+        g.setGradientFill (juce::ColourGradient (colour.brighter (0.25f), 0.0f, badge.getY(), colour.darker (0.35f), 0.0f, badge.getBottom(), false));
+        g.fillRoundedRectangle (badge, 3.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.35f));
+        g.drawHorizontalLine ((int) badge.getY() + 1, badge.getX() + 2.0f, badge.getRight() - 2.0f);
+        g.setColour (juce::Colour (0xff121316));
+        g.drawText (title, badge, juce::Justification::centred, false);
+    }
+
+    juce::String modWheelText (int model)
+    {
+        if (model == synth::kOrgan) return "MOD WHEEL: FAST ROTOR";
+        if (model == synth::kPiano) return {};
+        return "MOD WHEEL: VIBRATO";
     }
 }
 
@@ -34,37 +82,35 @@ static void drawPanel (juce::Graphics& g, juce::Rectangle<int> r, const juce::St
 
 SoundLibrary::SoundLibrary (SynthForgeProcessor& p) : proc (p)
 {
+    setOpaque (false);
     const auto& all = synth::allSounds();
-    int y = 6, lastPack = -1, lastModel = -1;
+    int y = 2, lastPack = -1, lastModel = -1;
     for (int i = 0; i < (int) all.size(); ++i)
     {
         const auto& ref = all[(size_t) i];
+        const auto colour = Colours::forModel (ref.sound->model);
         if (ref.pack != lastPack)
         {
-            headers.add ({ juce::String (synth::packs()[(size_t) ref.pack].name).toUpperCase(), true, y });
-            y += 26;
+            headers.add ({ juce::String (synth::packs()[(size_t) ref.pack].name).toUpperCase(), true, y, Colours::shared });
+            y += 24;
             lastPack = ref.pack;
             lastModel = -1;
         }
         if (ref.sound->model != lastModel)
         {
-            headers.add ({ synth::kModels[ref.sound->model].name, false, y });
+            headers.add ({ juce::String (synth::kModels[ref.sound->model].name).toUpperCase(), false, y, colour });
             y += 20;
             lastModel = ref.sound->model;
         }
         auto* b = buttons.add (new juce::TextButton (ref.sound->name));
-        b->setClickingTogglesState (false);
-        b->setColour (juce::TextButton::buttonColourId, Colours::bg);
-        b->setColour (juce::TextButton::buttonOnColourId, Colours::accent);
-        b->setColour (juce::TextButton::textColourOffId, Colours::text);
-        b->setColour (juce::TextButton::textColourOnId, Colours::bg);
+        b->setColour (juce::TextButton::buttonOnColourId, colour);   // the LED
         b->setComponentID (juce::String (y));
         b->onClick = [this, i] { proc.setCurrentProgram (i); refresh(); };
         addAndMakeVisible (b);
         buttonSound.add (i);
-        y += 26;
+        y += 27;
     }
-    height = y + 6;
+    height = y + 4;
 }
 
 void SoundLibrary::refresh()
@@ -78,16 +124,24 @@ void SoundLibrary::paint (juce::Graphics& g)
 {
     for (const auto& h : headers)
     {
-        g.setColour (h.pack ? Colours::accent : Colours::dimText);
-        g.setFont (font (h.pack ? 12.0f : 11.0f, true));
-        g.drawText (h.text, 10, h.y, getWidth() - 20, h.pack ? 22 : 18, juce::Justification::centredLeft);
+        g.setFont (font (h.pack ? 12.0f : 10.5f, true));
+        const juce::Rectangle<float> r (2.0f, (float) h.y, (float) getWidth() - 4.0f, h.pack ? 20.0f : 16.0f);
+        hw::engraved (g, h.text, r, juce::Justification::centredLeft, h.pack ? h.colour : h.colour.withAlpha (0.85f));
+        if (! h.pack)   // a thin printed rule after the instrument name
+        {
+            juce::GlyphArrangement ga;
+            ga.addLineOfText (font (10.5f, true), h.text, 0.0f, 0.0f);
+            const float x = 2.0f + ga.getBoundingBox (0, -1, true).getWidth() + 8.0f;
+            g.setColour (h.colour.withAlpha (0.25f));
+            g.drawHorizontalLine ((int) r.getCentreY(), x, r.getRight());
+        }
     }
 }
 
 void SoundLibrary::resized()
 {
     for (auto* b : buttons)
-        b->setBounds (10, b->getComponentID().getIntValue(), getWidth() - 20, 23);
+        b->setBounds (2, b->getComponentID().getIntValue(), getWidth() - 4, 24);
 }
 
 // =====================================================================================  Editor
@@ -96,38 +150,36 @@ SynthForgeEditor::SynthForgeEditor (SynthForgeProcessor& p)
     : AudioProcessorEditor (&p), proc (p), library (p),
       keyboard (p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
 {
-    lnf.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent);
-    lnf.setColour (juce::Slider::rotarySliderOutlineColourId, Colours::outline);
-    lnf.setColour (juce::Slider::thumbColourId, Colours::text);
-    lnf.setColour (juce::Slider::textBoxTextColourId, Colours::text);
-    lnf.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    lnf.setColour (juce::TextButton::buttonColourId, Colours::panel);
-    lnf.setColour (juce::TextButton::textColourOffId, Colours::text);
-    lnf.setColour (juce::ScrollBar::thumbColourId, Colours::outline);
-    setLookAndFeel (&lnf);
+    setLookAndFeel (&look);
+#if SYNTHFORGE_ART
+    {
+        int size = 0;
+        if (auto* data = SynthArt::getNamedResource (SynthArt::namedResourceList[0], size))
+            painting = juce::ImageCache::getFromMemory (data, size);
+    }
+#endif
 
     libraryView.setViewedComponent (&library, false);
     libraryView.setScrollBarsShown (true, false);
+    libraryView.setScrollBarThickness (6);
+    libraryView.getVerticalScrollBar().setColour (juce::ScrollBar::thumbColourId, juce::Colours::white.withAlpha (0.25f));
     addAndMakeVisible (libraryView);
 
-    soundName.setFont (font (26.0f, true));
-    soundName.setColour (juce::Label::textColourId, Colours::text);
-    instrumentName.setFont (font (13.0f));
-    instrumentName.setColour (juce::Label::textColourId, Colours::dimText);
-    addAndMakeVisible (soundName);
-    addAndMakeVisible (instrumentName);
-
+    for (auto* b : { &prevButton, &nextButton })
+    {
+        b->getProperties().set ("noLed", true);
+        b->setColour (juce::TextButton::textColourOffId, Colours::text);
+        addAndMakeVisible (b);
+    }
     prevButton.onClick = [this] { step (-1); };
     nextButton.onClick = [this] { step (1); };
-    addAndMakeVisible (prevButton);
-    addAndMakeVisible (nextButton);
 
     auto setupKnob = [this] (Knob& k, const juce::String& id, const juce::String& name)
     {
-        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 18);
+        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, kValueH);
         k.label.setText (name, juce::dontSendNotification);
         k.label.setJustificationType (juce::Justification::centred);
-        k.label.setFont (font (13.0f, true));
+        k.label.setFont (font (11.5f, true));
         k.label.setColour (juce::Label::textColourId, Colours::text);
         k.attachment = std::make_unique<SliderAttachment> (proc.apvts, id, k.slider);
         addAndMakeVisible (k.slider);
@@ -135,23 +187,29 @@ SynthForgeEditor::SynthForgeEditor (SynthForgeProcessor& p)
     };
     for (int i = 0; i < synth::kNumKnobs; ++i)
         setupKnob (modelKnobs[(size_t) i], SynthForgeProcessor::knobId (i), {});
-    const char* shared[4][2] { { "attack", "Attack" }, { "release", "Release" }, { "space", "Space" }, { "volume", "Volume" } };
+    const char* shared[4][2] { { "attack", "ATTACK" }, { "release", "RELEASE" }, { "space", "SPACE" }, { "volume", "VOLUME" } };
     for (int i = 0; i < 4; ++i)
+    {
         setupKnob (sharedKnobs[(size_t) i], shared[i][0], shared[i][1]);
-    for (auto& k : sharedKnobs)
-        k.slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent2);
+        sharedKnobs[(size_t) i].slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::shared);
+    }
 
-    keyboard.setKeyWidth (22.0f);
-    keyboard.setOctaveForMiddleC (4);   // middle C = C4, as most keyboards and DAWs label it
+    keyboard.setKeyWidth (20.0f);
     keyboard.setAvailableRange (21, 108);
     keyboard.setLowestVisibleKey (36);
-    keyboard.setColour (juce::MidiKeyboardComponent::keyDownOverlayColourId, Colours::accent);
-    keyboard.setColour (juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, Colours::accent.withAlpha (0.3f));
+    keyboard.setOctaveForMiddleC (4);   // middle C = C4, as most keyboards and DAWs label it
+    keyboard.setColour (juce::MidiKeyboardComponent::whiteNoteColourId, juce::Colour (0xffe9e4d8));
+    keyboard.setColour (juce::MidiKeyboardComponent::blackNoteColourId, juce::Colour (0xff15171a));
+    keyboard.setColour (juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colour (0xff6d6a63));
+    keyboard.setColour (juce::MidiKeyboardComponent::shadowColourId, juce::Colours::black.withAlpha (0.45f));
+    keyboard.setColour (juce::MidiKeyboardComponent::upDownButtonBackgroundColourId, juce::Colour (0xff1c1f24));
+    keyboard.setColour (juce::MidiKeyboardComponent::upDownButtonArrowColourId, Colours::dimText);
+    keyboard.setColour (juce::MidiKeyboardComponent::textLabelColourId, juce::Colour (0xff4a4740));
     addAndMakeVisible (keyboard);
 
     setResizable (true, true);
-    setResizeLimits (820, 520, 1600, 1000);
-    setSize (920, 580);
+    setResizeLimits (860, 560, 1600, 1000);
+    setSize (960, 620);
     timerCallback();
     startTimerHz (15);
 }
@@ -168,17 +226,29 @@ void SynthForgeEditor::step (int delta)
     proc.setCurrentProgram ((proc.getCurrentProgram() + delta + n) % n);
 }
 
+// knob scales, the keyboard's pressed keys and the instrument badge take the instrument's colour
+void SynthForgeEditor::applyModelColour (int model)
+{
+    const auto c = Colours::forModel (model);
+    for (int i = 0; i < synth::kNumKnobs; ++i)
+    {
+        auto& k = modelKnobs[(size_t) i];
+        k.label.setText (juce::String (synth::kModels[model].knobs[i]).toUpperCase(), juce::dontSendNotification);
+        k.slider.setColour (juce::Slider::rotarySliderFillColourId, c);
+    }
+    keyboard.setColour (juce::MidiKeyboardComponent::keyDownOverlayColourId, c.withAlpha (0.85f));
+    keyboard.setColour (juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, c.withAlpha (0.3f));
+    keyboard.repaint();
+}
+
 void SynthForgeEditor::timerCallback()
 {
     const int model = proc.getModel();
     if (model != shownModel)
     {
         shownModel = model;
-        for (int i = 0; i < synth::kNumKnobs; ++i)
-            modelKnobs[(size_t) i].label.setText (synth::kModels[model].knobs[i], juce::dontSendNotification);
-        const juce::String wheel = model == synth::kOrgan ? "   |   mod wheel: fast rotor"
-                                 : model == synth::kPiano ? "" : "   |   mod wheel: vibrato";
-        instrumentName.setText (juce::String (synth::kModels[model].name) + wheel, juce::dontSendNotification);
+        applyModelColour (model);
+        renderBackdrop();   // the instrument plate's badge and edge change colour
         repaint();
     }
     const int sound = proc.getCurrentProgram();
@@ -187,50 +257,118 @@ void SynthForgeEditor::timerCallback()
     {
         shownSound = sound;
         shownEdited = editedNow;
-        soundName.setText (proc.getSoundName() + (editedNow ? " *" : ""), juce::dontSendNotification);
         library.refresh();
+        repaint (displayPlate);
     }
+}
+
+// Everything that doesn't move, drawn once: the artwork (or a night sky), the title, the plates.
+void SynthForgeEditor::renderBackdrop()
+{
+    const int w = getWidth(), h = getHeight();
+    if (w <= 0 || h <= 0)
+        return;
+    backdrop = juce::Image (juce::Image::RGB, w, h, true);
+    juce::Graphics g (backdrop);
+
+    if (painting.isValid())
+    {
+        const float scale = juce::jmax ((float) w / (float) painting.getWidth(), (float) h / (float) painting.getHeight());
+        const float pw = (float) painting.getWidth() * scale, ph = (float) painting.getHeight() * scale;
+        g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        g.drawImage (painting, juce::Rectangle<float> (((float) w - pw) * 0.5f, ((float) h - ph) * 0.25f, pw, ph));
+    }
+    else
+    {
+        // VoxChain's night sky
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1d5d66), 0.0f, 0.0f, juce::Colour (0xff050608), 0.0f, (float) h * 0.55f, false));
+        g.fillAll();
+        juce::Random rnd (11);
+        for (int i = 0; i < 280; ++i)
+        {
+            const float x = rnd.nextFloat() * (float) w, y = rnd.nextFloat() * (float) h, s = rnd.nextFloat() * 1.4f + 0.3f;
+            g.setColour (juce::Colours::white.withAlpha (rnd.nextFloat() * 0.6f + 0.2f));
+            g.fillEllipse (x, y, s, s);
+        }
+        g.setGradientFill (juce::ColourGradient (Colours::shared.withAlpha (0.5f), (float) w * 0.5f, 30.0f,
+                                                 Colours::shared.withAlpha (0.0f), (float) w * 0.5f + 160.0f, 30.0f, true));
+        g.fillEllipse ((float) w * 0.5f - 160.0f, -130.0f, 320.0f, 320.0f);
+    }
+
+    // darken the top so the title reads on a busy painting
+    g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.6f), 0.0f, 0.0f, juce::Colours::transparentBlack, 0.0f, 80.0f, false));
+    g.fillRect (0, 0, w, 80);
+    g.setFont (font (30.0f, true));
+    hw::engraved (g, "SYNTHFORGE", { 18.0f, 12.0f, 260.0f, 36.0f }, juce::Justification::centredLeft, Colours::text);
+    g.setFont (font (12.5f, true));
+    hw::engraved (g, "INSTRUMENTS", { 226.0f, 22.0f, 200.0f, 20.0f }, juce::Justification::centredLeft, Colours::shared);
+
+    const int model = juce::jmax (0, shownModel);
+    int screw = 0;
+    plate (g, libraryPlate.toFloat(), "LIBRARY", Colours::shared, screw);
+    plate (g, displayPlate.toFloat(), "NOW PLAYING", Colours::forModel (model), screw);
+    plate (g, modelPlate.toFloat(), juce::String (synth::kModels[model].name).toUpperCase(), Colours::forModel (model), screw);
+    plate (g, sharedPlate.toFloat(), "SOUND", Colours::shared, screw);
+    plate (g, keysPlate.toFloat(), {}, Colours::forModel (model), screw);
 }
 
 void SynthForgeEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (Colours::bg);
-    drawPanel (g, libraryView.getBounds().expanded (0, 4), {});
-    drawPanel (g, modelRect, "INSTRUMENT");
-    drawPanel (g, sharedRect, "SOUND");
-    g.setColour (Colours::dimText);
-    g.setFont (font (11.0f));
-    g.drawText ("SynthForge", headerRect.removeFromRight (120), juce::Justification::centredRight);
+    if (backdrop.isValid())
+        g.drawImageAt (backdrop, 0, 0);
+    else
+        g.fillAll (Colours::bg);
+
+    // NOW PLAYING: the sound in an LCD window
+    const int model = juce::jmax (0, shownModel);
+    const auto c = Colours::forModel (model);
+    const auto lcd = lcdArea.toFloat();
+    lcdWindow (g, lcd);
+    auto inner = lcd.reduced (14.0f, 4.0f);
+    g.setFont (font (22.0f, true));
+    lcdText (g, proc.getSoundName() + (shownEdited ? " *" : ""), inner.removeFromTop (inner.getHeight() * 0.6f),
+             juce::Justification::centredLeft, c.interpolatedWith (juce::Colours::white, 0.25f));
+    g.setFont (font (10.5f, true));
+    const auto& ref = synth::allSounds()[(size_t) juce::jlimit (0, proc.getNumPrograms() - 1, shownSound)];
+    const auto where = juce::String (synth::kModels[model].name).toUpperCase() + "  /  "
+                     + juce::String (synth::packs()[(size_t) ref.pack].name).toUpperCase() + " PACK";
+    lcdText (g, where, inner, juce::Justification::centredLeft, Colours::dimText);
+    lcdText (g, modWheelText (model), inner, juce::Justification::centredRight, Colours::dimText);
 }
 
 void SynthForgeEditor::resized()
 {
-    auto r = getLocalBounds().reduced (10);
-    keyboard.setBounds (r.removeFromBottom (90));
+    auto r = getLocalBounds().reduced (12);
+    r.removeFromTop (48);   // title
+
+    keysPlate = r.removeFromBottom (112);
+    keyboard.setBounds (keysPlate.reduced (18, 14));
     r.removeFromBottom (10);
 
-    auto left = r.removeFromLeft (230);
-    libraryView.setBounds (left.reduced (0, 4));
+    libraryPlate = r.removeFromLeft (250);
+    libraryView.setBounds (libraryPlate.reduced (14, 10).withTrimmedTop (kTitleH));
     library.setSize (libraryView.getMaximumVisibleWidth(), library.preferredHeight());
     r.removeFromLeft (10);
 
-    headerRect = r.removeFromTop (60);
-    auto h = headerRect;
-    prevButton.setBounds (h.removeFromLeft (34).withSizeKeepingCentre (34, 34));
-    h.removeFromLeft (6);
-    nextButton.setBounds (h.removeFromLeft (34).withSizeKeepingCentre (34, 34));
-    h.removeFromLeft (12);
-    soundName.setBounds (h.removeFromTop (34));
-    instrumentName.setBounds (h);
-    r.removeFromTop (8);
-
-    modelRect = r.removeFromTop (r.getHeight() / 2);
+    displayPlate = r.removeFromTop (100);
+    {
+        auto d = displayPlate.reduced (16, 12).withTrimmedTop (kTitleH - 6);
+        auto buttons = d.removeFromRight (84);
+        nextButton.setBounds (buttons.removeFromRight (38).withSizeKeepingCentre (38, 30));
+        buttons.removeFromRight (8);
+        prevButton.setBounds (buttons.removeFromRight (38).withSizeKeepingCentre (38, 30));
+        d.removeFromRight (10);
+        lcdArea = d;
+    }
     r.removeFromTop (10);
-    sharedRect = r;
+
+    modelPlate = r.removeFromTop ((r.getHeight() - 10) * 11 / 20);
+    r.removeFromTop (10);
+    sharedPlate = r;
 
     auto layoutKnobs = [] (auto& knobs, juce::Rectangle<int> area, int perRow)
     {
-        area = area.reduced (10).withTrimmedTop (16);
+        area = area.reduced (14, 8).withTrimmedTop (kTitleH - 4);
         const int rows = ((int) knobs.size() + perRow - 1) / perRow;
         const int rowH = area.getHeight() / rows;
         for (int row = 0; row < rows; ++row)
@@ -241,12 +379,15 @@ void SynthForgeEditor::resized()
             {
                 const int i = row * perRow + c;
                 if (i >= (int) knobs.size()) break;
-                auto cell = line.removeFromLeft (w).reduced (4);
-                knobs[(size_t) i].label.setBounds (cell.removeFromTop (18));
-                knobs[(size_t) i].slider.setBounds (cell);
+                auto cell = line.removeFromLeft (w).reduced (4, 0);
+                knobs[(size_t) i].label.setBounds (cell.removeFromTop (kKnobLabelH));
+                const int size = juce::jmin (cell.getWidth(), cell.getHeight() - kValueH, 96) + kValueH;
+                knobs[(size_t) i].slider.setBounds (cell.withHeight (size));
             }
         }
     };
-    layoutKnobs (modelKnobs, modelRect, modelRect.getWidth() >= 560 ? 6 : 3);
-    layoutKnobs (sharedKnobs, sharedRect, 4);
+    layoutKnobs (modelKnobs, modelPlate, modelPlate.getWidth() >= 540 ? 6 : 3);
+    layoutKnobs (sharedKnobs, sharedPlate, 4);
+
+    renderBackdrop();
 }

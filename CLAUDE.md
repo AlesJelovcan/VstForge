@@ -42,7 +42,9 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
   - `Piano.h`, `Organ.h` (+ `OrganBus`: drive, rotating speaker), `Strings.h`, `Choir.h`: one voice struct per model.
   - `SynthEngine.h`: voices, shared envelope, sustain pedal, `modelGain`, reverb, `Engine`. Plain C++, real-time safe.
   - `Packs.h`: packs of sounds (model + knobs + attack/release/space + `trimDb`); `allSounds()` order = host programs.
-  - `PluginProcessor.*` (params `model`, `m1..m6`, `attack`, `release`, `space`, `volume`), `PluginEditor.*`.
+  - `PluginProcessor.*` (params `model`, `m1..m6`, `attack`, `release`, `space`, `volume`), `PluginEditor.*`
+    (plates over the artwork: first picture in `SynthForge/art/`, none = night sky). `HardwareLook.h` is a copy of
+    MasterForge's (knobs, LED buttons, LCDs) plus one colour per instrument (`Colours::forModel`): keep them in step.
   - `tests/`: `enginetest.cpp` (every model), `leveltest.cpp` (every sound at -23 dB), `render.cpp` (`run.sh --render`).
 - `reaper/`: `PercForge_Humanizer.jsfx`, `Keep odd/even notes in MIDI selection.lua`.
 

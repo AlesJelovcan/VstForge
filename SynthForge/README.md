@@ -6,6 +6,8 @@ so the plugin stays a few MB and every sound can be shaped with a handful of kno
 
 ![SynthForge: the sound library on the left, the Rock Organ's knobs and a chord on the keyboard](docs/screenshot.jpg)
 
+The look matches VoxChain and MasterForge. Put a picture in [`art/`](art) and rebuild to have it behind the panels.
+
 ## How it is organised
 
 - **Instrument models**: the engine code that makes one family of sounds (Piano, Organ, Strings, Choir).
