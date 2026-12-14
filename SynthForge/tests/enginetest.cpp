@@ -1,0 +1,108 @@
+// SynthForge engine checks for every model: sound comes out, stays finite and below clipping,
+// notes stop after release, the sustain pedal holds them, voice stealing survives a flood of notes,
+// and the CPU cost of a full chord stays small. Run via tests/run.sh.
+#include "../Source/SynthEngine.h"
+#include <chrono>
+#include <cstdio>
+#include <vector>
+
+using namespace synth;
+static int failures = 0;
+#define CHECK(cond, ...) do { if (! (cond)) { std::printf ("  FAIL: " __VA_ARGS__); std::printf ("\n"); ++failures; } } while (0)
+
+struct Stats { float peak = 0, rms = 0; bool finite = true; };
+
+static Stats run (Engine& e, int samples)
+{
+    std::vector<float> L ((size_t) samples), R ((size_t) samples);
+    Stats s;
+    double sum = 0;
+    for (int pos = 0; pos < samples; pos += 480)
+    {
+        const int n = std::min (480, samples - pos);
+        e.render (L.data() + pos, R.data() + pos, n);
+    }
+    for (int i = 0; i < samples; ++i)
+    {
+        const float l = L[(size_t) i], r = R[(size_t) i];
+        if (! std::isfinite (l) || ! std::isfinite (r)) s.finite = false;
+        s.peak = std::max (s.peak, std::max (std::fabs (l), std::fabs (r)));
+        sum += 0.5 * (l * l + r * r);
+    }
+    s.rms = (float) std::sqrt (sum / samples);
+    return s;
+}
+
+static float db (float x) { return 20.0f * std::log10 (std::max (x, 1.0e-9f)); }
+
+int main()
+{
+    const float sr = 48000.0f;
+    for (int m = 0; m < kNumModels; ++m)
+    {
+        const char* name = kModels[m].name;
+        std::printf ("%s\n", name);
+
+        Engine e;
+        e.model = m; e.space = 0.0f; e.release = 0.2f;
+        e.prepare (sr);
+
+        // chord
+        for (int n : { 48, 60, 64, 67 }) e.noteOn (n, 0.8f);
+        const auto held = run (e, (int) sr);
+        CHECK (held.finite, "%s: output not finite", name);
+        CHECK (held.rms > 0.005f, "%s: too quiet (%.1f dB)", name, db (held.rms));
+        CHECK (held.peak < 0.99f, "%s: hitting the clipper (peak %.2f)", name, held.peak);
+        std::printf ("  chord rms %.1f dB, peak %.2f\n", db (held.rms), held.peak);
+
+        // release -> silence and voices freed
+        for (int n : { 48, 60, 64, 67 }) e.noteOff (n);
+        run (e, (int) (sr * 3));
+        const auto after = run (e, (int) (sr * 0.2f));
+        CHECK (after.peak < 1.0e-3f, "%s: still sounding after release (%.4f)", name, after.peak);
+        CHECK (e.activeVoices() == 0, "%s: %d voices left after release", name, e.activeVoices());
+
+        // sustain pedal keeps notes going after note-off
+        e.setSustain (true);
+        e.noteOn (60, 0.8f); run (e, 4800); e.noteOff (60);
+        run (e, (int) (sr * 0.5f));
+        CHECK (e.activeVoices() == 1, "%s: pedal did not hold the note", name);
+        e.setSustain (false);
+        run (e, (int) (sr * 3));
+        CHECK (e.activeVoices() == 0, "%s: note did not stop when the pedal came up", name);
+
+        // flood: more notes than voices
+        for (int i = 0; i < 80; ++i) { e.noteOn (30 + i, 1.0f); run (e, 64); }
+        const auto flood = run (e, 4800);
+        CHECK (flood.finite, "%s: flood not finite", name);
+        e.allNotesOff();
+        run (e, (int) (sr * 1));
+
+        // extremes: lowest and highest keys, bent, at every knob extreme
+        for (float kv : { 0.0f, 1.0f })
+        {
+            for (int k = 0; k < kNumKnobs; ++k) e.knobs[m][k] = kv;
+            e.setPitchBend (kv > 0.5f ? 2.0f : -2.0f);
+            e.setModWheel (kv);
+            e.noteOn (21, 1.0f); e.noteOn (108, 1.0f);
+            const auto x = run (e, (int) sr);
+            CHECK (x.finite && x.peak < 1.0f, "%s: knobs at %.0f broke the output", name, kv);
+            e.allNotesOff (true);
+        }
+
+        // CPU: 8-note chord for 2 s
+        Engine c;
+        c.model = m; c.space = 0.3f;
+        c.prepare (sr);
+        for (int n : { 36, 48, 55, 60, 64, 67, 71, 76 }) c.noteOn (n, 0.8f);
+        const auto t0 = std::chrono::steady_clock::now();
+        run (c, (int) (sr * 2));
+        const double ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
+        const double load = ms / 2000.0 * 100.0;
+        std::printf ("  8 notes: %.1f%% of one core\n", load);
+        CHECK (load < 25.0, "%s: too heavy (%.1f%%)", name, load);
+    }
+
+    std::printf (failures ? "%d FAILURES\n" : "all good\n", failures);
+    return failures ? 1 : 0;
+}
