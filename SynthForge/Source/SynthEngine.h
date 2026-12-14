@@ -5,6 +5,7 @@
 #include "Models.h"
 #include "Piano.h"
 #include "Organ.h"
+#include "Strings.h"
 #include <array>
 #include <vector>
 
@@ -34,6 +35,7 @@ struct Voice
 
     PianoVoice piano;
     OrganVoice organ;
+    StringsVoice strings;
 
     void start (int m, const NoteStart& s, float attackSec, uint64_t when)
     {
@@ -45,6 +47,7 @@ struct Voice
         {
             case kPiano: piano.start (s); break;
             case kOrgan: organ.start (s); break;
+            case kStrings: strings.start (s); break;
             default:     piano.start (s); break;
         }
     }
@@ -64,6 +67,7 @@ struct Voice
         {
             case kPiano: alive = piano.render (vl, vr, n, c); break;
             case kOrgan: alive = organ.render (vl, vr, n, c); break;
+            case kStrings: alive = strings.render (vl, vr, n, c); break;
             default:     alive = piano.render (vl, vr, n, c); break;
         }
         const float g = modelGain (model);
