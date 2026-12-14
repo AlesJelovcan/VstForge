@@ -117,7 +117,33 @@ struct Context
     double bpm = 120.0;
     const float* p = nullptr;   // parameter values, indexed by ParamIndex
     bool acceptInput = true;    // false = pedal bypassed but its tail keeps ringing (trails)
+    double ppq = -1.0;          // the song position in beats at the first sample (-1: not playing, keep own time)
 };
+
+// Song time for the rhythmic pedals: follows the host's beat position while it plays, runs on its own when stopped
+struct BeatClock
+{
+    double beat = 0.0;
+    double start (const Context& c) const { return c.ppq >= 0.0 ? c.ppq : beat; }
+    void end (double startBeat, double inc, int n) { beat = startBeat + inc * n; }
+};
+inline double rateBeats (int choice)   // RATES: 1/4|1/8|1/8T|1/16|1/16T|1/32
+{
+    static const double b[] { 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125 };
+    return b[std::clamp (choice, 0, 5)];
+}
+// Where we are in the step grid: step number (0..15) and how far into the step (0..1). Swing moves every second
+// step later (0.6 = almost a triplet feel).
+inline void stepAt (double beat, double stepBeats, float swing, int& step, float& frac)
+{
+    const double pair = 2.0 * stepBeats;
+    const double pairs = std::floor (beat / pair);
+    const double pos = beat / pair - pairs;   // 0..1 through the pair
+    const double split = 0.5 + 0.5 * (double) swing;
+    const bool odd = pos >= split;
+    frac = (float) (odd ? (pos - split) / (1.0 - split) : pos / split);
+    step = (int) (((long long) pairs * 2 + (odd ? 1 : 0)) & 15);
+}
 
 inline double syncBeats (int choice, bool delayTable)
 {
@@ -2239,6 +2265,226 @@ private:
 };
 
 // ---------------------------------------------------------------- the board
+// ---------------------------------------------------------------- 16. Slicer (rhythmic gate)
+class Slicer : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { clock = {}; gL = gR = 1.0f; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        // 16 steps per pattern, the level of each step (0 = silent)
+        static const float pat[16][16] {
+            { 1,0,1,0, 1,0,1,0, 1,0,1,0, 1,0,1,0 },                                  // 8ths (at 1/16: every other)
+            { 1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1 },                                  // 16ths
+            { 1,0,1,1, 1,0,1,1, 1,0,1,1, 1,0,1,1 },                                  // gallop
+            { 1,1,0,1, 1,1,0,1, 1,1,0,1, 1,1,0,1 },                                  // reverse gallop
+            { 0,0,1,0, 0,0,1,0, 0,0,1,0, 0,0,1,0 },                                  // off-beats
+            { 1,0,0,1, 0,0,1,0, 0,1,0,0, 1,0,0,1 },                                  // dotted
+            { 1,1,0,1, 1,0,1,1, 0,1,1,0, 1,1,0,1 },                                  // triplets feel
+            { 1,0,.6f,1, 0,.6f,1,0, 1,0,.6f,1, 0,.6f,1,.6f },                        // trance 1
+            { 1,1,0,1, 1,0,1,1, 1,1,0,1, 1,0,1,0 },                                  // trance 2
+            { 1,.5f,.8f,.5f, 1,.5f,.8f,0, 1,.5f,.8f,.5f, 1,0,.8f,.5f },              // trance 3
+            { 1,0,0,0, 0,0,0,0, 1,0,0,0, 0,0,1,0 },                                  // half time
+            { 1,0,0,1, 0,0,1,0, 0,1,0,0, 1,0,1,0 },                                  // syncopated
+            { 1,0,0,1, 0,0,1,0, 1,0,0,1, 0,0,1,0 },                                  // 3-3-2
+            { 1,0,1,1, 0,1,1,0, 1,0,1,1, 0,1,1,0 },                                  // five of eight
+            { 1,0,1,0, 1,0,1,1, 0,1,0,1, 0,1,1,0 },                                  // seven of 16
+            { 1,0,0,0, 1,0,0,0, 1,0,1,0, 1,1,1,1 },                                  // build-up
+        };
+        const int which = std::clamp ((int) std::lround (c.p[pSlPattern]), 0, 15);
+        const double sb = rateBeats ((int) std::lround (c.p[pSlRate]));
+        const float depth = c.p[pSlDepth], gate = c.p[pSlGate], swing = c.p[pSlSwing], pp = c.p[pSlStereo];
+        const float level = dbToGain (c.p[pSlLevel]);
+        const float coef = timeCoef (c.p[pSlSmooth], sr);
+        const double inc = c.bpm / 60.0 / sr, beat0 = clock.start (c);
+        for (int i = 0; i < n; ++i)
+        {
+            int step; float frac;
+            stepAt (beat0 + inc * i, sb, swing, step, frac);
+            const float on = frac < gate ? pat[which][step] : 0.0f;
+            const float g = 1.0f - depth * (1.0f - on);
+            // ping-pong: odd steps lean right, even steps left
+            const bool odd = (step & 1) != 0;
+            const float tl = g * (odd ? 1.0f - pp : 1.0f), tr = g * (odd ? 1.0f : 1.0f - pp);
+            gL += (tl - gL) * coef; gR += (tr - gR) * coef;
+            L[i] *= gL * level; R[i] *= gR * level;
+        }
+        clock.end (beat0, inc, n);
+    }
+private:
+    double sr = 48000;
+    BeatClock clock;
+    float gL = 1.0f, gR = 1.0f;
+};
+
+// ---------------------------------------------------------------- 17. Step filter (sequenced cutoff)
+class StepFilter : public Module
+{
+public:
+    void prepare (double s) override { sr = s; reset(); }
+    void reset() override { clock = {}; fL.reset(); fR.reset(); lastStep = -1; from = to = 0.5f; }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        // 16 steps, cutoff of each step from Low (0) to High (1)
+        static const float pat[12][16] {
+            { 0,.07f,.13f,.2f, .27f,.33f,.4f,.47f, .53f,.6f,.67f,.73f, .8f,.87f,.93f,1 },          // up
+            { 1,.93f,.87f,.8f, .73f,.67f,.6f,.53f, .47f,.4f,.33f,.27f, .2f,.13f,.07f,0 },          // down
+            { 0,.14f,.29f,.43f, .57f,.71f,.86f,1, .86f,.71f,.57f,.43f, .29f,.14f,0,.14f },          // up-down
+            { 0,1,0,1, .2f,.8f,.2f,.8f, 0,1,0,1, .4f,.6f,.4f,1 },                                // octaves
+            { .2f,.2f,.9f,.3f, .2f,.6f,.2f,1, .3f,.2f,.8f,.2f, .5f,.2f,.9f,.4f },                // acid 1
+            { .1f,.5f,.1f,.7f, .1f,.3f,.9f,.1f, .1f,.6f,.1f,.8f, .2f,.1f,1,.4f },                // acid 2
+            { 1,.2f,.2f,.2f, 1,.2f,.2f,.2f, 1,.2f,.2f,.2f, 1,.2f,.6f,.2f },                      // pulse
+            { 0,.5f,1,.5f, 0,.5f,1,.5f, 0,.5f,1,.5f, 0,.5f,1,.5f },                              // wobble
+            { .3f,.3f,.8f,.3f, .6f,.3f,.8f,.3f, .3f,.9f,.3f,.6f, .3f,.8f,.3f,.5f },              // funk
+            { 1,0,0,.7f, 0,0,1,0, .5f,0,0,.8f, 0,1,0,0 },                                      // skip
+            { .5f,.6f,.45f,.7f, .65f,.8f,.55f,.4f, .5f,.35f,.45f,.3f, .5f,.65f,.6f,.75f },       // random walk
+            { 0,0,.33f,.33f, .67f,.67f,1,1, 0,0,.33f,.33f, .67f,.67f,1,1 },                      // stairs
+        };
+        const int which = std::clamp ((int) std::lround (c.p[pSfPattern]), 0, 11);
+        const double sb = rateBeats ((int) std::lround (c.p[pSfRate]));
+        const float lo = std::log (c.p[pSfLow]), hi = std::log (std::max (c.p[pSfHigh], c.p[pSfLow] + 10.0f));
+        const float q = 0.6f + c.p[pSfReso] * 9.0f, glide = c.p[pSfGlide], mix = c.p[pSfMix];
+        const int type = (int) std::lround (c.p[pSfType]);
+        const float drive = 1.0f + c.p[pSfDrive] * 5.0f, driveNorm = 1.0f / std::tanh (drive);
+        const float makeup = type == 1 ? 1.0f + 0.35f * q / 4.0f : 1.0f;   // band-pass loses level
+        const double inc = c.bpm / 60.0 / sr, beat0 = clock.start (c);
+        for (int i = 0; i < n; ++i)
+        {
+            int step; float frac;
+            stepAt (beat0 + inc * i, sb, 0.0f, step, frac);
+            if (step != lastStep) { from = lastStep < 0 ? pat[which][step] : cur; to = pat[which][step]; lastStep = step; }
+            // glide: slide from the last step's cutoff over the first part of the step
+            cur = glide > 0.001f ? from + (to - from) * std::min (1.0f, frac / glide) : to;
+            if ((i & 15) == 0)
+            {
+                const float fc = std::exp (lo + (hi - lo) * cur);
+                fL.set (fc, q, sr); fR.set (fc, q, sr);
+            }
+            float lp, bp, hp, lp2, bp2, hp2;
+            const float xl = std::tanh (L[i] * drive) * driveNorm, xr = std::tanh (R[i] * drive) * driveNorm;
+            fL.process (xl, lp, bp, hp); fR.process (xr, lp2, bp2, hp2);
+            const float wl = (type == 0 ? lp : type == 1 ? bp : hp) * makeup;
+            const float wr = (type == 0 ? lp2 : type == 1 ? bp2 : hp2) * makeup;
+            L[i] = L[i] * (1.0f - mix) + wl * mix;
+            R[i] = R[i] * (1.0f - mix) + wr * mix;
+        }
+        clock.end (beat0, inc, n);
+    }
+private:
+    double sr = 48000;
+    BeatClock clock;
+    Svf fL, fR;
+    int lastStep = -1;
+    float from = 0.5f, to = 0.5f, cur = 0.5f;
+};
+
+// ---------------------------------------------------------------- 18. Arpeggiator (pitch steps in time)
+// Plays what you play as an arpeggio: every step the whole sound moves to the next note of the chord shape
+// (a pitch shifter, so chords work too). "In key" shapes follow your note in the chosen key and scale.
+class Arpeggiator : public Module
+{
+public:
+    void prepare (double s) override
+    {
+        sr = s;
+        shift.prepare (s);
+        tracker.prepare (s);
+        reset();
+    }
+    void reset() override
+    {
+        clock = {}; shift.reset(); tracker.reset();
+        lastStep = -1; idx = 0; pos = -1; env = 0.0f; ratioLog = 0.0f; targetLog = 0.0f; rng = 12345u;
+    }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const int chord = (int) std::lround (c.p[pArChord]), pattern = (int) std::lround (c.p[pArPattern]);
+        const int range = 1 + (int) std::lround (c.p[pArRange]);
+        const double sb = rateBeats ((int) std::lround (c.p[pArRate]));
+        const float gate = c.p[pArGate], glide = c.p[pArGlide], dry = c.p[pArDry], wet = c.p[pArLevel];
+        const bool inKey = chord >= 8;
+        const double inc = c.bpm / 60.0 / sr, beat0 = clock.start (c);
+        const float stepSamples = (float) (sb / inc);
+        const float glideCoef = glide > 0.001f ? timeCoef (std::max (1.0f, glide * stepSamples / (float) sr * 1000.0f * 0.4f), sr) : 1.0f;
+        const float att = timeCoef (3.0f, sr), rel = timeCoef (15.0f, sr);
+        const float grain = (float) (0.045 * sr);
+        buildNotes (chord, range, (int) std::lround (c.p[pArKey]), (int) std::lround (c.p[pArScale]));
+        for (int i = 0; i < n; ++i)
+        {
+            const float mid = 0.5f * (L[i] + R[i]);
+            if (inKey) tracker.push (mid);
+            int step; float frac;
+            stepAt (beat0 + inc * i, sb, 0.0f, step, frac);
+            if (step != lastStep)
+            {
+                lastStep = step;
+                idx = nextIndex (pattern);
+                targetLog = (float) semis[(size_t) idx] / 12.0f;
+            }
+            ratioLog += (targetLog - ratioLog) * glideCoef;
+            const float target = frac < gate ? 1.0f : 0.0f;
+            env += (target - env) * (target > env ? att : rel);
+            shift.push (mid);
+            const float y = shift.read (std::exp2 (ratioLog), grain) * env * wet;
+            L[i] = L[i] * dry + y;
+            R[i] = R[i] * dry + y;
+        }
+        clock.end (beat0, inc, n);
+    }
+private:
+    // the notes of the arpeggio in semitones over the played note, low to high, over 'range' octaves + the top
+    void buildNotes (int chord, int range, int key, int scale)
+    {
+        static const int shapes[8][4] { { 0, 4, 7, -1 }, { 0, 3, 7, -1 }, { 0, 7, -1, -1 }, { 0, -1, -1, -1 },
+                                        { 0, 5, 7, -1 }, { 0, 4, 7, 11 }, { 0, 3, 7, 10 }, { 0, 4, 7, 10 } };
+        int base[4] { 0, 4, 7, -1 };
+        if (chord < 8)
+            for (int k = 0; k < 4; ++k) base[k] = shapes[chord][k];
+        else
+        {
+            // scale steps over the played note: unison, 3rd, 5th (and 7th); without a note yet: a major triad
+            static const int ivs[4] { 7, 9, 11, 13 };   // INTERVALS: Unison, +3rd, +5th, +7th
+            const int note = tracker.haveNote ? tracker.note : -1;
+            for (int k = 0; k < 4; ++k)
+                base[k] = (k == 3 && chord == 8) ? -1
+                        : note >= 0 ? harmonySemitones (note, key, scale, ivs[k]) : (k == 0 ? 0 : k == 1 ? 4 : k == 2 ? 7 : 11);
+        }
+        count = 0;
+        for (int o = 0; o < range; ++o)
+            for (int k = 0; k < 4; ++k)
+                if (base[k] >= 0 && (k == 0 || base[k] > 0)) semis[(size_t) count++] = base[k] + 12 * o;
+        semis[(size_t) count++] = 12 * range;   // the top: the octave over the last
+    }
+    int nextIndex (int pattern)
+    {
+        const int m = std::max (1, count);
+        ++pos;
+        switch (pattern)
+        {
+            case 1:  return m - 1 - (pos % m);                                        // down
+            case 2:  { const int per = std::max (1, 2 * m - 2); const int k = pos % per; return k < m ? k : per - k; }   // up-down
+            case 3:                                                                   // random, never the same twice
+            {
+                rng = rng * 1664525u + 1013904223u;
+                int k = (int) ((rng >> 8) % (uint32_t) m);
+                if (k == idx && m > 1) k = (k + 1) % m;
+                return k;
+            }
+            case 4:  { const int k = pos % (2 * m); return std::min (m - 1, (k / 2) + (k % 2) * 2); }   // bounce 1-3-2-4...
+            default: return pos % m;                                                  // up
+        }
+    }
+    double sr = 48000;
+    BeatClock clock;
+    Shifter shift;
+    PitchTracker tracker;
+    std::array<int, 16> semis {};
+    int count = 1, lastStep = -1, idx = 0, pos = -1;
+    float env = 0.0f, ratioLog = 0.0f, targetLog = 0.0f;
+    uint32_t rng = 12345u;
+};
+
 inline std::unique_ptr<Module> makeModule (int type)
 {
     switch (type)
@@ -2258,6 +2504,9 @@ inline std::unique_ptr<Module> makeModule (int type)
         case mHarm:     return std::make_unique<Harmonizer>();
         case mLoop:     return std::make_unique<FxLoop>();
         case mBass:     return std::make_unique<Bass>();
+        case mSlicer:   return std::make_unique<Slicer>();
+        case mStepFilter: return std::make_unique<StepFilter>();
+        case mArp:      return std::make_unique<Arpeggiator>();
         default:        return nullptr;
     }
 }
@@ -2447,12 +2696,16 @@ public:
         latencyNow.store (snaps.empty() ? 0 : computeLatency (*snaps.back()));
     }
 
-    void process (float* L, float* R, int n, double bpm)
+    // ppq: the song position in beats at the first sample while the host plays (-1 = stopped: rhythmic pedals
+    // keep their own time)
+    void process (float* L, float* R, int n, double bpm, double ppq = -1.0)
     {
         if (! prepared) return;
         float pl = 0.0f, pr = 0.0f;
+        const double beatsPerSample = (bpm > 20.0 ? bpm : 120.0) / 60.0 / sr;
         for (int off = 0; off < n; off += maxBlock)
-            processChunk (L + off, R + off, std::min (maxBlock, n - off), bpm, pl, pr);
+            processChunk (L + off, R + off, std::min (maxBlock, n - off), bpm, pl, pr,
+                          ppq >= 0.0 ? ppq + off * beatsPerSample : -1.0);
         peakL.store (pl); peakR.store (pr);
     }
 
@@ -2530,7 +2783,7 @@ private:
         return lat[0];
     }
 
-    void processChunk (float* L, float* R, int n, double bpm, float& pl, float& pr)
+    void processChunk (float* L, float* R, int n, double bpm, float& pl, float& pr, double ppq)
     {
         if (Snapshot* s = next.load (std::memory_order_acquire); s != cur) cur = s;
         if (cur != nullptr) ackGen.store (cur->gen, std::memory_order_release);
@@ -2538,7 +2791,7 @@ private:
         if (tunerListen.load (std::memory_order_relaxed)) tunerFeed.push (L, R, n);   // the raw input
 
         Context ctx;
-        ctx.sr = sr; ctx.bpm = bpm > 20.0 ? bpm : 120.0;
+        ctx.sr = sr; ctx.bpm = bpm > 20.0 ? bpm : 120.0; ctx.ppq = ppq;
         const float inTarget = dbToGain (params[pInGain]);
         const float sm = timeCoef (20.0f, sr);
         for (int i = 0; i < n; ++i) { inG += (inTarget - inG) * sm; L[i] *= inG; R[i] *= inG; }

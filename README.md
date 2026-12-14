@@ -6,15 +6,17 @@ Free audio plugins for **Windows, macOS and Linux** (VST3, AU, LV2 and standalon
 
 ## PedalForge: guitar pedalboard
 
-The pedals a NAM capture or an IR can't do: 14 pedals (modulation, delay, reverb, wah, harmonizer, ...) in any order,
+The pedals a NAM capture or an IR can't do: 18 pedals (modulation, delay, reverb, wah, harmonizer, slicer, step
+filter, arpeggiator, ...) in any order,
 parallel paths, 8 snapshot footswitches, a strum tuner and an FX Loop that hosts your amp plugin (e.g. TONE3000).
 No latency of its own. [More](PedalForge/README.md)
 
 ![PedalForge](docs/screenshots/pedalforge.jpg)
 
 <p>
-<img src="docs/screenshots/pedalforge-harmonizer.jpg" width="49%" alt="PedalForge Harmonizer, playing chords">
-<img src="docs/screenshots/pedalforge-tuner.jpg" width="49%" alt="PedalForge strum tuner">
+<img src="docs/screenshots/pedalforge-rhythm.jpg" width="32%" alt="PedalForge rhythm pedals: Arpeggiator, Step Filter, Slicer">
+<img src="docs/screenshots/pedalforge-harmonizer.jpg" width="32%" alt="PedalForge Harmonizer, playing chords">
+<img src="docs/screenshots/pedalforge-tuner.jpg" width="32%" alt="PedalForge strum tuner">
 </p>
 
 ## VoxChain: vocal channel strip

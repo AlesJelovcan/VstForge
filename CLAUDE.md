@@ -48,6 +48,8 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
   - `PluginProcessor.*`: parameters (APVTS), board edits, state + old-session migration, presets, FX-loop
     hosting (one per FX Loop slot), amp presets, tuner settings.
   - `PluginEditor.*`: the pedalboard UI (library panel, drag and drop, tuner screen).
+  - Rhythm pedals (Slicer, Step Filter, Arpeggiator): `BeatClock` + `stepAt` follow `Context::ppq` (host song position
+    while playing, -1 = own time); 16-step patterns; tests in `tests/rhythmtest.cpp`.
   - `tests/`: engine tests (g++ only), `tests/reference/reverb_v1` = previous reverb for A/B measurements.
 - `SynthForge/Source` (MIDI instrument, GarageBand-style sounds; see SynthForge/README.md for the pack roadmap):
   - `Models.h`: `ModelId` (Piano, Organ, Strings, Choir) and `kModels` (each model's 6 knob names + defaults).

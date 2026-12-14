@@ -190,6 +190,10 @@ static juce::String displayText (int m, const float* v)
             return ivs.isEmpty() ? t : t + " " + ivs;
         }
         case mBass:    return choiceText (pBsOctave, v).toUpperCase() + ((int) std::lround (v[pBsPlaying]) == 1 ? " CHORDS" : "");
+        case mSlicer:  return choiceText (pSlPattern, v).toUpperCase() + " " + choiceText (pSlRate, v);
+        case mStepFilter: return choiceText (pSfPattern, v).toUpperCase() + " " + choiceText (pSfRate, v);
+        case mArp:     return choiceText (pArChord, v).toUpperCase().replace ("IN KEY: ", choiceText (pArKey, v) + " ")
+                              + " " + choiceText (pArPattern, v).toUpperCase() + " " + choiceText (pArRate, v);
         default: return {};
     }
 }

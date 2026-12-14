@@ -21,6 +21,20 @@ your TONE3000 / NAM / IR plugins.
 | Rotary | Leslie: horn + drum rotors with their own speed-up/slow-down, Doppler, mic spread, drive | after the amp |
 | **Delay** | 8 types: **Digital, Analog, Tape, Reverse, Lo-Fi, Crystal** (repeats climb an octave), **Multi-Tap**, **Cloud** (smeared echoes); stereo modes; ducking; tempo sync | after the amp |
 | **Reverb** | 13 types: **Spring, Plate, Room, Chamber, Hall, Cathedral, Shimmer, Gated, Reverse, Bloom, Cloud, Swell, Chorale**; studio-style engine (see below) | last |
+| **Slicer** | chops the sound to a rhythm: 16 patterns (trance gates, gallops, off-beats, 3-3-2, build-up...), 1/4 to 1/32 and triplets, length, smoothness, swing, ping-pong | after the amp |
+| **Step Filter** | a filter that jumps (or glides) to a new cutoff every step: 12 patterns (acid, wobble, funk, stairs...), low-pass / band-pass / high-pass, resonance, drive | either side |
+| **Arpeggiator** | turns what you play into an arpeggio in time: chord shapes (major, minor, power, octaves, sus4, 7ths) or **In key** (follows your note in the key and scale), up / down / up-down / random / bounce, 1-3 octaves, glide | before the amp |
+
+### Rhythm pedals: Slicer, Step Filter, Arpeggiator
+They play in time with your song: while REAPER plays they lock to its beat and tempo (the steps land on the
+grid), when it is stopped they keep their own time at the project tempo. The Rate is the length of one step;
+each pattern is 16 steps.
+- **Slicer:** Depth (how far the gaps close), Length (how much of each step sounds), Smooth (soft or choppy),
+  Swing (every second step later), Ping-Pong (steps alternate left and right).
+- **Step Filter:** each step sets the cutoff between Low and High; Glide slides between steps.
+- **Arpeggiator:** the whole sound is pitch-shifted to the next note of the chord each step, so single notes and
+  chords both work. With **In key: triad / 7th** it follows the note you play and picks the 3rd, 5th (and 7th)
+  of that note in the Key and Scale, like the Harmonizer. Dry sets how much of your guitar stays underneath.
 
 ### Wah with an expression pedal
 The Wah's **Pedal** knob is a normal plugin parameter. In REAPER, click the Pedal knob, then in the FX window
@@ -183,7 +197,8 @@ Windows builds: see the repo's top README (GitHub Actions builds them for you).
 
 Click **SKIN** at the top. "Faces" (my drawings) is built in, and you can make your own: in the SKIN menu choose
 **Open skins folder**, create a folder named after your skin, and put one picture per pedal in it:
-`gate`, `swell`, `env`, `vibe`, `phase`, `flange`, `chorus`, `trem`, `rotary`, `delay`, `verb`, `wah`, `harm`, `loop`
+`gate`, `swell`, `env`, `vibe`, `phase`, `flange`, `chorus`, `trem`, `rotary`, `delay`, `verb`, `wah`, `harm`, `loop`,
+`bass`, `slice`, `step`, `arp`
 (`.png` or `.jpg`, tall pictures fit best). An optional `colours.txt` sets each pedal's colour, switch style,
 font and name:
 ```
