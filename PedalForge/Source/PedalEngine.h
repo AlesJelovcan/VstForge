@@ -1754,6 +1754,31 @@ private:
     std::atomic<float> ring[kRing] {};
 };
 
+// A new pick attack: the pick's click, high up, jumps well above its recent level. One attack = one hit.
+struct PickDetector
+{
+    void prepare (double sr)
+    {
+        hpf.set (2500.0f, 0.7f, sr);
+        fastK = timeCoef (3.0f, sr); slowK = timeCoef (80.0f, sr);
+        gap = (int) (0.065 * sr);
+        reset();
+    }
+    void reset() { hpf.reset(); fast = slow = 0.0f; holdOff = 0; }
+    bool push (float x)
+    {
+        float lp, bp, hp;
+        hpf.process (x, lp, bp, hp);
+        fast += (hp * hp - fast) * fastK; slow += (hp * hp - slow) * slowK;
+        if (holdOff > 0) { --holdOff; return false; }
+        if (fast > 3.0f * slow && fast > 1e-7f) { holdOff = gap; return true; }
+        return false;
+    }
+    Svf hpf;
+    float fast = 0.0f, slow = 0.0f, fastK = 0.01f, slowK = 0.001f;
+    int gap = 3000, holdOff = 0;
+};
+
 // Lowest note of a chord (for the Bass pedal): a monophonic tracker finds a chord's common period, which is often
 // below every string played (E2 + B2 repeat at E1; G B D at G0, out of range). Instead this measures the energy at
 // every semitone from E1 up (Goertzel, on a 3 kHz copy, 65..120 ms window from the last strum, every ~10 ms) and takes the lowest
@@ -1771,8 +1796,7 @@ public:
         win = std::min (kRing, (int) (0.12 * dsr));
         minWin = (int) (0.065 * dsr);
         hop = std::max (1, (int) (0.01 * dsr));
-        fastK = timeCoef (3.0f, sr); slowK = timeCoef (80.0f, sr);
-        pick.set (2500.0f, 0.7f, sr);
+        pick.prepare (sr);
         for (int c = 0; c < kNotes; ++c)
             coef[c] = 2.0f * std::cos (kTwoPi * (float) (440.0 * std::pow (2.0, (kLowest + c - 69) / 12.0) / dsr));
         reset();
@@ -1782,19 +1806,14 @@ public:
         std::fill (std::begin (ring), std::end (ring), 0.0f);
         aa1.reset(); aa2.reset(); pick.reset();
         pos = decCount = hopCount = filled = 0;
-        fast = slow = 0.0f; holdOff = 0;
         hz = 0.0f; voiced = false; pending = -1; current = -1;
     }
     // returns true when a new reading is ready
     bool push (float x)
     {
         float lp, bp, hp, y;
-        // a new strum (the pick's click, high up): judge it on its own audio only, or the old chord would hold
-        // the old bass note for another ~100 ms
-        pick.process (x, lp, bp, hp);
-        fast += (hp * hp - fast) * fastK; slow += (hp * hp - slow) * slowK;
-        if (holdOff > 0) --holdOff;
-        else if (fast > 3.0f * slow && fast > 1e-7f) { filled = 0; current = pending = -1; holdOff = minWin * dec; }
+        // a new strum: judge it on its own audio only, or the old chord would hold the old bass note ~100 ms longer
+        if (pick.push (x)) { filled = 0; current = pending = -1; }
         aa1.process (x, lp, bp, hp); aa2.process (lp, y, bp, hp);
         if (++decCount < dec) return false;
         decCount = 0;
@@ -1868,10 +1887,10 @@ private:
 
     double sr = 48000.0, dsr = 3000.0;
     int dec = 16, win = 360, minWin = 180, hop = 30;
-    Svf aa1, aa2, pick;
+    Svf aa1, aa2;
+    PickDetector pick;
     float ring[kRing] {}, xw[kRing] {}, coef[kNotes] {};
-    float fast = 0.0f, slow = 0.0f, fastK = 0.1f, slowK = 0.01f;
-    int pos = 0, decCount = 0, hopCount = 0, filled = 0, holdOff = 0, pending = -1, current = -1;
+    int pos = 0, decCount = 0, hopCount = 0, filled = 0, pending = -1, current = -1;
 };
 
 // ---------------------------------------------------------------- 15. Bass (guitar to bass)
@@ -1890,6 +1909,7 @@ public:
     {
         sr = s;
         tracker.prepare (s);
+        pick.prepare (s);
         lowest.prepare (s);
         shifter.prepare (s);
         ready = false;
@@ -1897,16 +1917,17 @@ public:
     }
     void reset() override
     {
-        tracker.reset(); lowest.reset(); shifter.reset();
+        tracker.reset(); pick.reset(); lowest.reset(); shifter.reset();
         for (auto* f : { &dcBlock, &body1, &body2, &tone1, &tone2, &rumble }) f->reset();
         period = 0.0f; subHz = 0.0f; subPhase = 0.0f; msOct = 0.0f; lockErr = 0.0f; subGate = 0.0f; sqEnv = 0.0f;
         bodyHz = 0.0f; bodyCount = 0; voiced = false;
-        msIn = msBody = 0.0f; bodyGain = 1.0f; lastRatio = 0.0f;
+        msIn = msBody = 0.0f; bodyGain = 1.0f; lastTwoDown = -1;
         lastTone = -1.0f;
     }
     void process (float* L, float* R, int n, const Context& c) override
     {
-        const float ratio = (int) std::lround (c.p[pBsOctave]) == 1 ? 0.25f : 0.5f;
+        const int twoDown = (int) std::lround (c.p[pBsOctave]);
+        const float ratio = twoDown == 1 ? 0.25f : 0.5f;
         const bool chords = (int) std::lround (c.p[pBsPlaying]) == 1;
         const float bassLvl = c.p[pBsBass], subLvl = c.p[pBsSub], dry = c.p[pBsDry];
         const float squash = c.p[pBsSquash];
@@ -1917,7 +1938,7 @@ public:
             tone1.set (lastTone, 0.54f, sr); tone2.set (lastTone, 1.31f, sr);   // 4th-order low-pass: a bass amp's top end
         }
         if (! ready) { dcBlock.set (20.0f, 0.7f, sr); ready = true; }
-        if (ratio != lastRatio) { lastRatio = ratio; rumble.set (ratio < 0.4f ? 18.0f : 28.0f, 0.7f, sr); }   // keeps the lowest notes (drop tunings)
+        if (twoDown != lastTwoDown) { lastTwoDown = twoDown; rumble.set (twoDown == 1 ? 18.0f : 28.0f, 0.7f, sr); }   // keeps the lowest notes (drop tunings)
         const float gateK = timeCoef (12.0f, sr), hzK = timeCoef (6.0f, sr), bodyK = timeCoef (15.0f, sr / 32.0);
         const float sqA = timeCoef (8.0f, sr), sqR = timeCoef (150.0f, sr);
         const float msK = timeCoef (40.0f, sr), gainK = timeCoef (60.0f, sr), lockK = timeCoef (8.0f, sr);
@@ -1938,10 +1959,14 @@ public:
                     voiced = lowest.voiced && period > 8.0f;
                 }
             }
-            else if (tracker.push (x))
+            else
             {
-                if (tracker.voiced && tracker.period > 8.0f) period = tracker.period;
-                voiced = tracker.voiced && period > 8.0f;
+                if (pick.push (x)) tracker.restart();   // a new note: judge it fresh (old audio would hold the old one)
+                if (tracker.push (x))
+                {
+                    if (tracker.voiced && tracker.period > 8.0f) period = tracker.period;
+                    voiced = tracker.voiced && period > 8.0f;
+                }
             }
 
             // the low-pass that keeps the note's fundamental (follows the note, glides between notes)
@@ -2009,13 +2034,15 @@ private:
     static constexpr float kMaxBoost = 16.0f, kLockHz = 8.0f;
     double sr = 48000.0;
     PitchTracker tracker;
+    PickDetector pick;
     LowestNote lowest;
     Shifter shifter;
     Svf dcBlock, body1, body2, tone1, tone2, rumble;
     int bodyCount = 0;
     bool ready = false, voiced = false;
     float period = 0.0f, subHz = 0.0f, subPhase = 0.0f, subGate = 0.0f, sqEnv = 0.0f, lastTone = -1.0f;
-    float msOct = 0.0f, lockErr = 0.0f, lastRatio = 0.0f, bodyHz = 0.0f, msIn = 0.0f, msBody = 0.0f, bodyGain = 1.0f;
+    int lastTwoDown = -1;
+    float msOct = 0.0f, lockErr = 0.0f, bodyHz = 0.0f, msIn = 0.0f, msBody = 0.0f, bodyGain = 1.0f;
 };
 
 // ---------------------------------------------------------------- the board
