@@ -9,7 +9,11 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
 - `PLUGINS_INSTALL_AFTER_BUILD` (ON) copies results into ~/.vst3, ~/.lv2. CI sets it OFF.
 - `CMAKE_MSVC_RUNTIME_LIBRARY` = static, so Windows builds need no redistributable. Keep it.
 - `.github/workflows/build.yml`: engine tests + Windows/Linux builds, uploads `plugins-<OS>` artifacts.
-- `VoxChain/Source`: processor + editor only.
+- `VoxChain/Source`: `VoxEngine.h` (all DSP, plain C++, real-time safe; reuses PedalForge's `pedal::Reverb`,
+  `DelayLine`, `SmoothRandom` via the include path, so changing those changes VoxChain too), processor (parameters, presets in the plugin's own menu, not host programs: REAPER sent the program number back and undid them; mono fold-down; sidechain bus "Follow" for Tune), editor
+  (hardware-look modules, meters; the first picture in `VoxChain/art/` is built in as the backdrop, none = a
+  drawn night sky). Tests: `VoxChain/tests/run.sh` (`--full` adds ASan). Never rename its parameter ids
+  (saved sessions/automation); new ones default to "no change" so old sessions sound the same.
 - `PercForge/Source`: `Params.h` (parameters), `Sounds.h` (sound library / kits), `DrumEngine.h` (synthesis, modal
   body model, sample buckets; plain C++), processor, editor.
 - `PedalForge/Source` (most active):
@@ -46,6 +50,7 @@ cmake -B build -DBUILD_VOXCHAIN=OFF -DBUILD_PERCFORGE=OFF -DBUILD_MASTERFORGE=OF
 PedalForge/tests/run.sh            # quick engine tests (~1 min)
 PedalForge/tests/run.sh --full     # + dimmed-controls scan (~4 min) + ASan
 PedalForge/tests/run.sh --reverb   # reverb metrics new vs reference + before/after renders
+VoxChain/tests/run.sh              # VoxChain engine tests (seconds)
 MasterForge/tests/run.sh           # mastering engine tests (~40 s); --full adds sanitizers
 ```
 Show compile errors compactly: `cmake --build build 2>&1 | grep -E "error" -A3 | head -80`.

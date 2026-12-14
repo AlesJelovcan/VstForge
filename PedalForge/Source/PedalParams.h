@@ -9,7 +9,7 @@ namespace pedal
 {
 // New modules are appended so chain orders saved by older versions keep their meaning.
 enum ModuleId { mGate, mSwell, mWah, mVibe, mPhaser, mFlanger, mChorus, mTrem, mRotary, mDelay, mReverb,
-                mPedalWah, mHarm, mLoop, kNumModules };
+                mPedalWah, mHarm, mLoop, mBass, kNumModules };
 // pseudo-modules for parameters that belong to the routing blocks
 inline constexpr int kSplitBlock = -2, kMergeBlock = -3;
 // lanes: where a pedal sits. Pre -> Split -> (Path A || Path B) -> Merge -> Post
@@ -38,6 +38,7 @@ inline const ModuleInfo kModules[kNumModules] {
     { "Wah",             "WAH",     "Before the amp",                  0xff1f1f1f },
     { "Harmonizer",      "HARM",    "Before or after the amp (clean signal tracks best)", 0xffd4a017 },
     { "FX Loop",         "LOOP",    "Where the amp goes: put your TONE3000 / amp plugin in here", 0xff6f757e },
+    { "Bass",            "BASS",    "Before the amp, first after the tuner (a clean signal tracks best)", 0xff1f3a5f },
 };
 
 enum ParamKind { kFloat, kBool, kChoice };
@@ -195,6 +196,16 @@ inline const ParamSpec kParams[] {
     { "lpReturn",    "Return",         mLoop, kFloat, -24, 24, 0, 0, "dB", nullptr },
     { "lpMix",       "Mix",            mLoop, kFloat, 0, 1, 1, 0, "", nullptr },
     { "lpPhase",     "Flip Phase",     mLoop, kBool, 0, 1, 0, 0, "", nullptr },
+    // bass: turns the guitar into a bass an octave (or two) down
+    { "bsOn",        "Bass On",        mBass, kBool, 0, 1, 0, 0, "", nullptr },
+    { "bsOctave",    "Octave",         mBass, kChoice, 0, 1, 0, 0, "", "-1 Oct|-2 Oct" },
+    { "bsBass",      "Bass",           mBass, kFloat, 0, 1, 0.8f, 0, "", nullptr },
+    { "bsSub",       "Sub",            mBass, kFloat, 0, 1, 0.3f, 0, "", nullptr },
+    { "bsDry",       "Guitar",         mBass, kFloat, 0, 1, 0, 0, "", nullptr },
+    { "bsTone",      "Tone",           mBass, kFloat, 150, 4000, 900, 800, "Hz", nullptr },
+    { "bsSquash",    "Squash",         mBass, kFloat, 0, 1, 0.4f, 0, "", nullptr },
+    { "bsLevel",     "Volume",         mBass, kFloat, -12, 12, 0, 0, "dB", nullptr },
+    { "bsPlaying",   "Playing",        mBass, kChoice, 0, 1, 0, 0, "", "Single notes|Chords" },
     // routing (Helix style): Split -> Path A / Path B -> Merge. module -2 = Split block, -3 = Merge block
     { "spType",      "Split Type",     kSplitBlock, kChoice, 0, 2, 0, 0, "", "Y Split|A/B Route|Crossover" },
     { "spRoute",     "Route To",       kSplitBlock, kFloat, -1, 1, 0, 0, "", nullptr },
@@ -225,6 +236,7 @@ enum ParamIndex
     pPhPan, pFlPan, pChPan, pTrPan, pRtPan, pDlPan, pRvPan,
     pRvSize, pRvDiffusion, pRvBass, pRvModRate,
     pLoopOn, pLpSend, pLpReturn, pLpMix, pLpPhase,
+    pBsOn, pBsOctave, pBsBass, pBsSub, pBsDry, pBsTone, pBsSquash, pBsLevel, pBsPlaying,
     pSpType, pSpRoute, pSpFreq, pMgALevel, pMgAPan, pMgBLevel, pMgBPan, pMgBPhase,
     kNumParams
 };
@@ -232,7 +244,7 @@ static_assert (sizeof (kParams) / sizeof (kParams[0]) == kNumParams, "param tabl
 
 // the on/off switch of each module
 inline constexpr int kOnParam[kNumModules] { pGateOn, pSwellOn, pWahOn, pVibeOn, pPhaserOn, pFlangerOn,
-                                             pChorusOn, pTremOn, pRotaryOn, pDelayOn, pReverbOn, pPwOn, pHmOn, pLoopOn };
+                                             pChorusOn, pTremOn, pRotaryOn, pDelayOn, pReverbOn, pPwOn, pHmOn, pLoopOn, pBsOn };
 
 // ---------------------------------------------------------------- the board: pedal slots and splits
 // The board holds up to kMaxSlots pedals. Each slot can hold any pedal type, so a type can be used several
@@ -305,7 +317,7 @@ inline const Category kCategories[] {
     { "Dynamics",        { mGate, mSwell, -1 } },
     { "Filter & Wah",    { mPedalWah, mWah, -1 } },
     { "Modulation",      { mChorus, mPhaser, mFlanger, mVibe, mTrem, mRotary } },
-    { "Pitch",           { mHarm, -1 } },
+    { "Pitch",           { mHarm, mBass, -1 } },
     { "Delay & Reverb",  { mDelay, mReverb, -1 } },
     { "Amp & Plugins",   { mLoop, -1 } },
 };
@@ -418,7 +430,7 @@ struct Preset
 };
 
 inline const std::array<int, kNumModules> kDefaultOrder { mGate, mPedalWah, mSwell, mWah, mHarm, mVibe, mPhaser, mLoop,
-                                                          mFlanger, mChorus, mTrem, mRotary, mDelay, mReverb };
+                                                          mFlanger, mChorus, mTrem, mRotary, mDelay, mReverb, mBass };
 
 inline const Preset kPresets[] {
     { "Post-amp: Tape Delay + Plate", "After the amp/cab", kDefaultOrder,
@@ -429,7 +441,7 @@ inline const Preset kPresets[] {
       "vibeOn=1 vibeSpeed=4.5 vibeIntensity=0.85 vibeMode=0 vibeLevel=2" },
     { "Gilmour Lead", "After the amp", kDefaultOrder,
       "phaserOn=1 phRate=0.25 phDepth=0.6 phFeedback=0.2 phMix=0.4 delayOn=1 dlMode=0 dlTime=440 dlFeedback=0.4 dlMix=0.3 dlTone=0.6 dlMod=0.15 reverbOn=1 rvMode=4 rvDecay=0.6 rvMix=0.25" },
-    { "Surf Spring + Trem", "After the amp", { mGate, mPedalWah, mSwell, mWah, mHarm, mVibe, mPhaser, mLoop, mFlanger, mChorus, mRotary, mDelay, mReverb, mTrem },
+    { "Surf Spring + Trem", "After the amp", { mGate, mPedalWah, mSwell, mWah, mHarm, mVibe, mPhaser, mLoop, mFlanger, mChorus, mRotary, mDelay, mReverb, mTrem, mBass },
       "reverbOn=1 rvMode=0 rvDecay=0.55 rvMix=0.45 rvTone=0.6 tremOn=1 trRate=6.5 trDepth=0.6 trShape=0" },
     { "Leslie Organ Rock", "After the amp", kDefaultOrder,
       "rotaryOn=1 rtSpeed=1 rtSpread=0.8 rtDrive=0.35 reverbOn=1 rvMode=1 rvDecay=0.35 rvMix=0.15" },

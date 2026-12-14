@@ -56,7 +56,7 @@ xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins
 | Folder | What |
 |---|---|
 | [`PedalForge/`](PedalForge/README.md) | The pedalboard above |
-| [`VoxChain/`](VoxChain/README.md) | Vocal channel strip: high-pass, compressor, delay, reverb. Plug and play. |
+| [`VoxChain/`](VoxChain/README.md) | Vocal channel strip: low cut, autotune, compressor + leveler, warmth, EQ, de-esser, harmony, doubler, delay, reverb. Plug and play. |
 | [`MasterForge/`](MasterForge/README.md) | Mastering suite: EQ, 3-band dynamics and width, saturation, true-peak limiter, loudness meters |
 | [`PercForge/`](PercForge/README.md) | MIDI drum synth: generated acoustic (rock, jazz, metal), electronic and horror kits, plus your own samples |
 | [`reaper/`](reaper) | REAPER extras: a live MIDI drum humanizer (JSFX), "keep odd / even notes" MIDI scripts (Lua) |
@@ -128,6 +128,7 @@ Free and open source under the [GNU AGPLv3](LICENSE): use it, share it, change i
 version, share its source too. The plugins are built with [JUCE](https://juce.com) (AGPLv3). The fonts in the Faces
 skin come with their own free licences (SIL Open Font License, Apache 2.0) in
 [`PedalForge/skins/Faces/fonts`](PedalForge/skins/Faces/fonts).
+The Faces drawings and the painting behind VoxChain ([`VoxChain/art`](VoxChain/art)) are my own artwork.
 
 ## Ideas welcome
 

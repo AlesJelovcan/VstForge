@@ -39,6 +39,19 @@ target_sources(VoxChain PRIVATE
     Source/PluginEditor.cpp
 )
 
+# the reverb is PedalForge's (plain C++ headers)
+target_include_directories(VoxChain SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../PedalForge/Source)
+
+# the artwork behind the rack: the first picture in art/ is built into the plugin (none = a night sky is drawn)
+file(GLOB VOXCHAIN_ART_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/art/*.jpg ${CMAKE_CURRENT_SOURCE_DIR}/art/*.png)
+if(VOXCHAIN_ART_FILES)
+    list(GET VOXCHAIN_ART_FILES 0 VOXCHAIN_ART_FILE)
+    juce_add_binary_data(VoxChainArt HEADER_NAME VoxArt.h NAMESPACE VoxArt SOURCES ${VOXCHAIN_ART_FILE})
+    set_target_properties(VoxChainArt PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(VoxChain PRIVATE VoxChainArt)
+    target_compile_definitions(VoxChain PRIVATE VOXCHAIN_ART=1)
+endif()
+
 target_compile_definitions(VoxChain PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
