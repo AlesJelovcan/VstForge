@@ -142,6 +142,7 @@ SynthForgeEditor::SynthForgeEditor (SynthForgeProcessor& p)
         k.slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent2);
 
     keyboard.setKeyWidth (22.0f);
+    keyboard.setOctaveForMiddleC (4);   // middle C = C4, as most keyboards and DAWs label it
     keyboard.setAvailableRange (21, 108);
     keyboard.setLowestVisibleKey (36);
     keyboard.setColour (juce::MidiKeyboardComponent::keyDownOverlayColourId, Colours::accent);
@@ -175,9 +176,9 @@ void SynthForgeEditor::timerCallback()
         shownModel = model;
         for (int i = 0; i < synth::kNumKnobs; ++i)
             modelKnobs[(size_t) i].label.setText (synth::kModels[model].knobs[i], juce::dontSendNotification);
-        instrumentName.setText (juce::String (synth::kModels[model].name) + "   |   mod wheel: "
-                                  + (model == synth::kOrgan ? "fast rotor" : model == synth::kPiano ? "-" : "vibrato"),
-                                juce::dontSendNotification);
+        const juce::String wheel = model == synth::kOrgan ? "   |   mod wheel: fast rotor"
+                                 : model == synth::kPiano ? "" : "   |   mod wheel: vibrato";
+        instrumentName.setText (juce::String (synth::kModels[model].name) + wheel, juce::dontSendNotification);
         repaint();
     }
     const int sound = proc.getCurrentProgram();
@@ -223,7 +224,7 @@ void SynthForgeEditor::resized()
     instrumentName.setBounds (h);
     r.removeFromTop (8);
 
-    modelRect = r.removeFromTop (r.getHeight() * 11 / 20);
+    modelRect = r.removeFromTop (r.getHeight() / 2);
     r.removeFromTop (10);
     sharedRect = r;
 
@@ -246,6 +247,6 @@ void SynthForgeEditor::resized()
             }
         }
     };
-    layoutKnobs (modelKnobs, modelRect, modelRect.getWidth() > 700 ? 6 : 3);
+    layoutKnobs (modelKnobs, modelRect, modelRect.getWidth() >= 560 ? 6 : 3);
     layoutKnobs (sharedKnobs, sharedRect, 4);
 }

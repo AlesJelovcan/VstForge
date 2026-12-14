@@ -4,6 +4,8 @@ A MIDI instrument with the sounds you reach for every day, like the instrument b
 piano, organ, strings, choir, and more in later packs. Nothing is sampled. Every note is synthesised,
 so the plugin stays a few MB and every sound can be shaped with a handful of knobs.
 
+![SynthForge: the sound library on the left, the Rock Organ's knobs and a chord on the keyboard](docs/screenshot.jpg)
+
 ## How it is organised
 
 - **Instrument models**: the engine code that makes one family of sounds (Piano, Organ, Strings, Choir).

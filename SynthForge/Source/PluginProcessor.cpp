@@ -59,7 +59,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout SynthForgeProcessor::createL
     params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "space", 1 }, "Space", NormalisableRange<float> (0.0f, 1.0f),
         first.space, AudioParameterFloatAttributes().withStringFromValueFunction (percent)));
     params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "volume", 1 }, "Volume", NormalisableRange<float> (-24.0f, 6.0f),
-        0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
+        0.0f, AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
+        {
+            return (v > 0.05f ? "+" : "") + String (v, 1) + " dB";
+        })));
 
     return { params.begin(), params.end() };
 }
