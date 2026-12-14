@@ -1,0 +1,484 @@
+#include <cstring>
+// PercForge engine tests: multi-hit detection, channel strip, glue, velocity-aware sample picking.
+// Plain g++, no JUCE:  PercForge/tests/run.sh
+#include "DrumEngine.h"
+#include "MultiHit.h"
+#include "Grooves.h"
+#include "Params.h"
+#include <chrono>
+#include <cstdio>
+#include <string_view>
+
+using namespace perc;
+
+static int failures = 0;
+static void check (bool ok, const char* what, double value = 0.0)
+{
+    std::printf ("%s  %-58s %10.3f\n", ok ? "ok  " : "FAIL", what, value);
+    if (! ok) ++failures;
+}
+
+struct Rng
+{
+    uint32_t s;
+    float next() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (float) (s & 0xffffff) / 16777216.0f; }
+};
+
+// A synthetic multi-hit take of one drum: known hit times and strengths
+struct Take { std::vector<float> x; std::vector<int> onsets; std::vector<float> strength; };
+
+static Take makeTake (const char* kind, int hits, float spacing, double sr, uint32_t seed)
+{
+    Rng r { seed };
+    Take t;
+    double time = 0.3;
+    for (int i = 0; i < hits; ++i)
+    {
+        t.onsets.push_back ((int) (time * sr));
+        t.strength.push_back (0.05f + 0.95f * r.next());
+        time += spacing * (1.0 + 0.3 * r.next());
+    }
+    t.x.assign ((size_t) ((time + 1.5) * sr), 0.0f);
+    for (auto& v : t.x) v = (r.next() - 0.5f) * 2e-4f;   // room noise
+    const std::string_view k (kind);
+    for (size_t h = 0; h < t.onsets.size(); ++h)
+    {
+        const float v = t.strength[h], amp = 0.03f + 0.95f * std::pow (v, 1.7f);
+        float y = 0.0f, ph = 0.0f;
+        const int len = (int) (sr * (k == "tom" ? 3.0 : 0.8));
+        for (int i = 0; i < len && t.onsets[h] + i < (int) t.x.size(); ++i)
+        {
+            const float tt = (float) i / (float) sr, n = r.next() * 2.0f - 1.0f;
+            float s = 0.0f;
+            if (k == "snare")
+            {
+                y += (0.12f + 0.75f * v) * (n - y);
+                s = 0.9f * y * std::exp (-tt / (0.07f + 0.07f * v)) + 0.55f * std::sin (kTwoPi * 180.0f * tt) * std::exp (-tt / 0.05f);
+            }
+            else if (k == "kick")
+            {
+                ph += kTwoPi * (48.0f + 130.0f * std::exp (-tt / 0.035f)) / (float) sr;
+                s = std::sin (ph) * std::exp (-tt / (0.18f + 0.18f * v)) + n * (0.15f + 0.6f * v) * std::exp (-tt / 0.004f);
+            }
+            else   // tom: rings long, next hit can land on the tail
+            {
+                ph += kTwoPi * 140.0f * (1.0f + 0.35f * v * std::exp (-tt / 0.04f)) / (float) sr;
+                y += 0.5f * (n - y);
+                s = std::sin (ph) * std::exp (-tt / (0.22f + 0.3f * v)) + 0.25f * y * std::exp (-tt / 0.02f);
+            }
+            const float fadeOut = std::min (1.0f, (float) (len - i) / (float) (len / 4));   // no abrupt ends
+            t.x[(size_t) (t.onsets[h] + i)] += amp * std::min (1.0f, (float) i / (float) (sr * 0.0008)) * fadeOut * s;
+        }
+    }
+    return t;
+}
+
+static void testDetection (const char* kind, int hits, float spacing)
+{
+    const double sr = 48000.0;
+    const auto take = makeTake (kind, hits, spacing, sr, 77u + (uint32_t) hits);
+    const auto found = multihit::detect (take.x.data(), (int) take.x.size(), sr);
+
+    // match each real hit to a found hit within 6 ms
+    int matched = 0;
+    std::vector<std::pair<float, int>> pairs;   // (true strength, found velocity)
+    for (size_t h = 0; h < take.onsets.size(); ++h)
+        for (const auto& f : found)
+            if (std::abs (f.start - take.onsets[h]) < (int) (0.006 * sr))
+            {
+                ++matched;
+                pairs.push_back ({ take.strength[h], f.velocity });
+                break;
+            }
+    const float recall = (float) matched / (float) hits;
+    const int extra = (int) found.size() - matched;
+
+    // velocity must follow strength: count rank inversions between pairs
+    int ordered = 0, total = 0;
+    for (size_t a = 0; a < pairs.size(); ++a)
+        for (size_t b = a + 1; b < pairs.size(); ++b)
+            if (std::abs (pairs[a].first - pairs[b].first) > 0.1f)
+            {
+                ++total;
+                if ((pairs[a].first > pairs[b].first) == (pairs[a].second > pairs[b].second)) ++ordered;
+            }
+    char what[96];
+    std::snprintf (what, sizeof what, "%s: hits found (of %d)", kind, hits);
+    check (recall >= 0.9f, what, recall * 100.0);
+    std::snprintf (what, sizeof what, "%s: extra false hits", kind);
+    check (extra <= std::max (1, hits / 20), what, extra);
+    std::snprintf (what, sizeof what, "%s: velocity follows strike strength (%% pairs)", kind);
+    check (total > 0 && (float) ordered / (float) total > 0.93f, what, total ? 100.0 * ordered / total : 0.0);
+
+    bool sane = true;
+    for (size_t i = 0; i < found.size(); ++i)
+    {
+        sane = sane && found[i].end > found[i].start && found[i].velocity >= 1 && found[i].velocity <= 127;
+        if (i + 1 < found.size()) sane = sane && found[i].end <= found[i + 1].start;
+    }
+    std::snprintf (what, sizeof what, "%s: slices ordered, no overlap, velocity 1..127", kind);
+    check (sane, what);
+}
+
+static float sineGainDb (Biquad& bq, double sr, float hz)
+{
+    bq.reset();
+    float peak = 0.0f;
+    const int n = (int) sr;
+    for (int i = 0; i < n; ++i)
+    {
+        const float y = bq.process (0, std::sin (kTwoPi * hz * (float) i / (float) sr));
+        if (i > n / 2) peak = std::max (peak, std::abs (y));
+    }
+    return 20.0f * std::log10 (peak);
+}
+
+static void testStrip()
+{
+    const double sr = 48000.0;
+    Biquad lo, hi, mid;
+    lo.set (Biquad::LowShelf, sr, 100.0f, 6.0f, 0.7f);
+    hi.set (Biquad::HighShelf, sr, 8000.0f, -6.0f, 0.7f);
+    mid.set (Biquad::Peak, sr, 1000.0f, 9.0f, 1.0f);
+    check (std::abs (sineGainDb (lo, sr, 25.0f) - 6.0f) < 0.5f, "low shelf +6 dB at 25 Hz", sineGainDb (lo, sr, 25.0f));
+    check (std::abs (sineGainDb (lo, sr, 4000.0f)) < 0.3f, "low shelf leaves 4 kHz alone", sineGainDb (lo, sr, 4000.0f));
+    check (std::abs (sineGainDb (hi, sr, 18000.0f) + 6.0f) < 0.8f, "high shelf -6 dB at 18 kHz", sineGainDb (hi, sr, 18000.0f));
+    check (std::abs (sineGainDb (hi, sr, 200.0f)) < 0.3f, "high shelf leaves 200 Hz alone", sineGainDb (hi, sr, 200.0f));
+    check (std::abs (sineGainDb (mid, sr, 1000.0f) - 9.0f) < 0.3f, "mid bell +9 dB at 1 kHz", sineGainDb (mid, sr, 1000.0f));
+
+    // compressor: 0 dBFS sine, threshold -20, ratio 4 -> about -15 dB once settled
+    Compressor c;
+    c.prepare (sr);
+    c.set (-20.0f, 4.0f, 5.0f, 100.0f, 0.0f);
+    std::vector<float> L ((size_t) sr), R;
+    for (size_t i = 0; i < L.size(); ++i) L[i] = std::sin (kTwoPi * 220.0f * (float) i / (float) sr);
+    R = L;
+    c.process (L.data(), R.data(), (int) L.size());
+    float pk = 0.0f;
+    for (size_t i = L.size() / 2; i < L.size(); ++i) pk = std::max (pk, std::abs (L[i]));
+    check (std::abs (20.0f * std::log10 (pk) + 15.0f) < 1.0f, "compressor 4:1 at -20 dB: 0 dB in -> about -15 dB", 20.0f * std::log10 (pk));
+
+    // strip with default settings changes nothing (old sessions sound the same)
+    PadStrip st;
+    st.prepare (sr);
+    PadParams def;
+    st.update (def);
+    std::vector<float> a (4096), b;
+    Rng r { 9 };
+    for (auto& v : a) v = r.next() * 2.0f - 1.0f;
+    b = a;
+    std::vector<float> a2 = a;
+    st.process (a.data(), a2.data(), (int) a.size());
+    check (a == b, "default channel strip is bit-exact bypass");
+}
+
+static void testEngine()
+{
+    const double sr = 48000.0;
+
+    // velocity-aware picking: hits recorded at 10, 20 ... 120 in one bucket
+    auto ePtr = std::make_unique<Engine>();   // big (32 pads x 4 voices): keep it off the stack
+    auto& e = *ePtr;
+    e.prepare (sr);
+    SampleSet set;
+    std::vector<std::shared_ptr<const Sample>> keep;
+    for (int v = 10; v <= 120; v += 10)
+    {
+        auto s = std::make_shared<Sample>();
+        s->data.assign (1000, 0.5f);
+        s->recVel = (float) v;
+        s->spanDb = 30.0f;
+        set.buckets[1].push_back (s);   // all in Soft, so every velocity falls back to the same bucket
+    }
+    e.sampleSets[0].store (&set);
+    bool near = true, noRepeat = true;
+    float worstGainErr = 0.0f;
+    for (int i = 0; i < 400; ++i)
+    {
+        const int want = 10 + (i * 37) % 111;
+        float g = 1.0f, g2 = 1.0f;
+        const Sample* s = e.pickSample (0, (float) want / 127.0f, g);
+        const Sample* s2 = e.pickSample (0, (float) want / 127.0f, g2);   // same velocity twice in a row
+        near = near && s != nullptr && std::abs (s->recVel - (float) want) <= 20.0f;
+        noRepeat = noRepeat && s2 != s;
+        // the gain nudge goes the right way and stays within 6 dB
+        const float expect = std::clamp (((float) want - s->recVel) / 127.0f * 30.0f, -6.0f, 6.0f);
+        worstGainErr = std::max (worstGainErr, std::abs (20.0f * std::log10 (g) - expect));
+    }
+    check (near, "picks hits recorded within 20 velocity of the request");
+    check (noRepeat, "same velocity twice never repeats the same hit");
+    check (worstGainErr < 0.01f, "gain fine-tune matches the velocity gap", worstGainErr);
+    e.sampleSets[0].store (nullptr);
+
+    // full engine: every pad busy; once plain, once with strip + glue on every pad
+    auto run = [sr] (bool strips, float& peakOut, bool& finiteOut, float& glueGr)
+    {
+        auto fPtr = std::make_unique<Engine>();
+        auto& f = *fPtr;
+        f.prepare (sr);
+        for (int p = 0; p < kNumPads; ++p)
+        {
+            auto& pp = f.pads[(size_t) p];
+            pp.note = 36 + p;
+            pp.noiseLevel = 0.8f;
+            pp.bodyLevel = p % 2 ? 1.0f : 0.0f;
+            pp.space = 0.4f;
+            if (strips)
+            {
+                pp.eqLow = 4.0f; pp.eqMid = -3.0f; pp.eqHigh = 3.0f;
+                pp.compThresh = -24.0f; pp.compRatio = 6.0f; pp.compMakeup = 6.0f;
+            }
+        }
+        f.glue = strips ? 0.7f : 0.0f;
+        std::vector<float> L (256), R (256);
+        peakOut = 0.0f;
+        finiteOut = true;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int b = 0; b < (int) (sr * 4 / 256); ++b)
+        {
+            if (b % 8 == 0)
+                for (int p = 0; p < kNumPads; p += 3)
+                    f.noteOn (36 + (p + b) % kNumPads, 0.3f + 0.7f * (float) ((b * 7) % 10) / 10.0f);
+            std::fill (L.begin(), L.end(), 0.0f);
+            std::fill (R.begin(), R.end(), 0.0f);
+            f.render (L.data(), R.data(), 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                finiteOut = finiteOut && std::isfinite (L[(size_t) i]) && std::isfinite (R[(size_t) i]);
+                peakOut = std::max (peakOut, std::abs (L[(size_t) i]));
+            }
+        }
+        glueGr = f.glueReduction.load();
+        return std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+    };
+    float peak, gr, gr0, peak0;
+    bool finite, finite0;
+    const double plain = run (false, peak0, finite0, gr0);
+    const double withStrips = run (true, peak, finite, gr);
+    check (finite && finite0 && peak < 20.0f, "busy kit with strips + glue stays finite", peak);
+    check (gr > 0.0f, "glue meter reports gain reduction", gr);
+    check (withStrips / plain < 1.3, "CPU: strips + glue on all 16 pads vs plain (ratio)", withStrips / plain);
+
+    // the strip parameters sit after the trigger controls (host parameter order)
+    check (std::string_view (kSpecs[kFirstStripSpec].id) == "eqLow" && std::string_view (kSpecs[kFirstStripSpec - 1].id) == "choke",
+           "strip params appended after the original ones");
+}
+
+static void testBussesAndStereo()
+{
+    const double sr = 48000.0;
+    auto make = [&] (float)
+    {
+        auto e = std::make_unique<Engine>();
+        e->prepare (sr);
+        auto& pp = e->pads[10];   // a cymbal pad: sample only
+        pp.note = 49; pp.synthLevel = 0.0f; pp.sampleLevel = 1.0f; pp.drive = 0.0f; pp.velSens = 0.0f; pp.bus = 4;
+        pp.bodyLevel = 0.0f; pp.toneLevel = 0.0f; pp.noiseLevel = 0.0f; pp.click = 0.0f; pp.space = 0.0f;
+        return e;
+    };
+    auto smp = std::make_shared<Sample>();
+    smp->sampleRate = sr;
+    for (int i = 0; i < (int) sr * 2; ++i) { const float t = (float) i / (float) sr; smp->data.push_back (0.3f * std::sin (kTwoPi * 440.0f * t) * std::exp (-t)); smp->side.push_back (0.1f * std::sin (kTwoPi * 660.0f * t) * std::exp (-t)); }
+    SampleSet set; set.buckets[2].push_back (smp);
+
+    auto run = [&] (Engine& e, std::vector<float>& L, std::vector<float>& R, int samples, std::vector<int> hitsAt)
+    {
+        L.assign ((size_t) samples, 0.0f); R.assign ((size_t) samples, 0.0f);
+        for (int pos = 0; pos < samples; pos += 256)
+        {
+            for (int h : hitsAt) if (h >= pos && h < pos + 256) e.noteOn (49, 0.8f);
+            e.render (L.data() + pos, R.data() + pos, std::min (256, samples - pos));
+        }
+    };
+    auto rms = [] (const std::vector<float>& x, int a, int b) { double s = 0; for (int i = a; i < b; ++i) s += (double) x[(size_t) i] * x[(size_t) i]; return std::sqrt (s / (b - a)); };
+    std::vector<float> L, R;
+
+    auto e1 = make (1.0f); e1->sampleSets[10].store (&set);
+    run (*e1, L, R, (int) sr, { 0 });
+    double diff = 0; for (size_t i = 0; i < L.size(); ++i) diff = std::max (diff, (double) std::abs (L[i] - R[i]));
+    check (diff > 0.05, "stereo sample keeps its width (max |L-R|)", diff);
+    const double base = rms (L, 0, (int) sr / 2);
+
+    auto e2 = make (1.0f); e2->sampleSets[10].store (&set); e2->buses[4].level = -6.0f;
+    run (*e2, L, R, (int) sr, { 0 });
+    const double quieter = 20 * std::log10 (rms (L, 0, (int) sr / 2) / base);
+    check (std::abs (quieter + 6.0) < 0.3, "cymbal bus at -6 dB is 6 dB quieter", quieter);
+
+    auto e3 = make (1.0f); e3->sampleSets[10].store (&set); e3->buses[4].room = 1.0f; e3->spaceLevel = 1.0f;
+    std::vector<float> L3, R3; run (*e3, L3, R3, (int) sr * 2, { 0 });
+    auto e6 = make (1.0f); e6->sampleSets[10].store (&set); e6->spaceLevel = 1.0f;
+    run (*e6, L, R, (int) sr * 2, { 0 });
+    std::vector<float> roomOnly (L.size()); for (size_t i = 0; i < L.size(); ++i) roomOnly[i] = L3[i] - L[i];
+    check (rms (roomOnly, (int) (sr * 0.2), (int) (sr * 2.0)) > 0.005, "bus room send feeds the room (wet rms)", rms (roomOnly, (int) (sr * 0.2), (int) (sr * 2.0)));
+    e6->sampleSets[10].store (nullptr);
+
+    // a second hit 0.3 s later must not cut the first one (sampled pads ring on)
+    auto e4 = make (1.0f); e4->sampleSets[10].store (&set);
+    run (*e4, L, R, (int) sr, { 0, (int) (sr * 0.3) });
+    auto e5 = make (1.0f); e5->sampleSets[10].store (&set);
+    std::vector<float> L2, R2; run (*e5, L2, R2, (int) sr, { (int) (sr * 0.3) });
+    double firstTail = 0; for (int i = (int) (sr * 0.32); i < (int) (sr * 0.5); ++i) firstTail += std::abs (L[(size_t) i] - L2[(size_t) i]);
+    check (firstTail > 50.0, "second cymbal hit lets the first ring on", firstTail);
+    for (auto* e : { e1.get(), e2.get(), e3.get(), e4.get(), e5.get() }) e->sampleSets[10].store (nullptr);
+}
+
+// Drum shape: hold, low / high cut, punch / sustain, and the Drum page's preview
+static void testShape()
+{
+    const double sr = 48000.0;
+    // a long decaying noise hit as a stereo-less sample
+    Sample smp;
+    smp.sampleRate = sr;
+    uint32_t r = 99;
+    for (int i = 0; i < (int) (sr * 2.0); ++i)
+    {
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        smp.data.push_back ((float) (int32_t) r / 2147483648.0f * 0.5f * std::exp (-(float) i / (float) (sr * 0.4)));
+    }
+    PadParams base;
+    base.synthLevel = 0.0f; base.sampleLevel = 1.0f; base.drive = 0.0f; base.velSens = 0.0f; base.bodyLevel = 0.0f;
+    base.toneLevel = 0.0f; base.noiseLevel = 0.0f; base.click = 0.0f; base.attack = 0.0f; base.sampleLength = 10000.0f;
+    HitPreview hp;
+    auto levelAt = [&] (const PadParams& p, float ms)
+    {
+        hp.render (p, &smp, 1.0f, sr, 1500.0f);
+        const size_t i = std::min (hp.out.size() - 1, (size_t) (ms / HitPreview::kStepMs));
+        float pk = -120.0f;   // peak over 5 ms around the point
+        for (size_t k = i; k < std::min (hp.out.size(), i + 20); ++k) pk = std::max (pk, hp.out[k]);
+        return pk;
+    };
+    const float plain300 = levelAt (base, 300.0f);
+    auto faded = base; faded.sampleLength = 100.0f;
+    auto held = faded; held.sampleHold = 250.0f;
+    check (levelAt (faded, 300.0f) < plain300 - 40.0f, "Decay 100 ms: gone by 300 ms", plain300 - levelAt (faded, 300.0f));
+    check (std::abs (levelAt (held, 200.0f) - levelAt (base, 200.0f)) < 1.5f, "Hold 250 ms: full level at 200 ms",
+           levelAt (held, 200.0f) - levelAt (base, 200.0f));
+    check (levelAt (held, 450.0f) < levelAt (base, 450.0f) - 25.0f, "Hold 250 ms then Decay: fading by 450 ms",
+           levelAt (base, 450.0f) - levelAt (held, 450.0f));
+
+    auto punchy = base; punchy.punch = 1.0f;
+    auto ringy = base;  ringy.sustain = 1.0f;
+    auto tight = base;  tight.sustain = -1.0f;
+    const float early0 = levelAt (base, 2.0f), late0 = levelAt (base, 600.0f);
+    check (levelAt (punchy, 2.0f) > early0 + 3.0f, "Punch +1 raises the attack", levelAt (punchy, 2.0f) - early0);
+    check (std::abs (levelAt (punchy, 600.0f) - late0) < 2.0f, "Punch leaves the tail", levelAt (punchy, 600.0f) - late0);
+    check (levelAt (ringy, 600.0f) > late0 + 3.0f, "Sustain +1 raises the ring", levelAt (ringy, 600.0f) - late0);
+    check (levelAt (tight, 600.0f) < late0 - 3.0f, "Sustain -1 shortens the ring", late0 - levelAt (tight, 600.0f));
+
+    // cuts: 12 dB/oct, -3 dB at the corner
+    Biquad hpF, lpF;
+    hpF.set (Biquad::HighPass, sr, 200.0f, 0.0f, 0.7071f);
+    lpF.set (Biquad::LowPass, sr, 4000.0f, 0.0f, 0.7071f);
+    check (std::abs (sineGainDb (hpF, sr, 200.0f) + 3.0f) < 0.4f, "low cut -3 dB at its frequency", sineGainDb (hpF, sr, 200.0f));
+    check (sineGainDb (hpF, sr, 50.0f) < -20.0f, "low cut: 2 octaves below -24 dB", sineGainDb (hpF, sr, 50.0f));
+    check (std::abs (sineGainDb (lpF, sr, 4000.0f) + 3.0f) < 0.4f, "high cut -3 dB at its frequency", sineGainDb (lpF, sr, 4000.0f));
+    check (std::abs (hpF.magnitudeDb (200.0, sr) + 3.0f) < 0.1f, "drawn EQ curve matches the filter", hpF.magnitudeDb (200.0, sr));
+
+    // compressor preview: gain reduction shows, and out = shaped - reduction + makeup
+    auto comp = base; comp.compThresh = -30.0f; comp.compRatio = 4.0f; comp.compMakeup = 3.0f;
+    hp.render (comp, &smp, 1.0f, sr, 500.0f);
+    float maxGr = 0.0f, worst = 0.0f;
+    for (size_t i = 0; i < hp.gr.size(); ++i) maxGr = std::max (maxGr, hp.gr[i]);
+    for (size_t i = 200; i < 1000 && i < hp.out.size(); ++i)
+        worst = std::max (worst, std::abs (hp.out[i] - (hp.shaped[i] - hp.gr[i] + 3.0f)));
+    check (maxGr > 10.0f, "preview shows the compressor's gain reduction", maxGr);
+    check (worst < 1.5f, "preview: out = shaped - reduction + makeup", worst);
+
+    // defaults change nothing: shape params at default = bit-exact as before
+    PadStrip a, b;
+    a.prepare (sr); b.prepare (sr);
+    PadParams d;
+    a.update (d); b.update (d);
+    float L[256], R[256], L2[256], R2[256];
+    for (int i = 0; i < 256; ++i) L[i] = L2[i] = R[i] = R2[i] = smp.data[(size_t) i];
+    a.process (L, R, 256);
+    check (std::memcmp (L, L2, sizeof (L)) == 0, "default shape controls are bit-exact bypass");
+}
+
+// Full packs: a hit with separate mic groups, mixed by the pad's and the kit's mic levels
+static void testMics()
+{
+    const double sr = 48000.0;
+    auto s = std::make_shared<Sample>();
+    s->sampleRate = sr;
+    s->multiMic = true;
+    const int n = (int) (sr * 0.5);
+    for (int m = 0; m < 3; ++m)
+        for (int i = 0; i < n; ++i)   // close = 200 Hz, overheads = 2 kHz, room = 5 kHz, room also stereo
+        {
+            const float f = m == 0 ? 200.0f : m == 1 ? 2000.0f : 5000.0f;
+            s->mics[(size_t) m].data.push_back (0.2f * std::sin (6.2831853f * f * (float) i / (float) sr));
+            if (m == 2) s->mics[2].side.push_back (0.1f * std::sin (6.2831853f * f * (float) i / (float) sr));
+        }
+    auto set = std::make_shared<SampleSet>();
+    set->buckets[2].push_back (s);
+    auto run = [&] (float padRoom, float kitClose)
+    {
+        auto e = std::make_unique<Engine>();
+        e->prepare (sr);
+        auto& pp = e->pads[1];
+        pp.note = 38; pp.synthLevel = 0.0f; pp.sampleLevel = 1.0f; pp.drive = 0.0f; pp.velSens = 0.0f; pp.bodyLevel = 0.0f;
+        pp.toneLevel = 0.0f; pp.noiseLevel = 0.0f; pp.click = 0.0f; pp.space = 0.0f; pp.micRoom = padRoom;
+        e->spaceLevel = 0.0f;
+        e->micLevelDb[0] = kitClose;
+        e->sampleSets[1].store (set.get());
+        e->triggerPad (1, 0.9f);
+        std::vector<float> L ((size_t) n / 2), R ((size_t) n / 2);
+        e->render (L.data(), R.data(), n / 2);
+        double side = 0, all = 0;
+        for (int i = 1000; i < n / 2; ++i) { side += std::pow (L[(size_t) i] - R[(size_t) i], 2); all += std::pow (L[(size_t) i] + R[(size_t) i], 2); }
+        return std::pair<double, double> { std::sqrt (side / (n / 2)), std::sqrt (all / (n / 2)) };
+    };
+    const auto base = run (0.0f, 0.0f), noRoom = run (-40.0f, 0.0f), noClose = run (0.0f, -200.0f);
+    check (base.first > 0.05, "room mic's stereo side plays (|L-R| rms)", base.first);
+    check (noRoom.first < 1e-4, "pad Room Mic off removes the room", noRoom.first);
+    check (noClose.second < base.second * 0.95, "kit Close Mics off lowers the level", noClose.second / base.second);
+}
+
+// Grooves page player: every note once per loop, at the right sample, across block edges and the loop point
+static void testGroovePlayer()
+{
+    GrooveSeq seq;
+    for (int i = 0; i < 8; ++i) seq.events.push_back ({ i * 0.25, 36 + i, 0.8f });   // 8 notes, 2 s loop
+    seq.length = 2.0;
+    GroovePlayer pl;
+    pl.setLoop (true);
+    pl.play (&seq);
+    const double sr = 48000.0;
+    std::vector<long> times;
+    std::vector<int> notes;
+    GroovePlayer::Hit hits[64];
+    long pos = 0;
+    const int block = 1000;   // not a divisor of the loop: the loop point falls inside a block
+    while (pos < (long) (sr * 4.0))
+    {
+        const int n = pl.collect (sr, block, hits, 64);
+        for (int i = 0; i < n; ++i) { times.push_back (pos + hits[i].offset); notes.push_back (hits[i].note); }
+        pos += block;
+    }
+    bool ok = times.size() == 16;
+    for (size_t i = 0; ok && i < times.size(); ++i)
+        ok = std::abs (times[i] - (long) std::lround ((double) i * 0.25 * sr)) <= 1 && notes[i] == 36 + (int) (i % 8);
+    check (ok, "groove: 2 loops, every note once at its sample", (double) times.size());
+    pl.setLoop (false);
+    pl.play (&seq);
+    int count = 0;
+    for (int b = 0; b < 200; ++b) count += pl.collect (sr, block, hits, 64);
+    check (count == 8 && pl.nowPlaying() == nullptr, "groove without loop plays once and stops", count);
+}
+
+int main()
+{
+    testDetection ("snare", 40, 0.40f);
+    testDetection ("kick", 32, 0.45f);
+    testDetection ("tom", 24, 1.0f);
+    testDetection ("snare", 100, 0.30f);
+    testStrip();
+    testEngine();
+    testBussesAndStereo();
+    testShape();
+    testMics();
+    testGroovePlayer();
+    std::printf (failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
+    return failures ? 1 : 0;
+}

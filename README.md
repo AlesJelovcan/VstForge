@@ -6,15 +6,17 @@ Free audio plugins for **Windows, macOS and Linux** (VST3, AU, LV2 and standalon
 
 ## PedalForge: guitar pedalboard
 
-The pedals a NAM capture or an IR can't do: 15 pedals (modulation, delay, reverb, wah, harmonizer, bass, ...) in any order,
+The pedals a NAM capture or an IR can't do: 18 pedals (modulation, delay, reverb, wah, harmonizer, bass, slicer,
+step filter, arpeggiator, ...) in any order,
 parallel paths, 8 snapshot footswitches, a strum tuner and an FX Loop that hosts your amp plugin (e.g. TONE3000).
 No latency of its own. [More](PedalForge/README.md)
 
 ![PedalForge](docs/screenshots/pedalforge.jpg)
 
 <p>
-<img src="docs/screenshots/pedalforge-harmonizer.jpg" width="49%" alt="PedalForge Harmonizer, playing chords">
-<img src="docs/screenshots/pedalforge-tuner.jpg" width="49%" alt="PedalForge strum tuner">
+<img src="docs/screenshots/pedalforge-rhythm.jpg" width="32%" alt="PedalForge rhythm pedals: Arpeggiator, Step Filter, Slicer">
+<img src="docs/screenshots/pedalforge-harmonizer.jpg" width="32%" alt="PedalForge Harmonizer, playing chords">
+<img src="docs/screenshots/pedalforge-tuner.jpg" width="32%" alt="PedalForge strum tuner">
 </p>
 
 ## VoxChain: vocal channel strip
@@ -38,8 +40,9 @@ Piano, organ, strings and choir, generated live (more packs coming). [More](Synt
 
 ## PercForge: drums
 
-MIDI drum synth: generated acoustic (rock, jazz, metal), electronic and horror kits, plus your own samples.
-[More](PercForge/README.md)
+Drums drawn as a real kit (32 pads with rimshots, chokes and more cymbals): generated kits, your own samples and
+multi-hit recordings, a Drum page with attack / hold / decay, punch, EQ and compressor (with a picture of what they
+do), a 6-bus mixer, and a Grooves page for your MIDI files. [More](PercForge/README.md)
 
 ![PercForge](docs/screenshots/percforge.jpg)
 

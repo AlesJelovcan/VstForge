@@ -23,6 +23,20 @@ so most drum modules and triggers work without setup:
 | Cross-stick | 37 | China | 52 |
 | Hi-hat closed / pedal / open | 42 / 44 / 46 | Splash | 55 |
 
+**Articulations and extra pieces (pads 17-32)**, made from each kit's own drums and cymbals:
+
+| Pad | Note | Pad | Note |
+|---|---|---|---|
+| Tom 1 / 2 rim | 50 / 47 | Ride edge (crash ride) | 59 |
+| Floor tom rim | 58 | Crash 3 | 31 |
+| Hi-hat half-open | 23 | Splash 2 / Stack | 32 / 34 |
+| Hi-hat foot splash | 21 | Cowbell / Tambourine | 56 / 54 |
+| Crash 1 / 2 choke | 28 / 29 | Kick 2 (double pedal) | 35 |
+| Floor tom 2 / its rim | 41 / 33 | | |
+
+A choke is a quiet grab that cuts its crash off (same choke group). Electronic and horror kits get the acoustic
+articulations of Studio Rock on these pads, moved above note 72 where a note is already taken by the kit.
+
 **Hi-hat pedal:** PercForge follows MIDI CC4 from your e-kit's hi-hat pedal. Pedal down shortens the hats,
 half-pedal gives half-open, and pedal up rings fully.
 
@@ -47,10 +61,18 @@ You can also load **your own sounds** into 4 velocity buckets per pad and run th
 Built for layering electronics and horror textures on a real drum kit: feed it MIDI from drum triggers,
 an e-kit module, a pad controller, or drum-to-MIDI conversion in your DAW.
 
+## The kit
+All 32 pads are drawn as a drum kit: click a drum or cymbal to hear it and edit it. Hit nearer the middle for a
+harder hit. Every tom's hoop is its rim pad; the snare's near rim is the rimshot and its far rim the cross-stick;
+the hi-hat is closed in the middle, half-open on the ring, open at the edge, its footboard is the pedal (heel)
+and foot splash (toe); the ride is bell / bow / edge; right-click a crash to choke it; the left kick pedal is Kick 2. Pieces light up when
+MIDI hits them. Hover over a piece to see its sound and note. The picture behind the panels comes from
+`PercForge/art/` (first picture, built in).
+
 ## Quick start
 1. Load PercForge as an **instrument** on a MIDI track.
 2. Pick a kit (top right), or step through kits with **< >**.
-3. Click pads to hear them. Select a pad, press **Learn**, then hit a drum: that drum now triggers the pad.
+3. Click the drums to hear them. Select a pad, press **Learn**, then hit a drum: that drum now triggers the pad.
 4. Turn knobs, or use **Load sound into pad...**, **Mutate** (small random nudge), **Random** (wild new sound),
    **Copy / Paste** (duplicate a pad, including its samples).
 
@@ -73,7 +95,88 @@ Each pad has 4 buckets chosen by how hard you hit:
 - Samples go through the motion, resonator, character and space sections too. Reverse + Resonator + Space on a
   plain snare sample makes a ghostly swell.
 - Sample file locations are saved with your project. If you move the files, reload them.
-  Stereo files are summed to mono, then panned with the pad's Pan knob.
+  Stereo files keep their stereo image; the pad's Pan knob moves it.
+
+## Build a kit from real drums (free recorded packs)
+Open the **Build kit** page (top right). Click a starting kit, then swap any piece:
+- **Starting kits:** Jazz club, Jazz brushes, Rock, Metal, Funk, Indie. One click fills every slot.
+- **Slots:** kick (both pedals), snare (centre, rimshot, sidestick), hi-hat (closed, pedal, open, half-open, foot
+  splash), 4 toms (centre and rim), 3 crashes (with chokes), ride (bow, bell, edge), china, 2 splashes, stack,
+  cowbell, tambourine. Each slot lists every fitting piece of every pack; "PercForge's own sound" keeps the
+  generated drum. A snare can also be picked as a tom (snares-off toms are a jazz/indie classic).
+- **Packs**, all CC0 or public domain, so anything you make with them is yours:
+  - **Virtuosity**: a Boston jazz club's house kit, played with sticks. Small kick, several snare techniques (buzz,
+    flam, muted, snares off), flat ride, sizzle crash, cowbell, tambourine.
+  - **Big Rusty** (Karoryfer): a huge 1980s rock kit. 24" kick, 14/15/18/22" toms, crashes, 22" and sizzle rides,
+    china, stack.
+  - **Unruly** (Karoryfer): a funky small kit with left/right overheads, and brushes on snare, hi-hat, crash and ride.
+  - **SM Drums**: deeply sampled and punchy, for rock and metal. Four toms, four crashes, china, two rides.
+  - **Frankensnare** (Karoryfer): sixteen snares from a 10" ash to a 22" mahogany.
+- **Lite or Full** (the SOUND switch on the Build kit page):
+  - **Lite**: small downloads, every hit already mixed to stereo. Good for most songs.
+  - **Full**: the mics kept apart: **close** mics, **overheads** and **room** (the room only where the library recorded
+    one: Virtuosity), and up to 16 velocity layers. Mix them per drum on the **Drum** page (Close / Overheads / Room Mic)
+    and for the whole kit next to Space (Kit mics). Bigger downloads (roughly 2-3x). SM Drums exists only as Lite.
+    Switching reloads the kit; both editions can be installed side by side.
+- A pack downloads the first time one of its pieces is picked (the size is shown), into your user folder (Linux
+  `~/.config/PercForge/Kits`, Windows `%APPDATA%\PercForge\Kits`), and works offline from then on.
+- **Natural cymbals:** every hit is stereo (overheads and room blended the way the library was recorded, left/right
+  overheads kept on their sides), tails are kept whole (crashes up to 14 s, rides 10 s, open hats 6 s), a new hit
+  lets the previous one ring on instead of cutting it, and a right-click on a crash (or the choke pads) chokes it.
+- Velocity: each hit plays at the velocity it was recorded at, with round robins; up to 32 hits per drum zone and 16
+  per long cymbal zone are loaded (memory). The kit and the hits are saved with your project.
+- The samples are not in git: the packs are zips on the GitHub release `kits-2`, built with
+  `python3 PercForge/tools/make_packs.py <folder with the sfzinstruments clones> <lite folder>` (add `--full` with a
+  second folder for the Full editions) and listed in the plugin by
+  `python3 PercForge/tools/make_catalog.py <lite folder> <full folder>` (writes `Source/PackCatalog.h`).
+
+## Drum page: shape each drum
+Pick a pad, open **Drum**. A picture shows one real hit at the velocity you choose: grey = as recorded, teal = after
+the shape and tone controls (what the compressor hears), orange = the result, red from the top = compressor gain
+reduction, dashed = threshold, markers where Attack / Hold / Decay act. **Attack** zooms into the first 120 ms
+(Punch, compressor attack), **Whole hit** shows the full ring (Hold, Decay, Sustain, compressor release).
+- **Shape:** Tune, Start, Attack (fade in), Hold (full level before the fade), Decay (fade to silence; Whole = none),
+  Punch (louder / softer attack), Sustain (longer / shorter ring).
+- **Tone:** Low Cut, High Cut (12 dB/oct), Low / Mid / High EQ with a live curve.
+- **Compressor:** Threshold, Ratio, Attack, Release, Makeup, with an in -> out curve and where this hit lands.
+- **Out:** Volume, Pan, Room (send to Space), Velocity (how much softer hits get quieter), Bus.
+- **Mics** (Full packs): Close, Overheads, Room Mic.
+
+## Grooves: your MIDI files
+Open **Grooves**, press **Open MIDI folder...** and pick a folder of drum grooves (.mid). Every MIDI file in it and its
+subfolders is listed (type in the filter to narrow it: "jazz fill"). Click one to hear it on the current kit (Loop on
+or off, Play / Stop), see its notes per drum, and drag the picture into your DAW to use the file. General MIDI drum
+notes play the matching pads. The folder is remembered for next time (it is a PercForge setting, not part of a project).
+
+## Mixer: group busses
+The **Mixer** page has six busses like a drummer's desk: Kick, Snare, Toms, Hats, Cymbals, Perc. Every pad goes to one
+bus (the **Bus** knob on its channel strip; the usual one by default). Each bus has a 3-band EQ (low shelf, sweepable
+mid, high shelf), a compressor (threshold, ratio, attack, release, makeup, gain reduction meter), a Room send into the
+Space, pan and a level fader. Then everything goes through Glue (bus compressor) and Master.
+Signal flow: pad -> its strip (EQ + compressor) -> bus -> Space / Glue -> Master.
+
+## Multi-hit takes: one recording, a whole velocity-layered drum
+Record one drum many times, soft to hard (10 to 100 hits, a little space between them), then press
+**Import multi-hit take...** with that pad selected.
+- PercForge finds every hit, cuts it cleanly (a soft hit that lands on a louder hit's ringing tail is still found)
+  and measures how hard it was struck from the first 50 ms.
+- Each hit gets a velocity (softest hit of the take = 15, hardest = 127) and goes into the bucket for that velocity.
+- When you play, only the few hits recorded **closest to your velocity** take turns (never the same one twice in a
+  row), and the level is nudged toward your exact velocity. So a velocity of 64 plays hits recorded around 64,
+  not any hit from the Soft bucket.
+- The pad is set to play the recording as it is: Synth 0, no drive, fold, crush or resonator. Turn them back up if
+  you want to colour it.
+- Replaces the pad's samples. The file and the cut points are saved with your project (the file is re-cut on load).
+  WAV, AIFF, FLAC, OGG or MP3, up to 10 minutes. Stereo takes stay stereo (hits are found on the mono sum).
+
+## Channel strip (per pad)
+Every pad has its own strip, so the kick, snare, toms and overheads can each be shaped differently:
+- **EQ**: Low (shelf at 100 Hz), Mid (bell, Mid Freq 200 Hz to 8 kHz), High (shelf at 8 kHz), each ±12 dB
+- **Compressor**: Threshold, Ratio (1:1 = off), Attack, Release, Makeup, with a gain-reduction meter
+- The pad's **Space** send comes after the strip, so the room hears the compressed drum.
+- Loading a sound or a kit keeps the strip. Copy / Paste copies it. All at zero = no change.
+
+**Glue** (next to Space and Master): one knob for a bus compressor on the whole kit, after the room.
 
 ## Sound design sections (per pad)
 **Tone**: pitched oscillator
@@ -100,7 +203,7 @@ Drive, **Fold** (aggressive wavefolding), Crush (lo-fi)
 
 **Trigger**: MIDI Note (or **Learn**) and Choke group (pads in the same group cut each other off)
 
-**Global**: Space Size / Dark / Level (one big shared reverb, up to ~12 s tails) and Master.
+**Global**: Space Size / Dark / Level (one big shared reverb, up to ~12 s tails), Glue (kit bus compressor) and Master.
 
 ## Sound library (64 starting points)
 - **Rock**: Rock Kick, Rock Snare, Rock Rimshot, Cross Stick, Rock Tom, Rock Floor Tom, Hat Closed, Hat Pedal,
@@ -118,7 +221,7 @@ Drive, **Fold** (aggressive wavefolding), Crush (lo-fi)
    ```
    sudo apt install build-essential cmake git pkg-config libasound2-dev libjack-jackd2-dev \
      libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
-     libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev mesa-common-dev
+     libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev mesa-common-dev libcurl4-openssl-dev
    ```
 2. In this folder:
    ```
@@ -130,7 +233,9 @@ Drive, **Fold** (aggressive wavefolding), Crush (lo-fi)
 Standalone test app: `build/PercForge_artefacts/Release/Standalone/PercForge` (set MIDI input under Options).
 
 ## Code layout
-- `Source/DrumEngine.h`: the sound engine, reverb and sample playback (plain C++, no JUCE)
+- `Source/DrumEngine.h`: the sound engine, channel strips, reverb, glue and sample playback (plain C++, no JUCE)
+- `Source/MultiHit.h`: finds and measures the hits in a multi-hit take (plain C++)
+- `tests/run.sh`: engine tests (hit detection, EQ, compressor, velocity picking); `--full` adds sanitizers
 - `Source/Sounds.h`: the 36 sound templates and 3 kits (easy to add your own)
 - `Source/Params.h`: the table of per-pad controls
 - `Source/PluginProcessor.*`: parameters, MIDI, kits, sample loading, saving

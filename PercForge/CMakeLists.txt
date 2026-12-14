@@ -27,6 +27,7 @@ juce_add_plugin(PercForge
     LV2URI                      "https://github.com/percforge/percforge"
     PRODUCT_NAME                "PercForge"
     IS_SYNTH                    TRUE
+    NEEDS_CURL                  TRUE   # https downloads of the real kits on Linux (libcurl); Windows/macOS use the system
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
     COPY_PLUGIN_AFTER_BUILD     ${PLUGINS_INSTALL_AFTER_BUILD}
@@ -39,9 +40,19 @@ target_sources(PercForge PRIVATE
     Source/PluginEditor.cpp
 )
 
+# the artwork behind the panels: the first picture in art/ is built into the plugin (none = plain dark background)
+file(GLOB PERCFORGE_ART_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/art/*.jpg ${CMAKE_CURRENT_SOURCE_DIR}/art/*.png)
+if(PERCFORGE_ART_FILES)
+    list(SORT PERCFORGE_ART_FILES)
+    list(GET PERCFORGE_ART_FILES 0 PERCFORGE_ART_FILE)
+    juce_add_binary_data(PercForgeArt HEADER_NAME PercArt.h NAMESPACE PercArt SOURCES ${PERCFORGE_ART_FILE})
+    set_target_properties(PercForgeArt PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(PercForge PRIVATE PercForgeArt)
+    target_compile_definitions(PercForge PRIVATE PERCFORGE_ART=1)
+endif()
+
 target_compile_definitions(PercForge PUBLIC
     JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
     JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_VST3_CAN_REPLACE_VST2=0
 )

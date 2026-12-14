@@ -695,11 +695,16 @@ void PedalForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             engine.splitVals[j][k] = splitRaw[(size_t) (j * pedal::kSplitParams + k)]->load();
     engine.tunerMute.store (tunerParam->load() > 0.5f && tunerMutes.load());
 
-    double bpm = 120.0;
+    double bpm = 120.0, ppq = -1.0;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
+        {
             if (auto b = pos->getBpm())
                 bpm = *b;
+            if (pos->getIsPlaying())   // the rhythmic pedals lock to the song's beat while it plays
+                if (auto q = pos->getPpqPosition())
+                    ppq = *q;
+        }
 
     float* L = buffer.getWritePointer (0);
     float* R = nullptr;
@@ -716,7 +721,7 @@ void PedalForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         std::copy (L, L + n, R);
     }
 
-    engine.process (L, R, n, bpm);
+    engine.process (L, R, n, bpm, ppq);
     if (engine.latency() != reportedLatency.load())
         triggerAsyncUpdate();   // a hosted plugin changed its latency
 

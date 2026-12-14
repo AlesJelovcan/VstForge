@@ -103,7 +103,11 @@ int main()
     // which values of the switches to try (all, unless the list is huge)
     std::map<int, std::vector<int>> tryVals {
         { pedal::pTrSync, { 0, 2 } }, { pedal::pDlSync, { 0, 3 } }, { pedal::pHmKey, { 4 } },
-        { pedal::pHmMode, { 5, 12 } }, { pedal::pHmV1, { 0, 9 } }, { pedal::pHmV2, { 0, 11 } } };
+        { pedal::pHmMode, { 5, 12 } }, { pedal::pHmV1, { 0, 9 } }, { pedal::pHmV2, { 0, 11 } },
+        { pedal::pSlPattern, { 7, 10 } }, { pedal::pSlRate, { 1, 3 } },
+        { pedal::pSfPattern, { 4 } }, { pedal::pSfRate, { 3 } },
+        { pedal::pArChord, { 0, 3, 8 } }, { pedal::pArPattern, { 0, 3 } }, { pedal::pArRate, { 3 } }, { pedal::pArRange, { 0, 1 } },
+        { pedal::pArKey, { 4 } }, { pedal::pArScale, { 5 } } };
     for (int m = 0; m < pedal::kNumModules; ++m)
     {
         std::vector<int> sw, knobs;

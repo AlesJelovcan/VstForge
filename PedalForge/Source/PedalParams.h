@@ -9,7 +9,7 @@ namespace pedal
 {
 // New modules are appended so chain orders saved by older versions keep their meaning.
 enum ModuleId { mGate, mSwell, mWah, mVibe, mPhaser, mFlanger, mChorus, mTrem, mRotary, mDelay, mReverb,
-                mPedalWah, mHarm, mLoop, mBass, kNumModules };
+                mPedalWah, mHarm, mLoop, mBass, mSlicer, mStepFilter, mArp, kNumModules };
 // pseudo-modules for parameters that belong to the routing blocks
 inline constexpr int kSplitBlock = -2, kMergeBlock = -3;
 // lanes: where a pedal sits. Pre -> Split -> (Path A || Path B) -> Merge -> Post
@@ -39,10 +39,15 @@ inline const ModuleInfo kModules[kNumModules] {
     { "Harmonizer",      "HARM",    "Before or after the amp (clean signal tracks best)", 0xffd4a017 },
     { "FX Loop",         "LOOP",    "Where the amp goes: put your TONE3000 / amp plugin in here", 0xff6f757e },
     { "Bass",            "BASS",    "Before the amp, first after the tuner (a clean signal tracks best)", 0xff1f3a5f },
+    { "Slicer",          "SLICE",   "After the amp (chops the whole sound in time)", 0xffb3262e },
+    { "Step Filter",     "STEP",    "Before or after the amp",          0xff1e8a7a },
+    { "Arpeggiator",     "ARP",     "Before the amp (a clean signal works best)", 0xff4d7f9a },
 };
 
 enum ParamKind { kFloat, kBool, kChoice };
 
+#define RATES "1/4|1/8|1/8T|1/16|1/16T|1/32"
+#define SCALES "Major (Ionian)|Dorian|Phrygian|Lydian|Mixolydian|Minor (Aeolian)|Locrian|Harmonic Minor|Melodic Minor|Major Pentatonic|Minor Pentatonic|Blues"
 #define INTERVALS "Off|-Oct|-6th|-5th|-4th|-3rd|-2nd|Unison|+2nd|+3rd|+4th|+5th|+6th|+7th|+Oct|+Oct+3rd|+Oct+5th|+2 Oct"
 // scale steps (in 7-note units) for each interval choice above; index 0 = Off
 inline constexpr int kIntervalDegrees[18] { 0, -7, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 14 };
@@ -208,6 +213,42 @@ inline const ParamSpec kParams[] {
     { "bsPlaying",   "Playing",        mBass, kChoice, 0, 1, 0, 0, "", "Single notes|Chords" },
     // harmonizer, later: every note of a chord gets its own harmony (the last knob of the type, see typeKnobs)
     { "hmPlaying",   "Playing",        mHarm, kChoice, 0, 1, 0, 0, "", "Single notes|Chords" },
+    // slicer: chops the sound to a rhythm, in time with the song
+    { "slOn",        "Slicer On",      mSlicer, kBool, 0, 1, 0, 0, "", nullptr },
+    { "slPattern",   "Pattern",        mSlicer, kChoice, 0, 15, 7, 0, "",
+      "8ths|16ths|Gallop|Reverse Gallop|Off-beats|Dotted|Triplets|Trance 1|Trance 2|Trance 3|Half Time|Syncopated|3-3-2|Five of Eight|Seven of 16|Build-up" },
+    { "slRate",      "Rate",           mSlicer, kChoice, 0, 5, 3, 0, "", RATES },
+    { "slDepth",     "Depth",          mSlicer, kFloat, 0, 1, 1, 0, "", nullptr },
+    { "slGate",      "Length",         mSlicer, kFloat, 0.1f, 1, 0.7f, 0, "", nullptr },
+    { "slSmooth",    "Smooth",         mSlicer, kFloat, 0.5f, 30, 3, 5, "ms", nullptr },
+    { "slSwing",     "Swing",          mSlicer, kFloat, 0, 0.6f, 0, 0, "", nullptr },
+    { "slStereo",    "Ping-Pong",      mSlicer, kFloat, 0, 1, 0, 0, "", nullptr },
+    { "slLevel",     "Volume",         mSlicer, kFloat, -12, 12, 0, 0, "dB", nullptr },
+    // step filter: a filter that jumps (or slides) to a new cutoff every step
+    { "sfOn",        "Step Filter On", mStepFilter, kBool, 0, 1, 0, 0, "", nullptr },
+    { "sfPattern",   "Pattern",        mStepFilter, kChoice, 0, 11, 4, 0, "",
+      "Up|Down|Up-Down|Octaves|Acid 1|Acid 2|Pulse|Wobble|Funk|Skip|Random Walk|Stairs" },
+    { "sfRate",      "Rate",           mStepFilter, kChoice, 0, 5, 3, 0, "", RATES },
+    { "sfLow",       "Low",            mStepFilter, kFloat, 80, 2000, 300, 400, "Hz", nullptr },
+    { "sfHigh",      "High",           mStepFilter, kFloat, 500, 12000, 3000, 2500, "Hz", nullptr },
+    { "sfReso",      "Resonance",      mStepFilter, kFloat, 0, 1, 0.6f, 0, "", nullptr },
+    { "sfGlide",     "Glide",          mStepFilter, kFloat, 0, 1, 0.2f, 0, "", nullptr },
+    { "sfType",      "Type",           mStepFilter, kChoice, 0, 2, 0, 0, "", "Low-pass|Band-pass|High-pass" },
+    { "sfDrive",     "Drive",          mStepFilter, kFloat, 0, 1, 0.2f, 0, "", nullptr },
+    { "sfMix",       "Mix",            mStepFilter, kFloat, 0, 1, 1, 0, "", nullptr },
+    // arpeggiator: plays your note (or chord) as a moving arpeggio, in time
+    { "arOn",        "Arpeggiator On", mArp, kBool, 0, 1, 0, 0, "", nullptr },
+    { "arChord",     "Chord",          mArp, kChoice, 0, 9, 0, 0, "",
+      "Major|Minor|Power|Octaves|Sus4|Major 7|Minor 7|Dom 7|In key: triad|In key: 7th" },
+    { "arPattern",   "Pattern",        mArp, kChoice, 0, 4, 0, 0, "", "Up|Down|Up-Down|Random|Bounce" },
+    { "arRate",      "Rate",           mArp, kChoice, 0, 5, 3, 0, "", RATES },
+    { "arRange",     "Octaves",        mArp, kChoice, 0, 2, 0, 0, "", "1|2|3" },
+    { "arGate",      "Length",         mArp, kFloat, 0.2f, 1, 0.8f, 0, "", nullptr },
+    { "arGlide",     "Glide",          mArp, kFloat, 0, 1, 0, 0, "", nullptr },
+    { "arKey",       "Key",            mArp, kChoice, 0, 11, 4, 0, "", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B" },
+    { "arScale",     "Scale",          mArp, kChoice, 0, 11, 5, 0, "", SCALES },
+    { "arDry",       "Dry",            mArp, kFloat, 0, 1, 0.3f, 0, "", nullptr },
+    { "arLevel",     "Arp Level",      mArp, kFloat, 0, 1, 1, 0, "", nullptr },
     // routing (Helix style): Split -> Path A / Path B -> Merge. module -2 = Split block, -3 = Merge block
     { "spType",      "Split Type",     kSplitBlock, kChoice, 0, 2, 0, 0, "", "Y Split|A/B Route|Crossover" },
     { "spRoute",     "Route To",       kSplitBlock, kFloat, -1, 1, 0, 0, "", nullptr },
@@ -240,6 +281,9 @@ enum ParamIndex
     pLoopOn, pLpSend, pLpReturn, pLpMix, pLpPhase,
     pBsOn, pBsOctave, pBsBass, pBsSub, pBsDry, pBsTone, pBsSquash, pBsLevel, pBsPlaying,
     pHmPlaying,
+    pSlOn, pSlPattern, pSlRate, pSlDepth, pSlGate, pSlSmooth, pSlSwing, pSlStereo, pSlLevel,
+    pSfOn, pSfPattern, pSfRate, pSfLow, pSfHigh, pSfReso, pSfGlide, pSfType, pSfDrive, pSfMix,
+    pArOn, pArChord, pArPattern, pArRate, pArRange, pArGate, pArGlide, pArKey, pArScale, pArDry, pArLevel,
     pSpType, pSpRoute, pSpFreq, pMgALevel, pMgAPan, pMgBLevel, pMgBPan, pMgBPhase,
     kNumParams
 };
@@ -247,7 +291,8 @@ static_assert (sizeof (kParams) / sizeof (kParams[0]) == kNumParams, "param tabl
 
 // the on/off switch of each module
 inline constexpr int kOnParam[kNumModules] { pGateOn, pSwellOn, pWahOn, pVibeOn, pPhaserOn, pFlangerOn,
-                                             pChorusOn, pTremOn, pRotaryOn, pDelayOn, pReverbOn, pPwOn, pHmOn, pLoopOn, pBsOn };
+                                             pChorusOn, pTremOn, pRotaryOn, pDelayOn, pReverbOn, pPwOn, pHmOn, pLoopOn, pBsOn,
+                                             pSlOn, pSfOn, pArOn };
 
 // ---------------------------------------------------------------- the board: pedal slots and splits
 // The board holds up to kMaxSlots pedals. Each slot can hold any pedal type, so a type can be used several
@@ -322,6 +367,7 @@ inline const Category kCategories[] {
     { "Modulation",      { mChorus, mPhaser, mFlanger, mVibe, mTrem, mRotary } },
     { "Pitch",           { mHarm, mBass, -1 } },
     { "Delay & Reverb",  { mDelay, mReverb, -1 } },
+    { "Rhythm & Arp",    { mSlicer, mStepFilter, mArp, -1 } },
     { "Amp & Plugins",   { mLoop, -1 } },
 };
 inline constexpr int kNumCategories = (int) (sizeof (kCategories) / sizeof (kCategories[0]));
@@ -418,6 +464,14 @@ inline const char* inactiveReason (int i, const float* v)
         case pHmGlide:    return bothVoicesOff ? "Both voices are off"
                                  : is (pHmPlaying, 1) ? "Chords: each note gets its harmony straight away"
                                  : is (pHmOnset, 1) ? "Only used when Onset is Slide" : nullptr;
+        case pSlPattern: case pSlRate: case pSlGate: case pSlSmooth: case pSlSwing: case pSlStereo:
+                          return v[pSlDepth] <= 0.001f ? "Depth is 0: nothing is chopped" : nullptr;
+        case pSfPattern: case pSfRate: case pSfLow: case pSfHigh: case pSfReso: case pSfGlide: case pSfType: case pSfDrive:
+                          return v[pSfMix] <= 0.001f ? "Mix is 0: only the dry sound" : nullptr;
+        case pArKey:
+        case pArScale:    return v[pArChord] < 7.5f ? "Only for the In key chords" : nullptr;
+        case pArChord: case pArPattern: case pArRate: case pArRange: case pArGate: case pArGlide:
+                          return v[pArLevel] <= 0.001f ? "Arp Level is 0: only the dry sound" : nullptr;
         case pHmV1Level:
         case pHmV1Pan:    return is (pHmV1, 0) ? "Voice 1 is off" : nullptr;
         case pHmV2Level:
@@ -436,7 +490,8 @@ struct Preset
 };
 
 inline const std::array<int, kNumModules> kDefaultOrder { mGate, mPedalWah, mSwell, mWah, mHarm, mVibe, mPhaser, mLoop,
-                                                          mFlanger, mChorus, mTrem, mRotary, mDelay, mReverb, mBass };
+                                                          mFlanger, mChorus, mTrem, mRotary, mDelay, mReverb, mBass,
+                                                          mArp, mStepFilter, mSlicer };
 
 inline const Preset kPresets[] {
     { "Post-amp: Tape Delay + Plate", "After the amp/cab", kDefaultOrder,
@@ -447,7 +502,7 @@ inline const Preset kPresets[] {
       "vibeOn=1 vibeSpeed=4.5 vibeIntensity=0.85 vibeMode=0 vibeLevel=2" },
     { "Gilmour Lead", "After the amp", kDefaultOrder,
       "phaserOn=1 phRate=0.25 phDepth=0.6 phFeedback=0.2 phMix=0.4 delayOn=1 dlMode=0 dlTime=440 dlFeedback=0.4 dlMix=0.3 dlTone=0.6 dlMod=0.15 reverbOn=1 rvMode=4 rvDecay=0.6 rvMix=0.25" },
-    { "Surf Spring + Trem", "After the amp", { mGate, mPedalWah, mSwell, mWah, mHarm, mVibe, mPhaser, mLoop, mFlanger, mChorus, mRotary, mDelay, mReverb, mTrem, mBass },
+    { "Surf Spring + Trem", "After the amp", { mGate, mPedalWah, mSwell, mWah, mHarm, mVibe, mPhaser, mLoop, mFlanger, mChorus, mRotary, mDelay, mReverb, mTrem, mBass, mArp, mStepFilter, mSlicer },
       "reverbOn=1 rvMode=0 rvDecay=0.55 rvMix=0.45 rvTone=0.6 tremOn=1 trRate=6.5 trDepth=0.6 trShape=0" },
     { "Leslie Organ Rock", "After the amp", kDefaultOrder,
       "rotaryOn=1 rtSpeed=1 rtSpread=0.8 rtDrive=0.35 reverbOn=1 rvMode=1 rvDecay=0.35 rvMix=0.15" },
@@ -499,6 +554,13 @@ inline const Preset kPresets[] {
       "spType=0 pathA=8 pathB=9,10 mgAPan=-0.7 mgBPan=0.7 rotaryOn=1 rtSpeed=1 delayOn=1 dlTime=380 dlFeedback=0.35 dlMix=0.45 dlStereo=3 reverbOn=1 rvMode=4 rvDecay=0.4 rvMix=0.3" },
     { "Clean Slate (all off)", "Anywhere", kDefaultOrder,
       "delayOn=0 reverbOn=0" },
+    // ---- rhythm and arpeggios (in time with the song)
+    { "Trance Gate + Echo", "After the amp", kDefaultOrder,
+      "slOn=1 slPattern=7 slRate=3 slDepth=1 slGate=0.65 slSmooth=2 slStereo=0.4 delayOn=1 dlSync=4 dlFeedback=0.35 dlMix=0.25 dlStereo=1" },
+    { "Acid Step Filter", "Before or after the amp", kDefaultOrder,
+      "sfOn=1 sfPattern=4 sfRate=3 sfLow=250 sfHigh=3500 sfReso=0.75 sfGlide=0.25 sfDrive=0.4 delayOn=1 dlSync=4 dlFeedback=0.3 dlMix=0.2" },
+    { "Arpeggio Lead (in key)", "Before the amp", kDefaultOrder,
+      "arOn=1 arChord=8 arPattern=0 arRate=3 arRange=1 arGate=0.75 arKey=4 arScale=5 arDry=0.25 arLevel=0.9 reverbOn=1 rvMode=1 rvDecay=0.45 rvMix=0.25" },
 };
 inline constexpr int kNumPresets = (int) (sizeof (kPresets) / sizeof (kPresets[0]));
 } // namespace pedal

@@ -1,61 +1,100 @@
 #include "PluginProcessor.h"
+#include <set>
 #include "PluginEditor.h"
+
+// "195 Hz", "4.5", "0.25" instead of "194.9999847": three significant digits are plenty for a knob
+static juce::String shortNumber (float v, int)
+{
+    const float a = std::abs (v);
+    return juce::String (v, a >= 100.0f ? 0 : a >= 10.0f ? 1 : 2);
+}
 
 juce::AudioProcessorValueTreeState::ParameterLayout PercForgeProcessor::createLayout()
 {
     using namespace juce;
     std::vector<std::unique_ptr<RangedAudioParameter>> params;
 
-    for (int pad = 0; pad < perc::kNumPads; ++pad)
+    // Host parameter order matters to saved automation: the original per-pad controls, then the globals,
+    // then everything added later (channel strip, glue). New controls only ever go at the end.
+    auto addPadParams = [&params] (int padFrom, int padTo, int fFrom, int fTo, int version)
     {
-        const auto defaults = perc::kitPad (0, pad);
-        const String prefix = "Pad " + String (pad + 1) + " ";
-
-        for (int f = 0; f < perc::kNumSpecs; ++f)
+        for (int pad = padFrom; pad < padTo; ++pad)
         {
-            const auto& s = perc::kSpecs[f];
-            const ParameterID id { paramId (pad, f), 1 };
-            const String name = prefix + s.name;
-            const float def = perc::getField (defaults, f);
-            const String sid (s.id);
+            const auto defaults = perc::kitPad (0, pad);
+            const String prefix = "Pad " + String (pad + 1) + " ";
 
-            if (s.isInt)
+            for (int f = fFrom; f < fTo; ++f)
             {
-                AudioParameterIntAttributes attr;
-                if (sid == "note")
-                    attr = attr.withStringFromValueFunction ([] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 3) + " (" + String (v) + ")"; });
-                else if (sid == "choke")
-                    attr = attr.withStringFromValueFunction ([] (int v, int) { return v == 0 ? String ("Off") : "Group " + String (v); });
-                else if (sid == "material")
-                    attr = attr.withStringFromValueFunction ([] (int v, int) { return String (perc::materialName (v)); });
-                else if (sid == "reverse")
-                    attr = attr.withStringFromValueFunction ([] (int v, int) { return v ? String ("On") : String ("Off"); });
+                const auto& s = perc::kSpecs[f];
+                const ParameterID id { paramId (pad, f), version };   // 2 = added later (AU wants this)
+                const String name = prefix + s.name;
+                const float def = perc::getField (defaults, f);
+                const String sid (s.id);
 
-                params.push_back (std::make_unique<AudioParameterInt> (id, name, (int) s.min, (int) s.max,
-                                                                       (int) std::lround (def), attr));
-            }
-            else
-            {
-                NormalisableRange<float> range (s.min, s.max);
-                if (s.centre > 0.0f)
-                    range.setSkewForCentre (s.centre);
-                params.push_back (std::make_unique<AudioParameterFloat> (id, name, range, def,
-                                                                         AudioParameterFloatAttributes().withLabel (s.unit)));
+                if (s.isInt)
+                {
+                    AudioParameterIntAttributes attr;
+                    if (sid == "note")
+                        attr = attr.withStringFromValueFunction ([] (int v, int) { return MidiMessage::getMidiNoteName (v, true, true, 3) + " (" + String (v) + ")"; });
+                    else if (sid == "choke")
+                        attr = attr.withStringFromValueFunction ([] (int v, int) { return v == 0 ? String ("Off") : "Group " + String (v); });
+                    else if (sid == "material")
+                        attr = attr.withStringFromValueFunction ([] (int v, int) { return String (perc::materialName (v)); });
+                    else if (sid == "bus")
+                        attr = attr.withStringFromValueFunction ([] (int v, int) { return String (perc::busName (v)); });
+                    else if (sid == "reverse")
+                        attr = attr.withStringFromValueFunction ([] (int v, int) { return v ? String ("On") : String ("Off"); });
+
+                    params.push_back (std::make_unique<AudioParameterInt> (id, name, (int) s.min, (int) s.max,
+                                                                           (int) std::lround (def), attr));
+                }
+                else
+                {
+                    NormalisableRange<float> range (s.min, s.max);
+                    if (s.centre > 0.0f)
+                        range.setSkewForCentre (s.centre);
+                    params.push_back (std::make_unique<AudioParameterFloat> (id, name, range, def,
+                                                                             AudioParameterFloatAttributes().withLabel (s.unit)
+                                                                                 .withStringFromValueFunction (shortNumber)));
+                }
             }
         }
-    }
+    };
+    addPadParams (0, perc::kNumBasePads, 0, perc::kFirstStripSpec, 1);
 
-    auto global = [&params] (const char* id, const char* name, float lo, float hi, float def, const char* unit)
+    auto global = [&params] (const char* id, const char* name, float lo, float hi, float def, const char* unit, int version = 1)
     {
-        params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name,
+        params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { id, version }, name,
                                                                  NormalisableRange<float> (lo, hi), def,
-                                                                 AudioParameterFloatAttributes().withLabel (unit)));
+                                                                 AudioParameterFloatAttributes().withLabel (unit)
+                                                                     .withStringFromValueFunction (shortNumber)));
     };
     const auto& k0 = perc::kits()[0];
     global ("spaceSize",  "Space Size",  0.0f, 1.0f, k0.spaceSize,  "");
     global ("spaceDark",  "Space Dark",  0.0f, 1.0f, k0.spaceDark,  "");
     global ("spaceLevel", "Space Level", 0.0f, 1.0f, k0.spaceLevel, "");
     global ("master",     "Master",    -36.0f, 6.0f, -9.0f, "dB");
+
+    addPadParams (0, perc::kNumBasePads, perc::kFirstStripSpec, perc::kNumSpecs, 2);
+    global ("glue",       "Glue",        0.0f, 1.0f, 0.0f, "", 2);
+    addPadParams (perc::kNumBasePads, perc::kNumPads, 0, perc::kNumSpecs, 2);   // articulations + extra pieces
+
+    // group busses (Kick, Snare, Toms, Hats, Cymbals, Perc): EQ, compressor, level, pan, room send
+    for (int b = 0; b < perc::kNumBuses; ++b)
+        for (const auto& bs : kBusSpecs)
+        {
+            NormalisableRange<float> range (bs.min, bs.max);
+            if (bs.centre > 0.0f) range.setSkewForCentre (bs.centre);
+            params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { busParamId (b, bs.id), 2 },
+                                                                     String (perc::busName (b)) + " bus " + bs.name, range, bs.def,
+                                                                     AudioParameterFloatAttributes().withLabel (bs.unit)
+                                                                         .withStringFromValueFunction (shortNumber)));
+        }
+
+    // the whole kit's mic levels (Full packs)
+    global ("micClose", "Kit Close Mics", -40.0f, 6.0f, 0.0f, "dB", 2);
+    global ("micOH",    "Kit Overheads",  -40.0f, 6.0f, 0.0f, "dB", 2);
+    global ("micRoom",  "Kit Room Mics",  -40.0f, 6.0f, 0.0f, "dB", 2);
 
     return { params.begin(), params.end() };
 }
@@ -71,9 +110,16 @@ PercForgeProcessor::PercForgeProcessor()
     spaceDarkRaw  = apvts.getRawParameterValue ("spaceDark");
     spaceLevelRaw = apvts.getRawParameterValue ("spaceLevel");
     masterRaw     = apvts.getRawParameterValue ("master");
+    glueRaw       = apvts.getRawParameterValue ("glue");
+    micRaw[0] = apvts.getRawParameterValue ("micClose");
+    micRaw[1] = apvts.getRawParameterValue ("micOH");
+    micRaw[2] = apvts.getRawParameterValue ("micRoom");
+    for (int b = 0; b < perc::kNumBuses; ++b)
+        for (int k = 0; k < kNumBusSpecs; ++k)
+            busRaw[b][k] = apvts.getRawParameterValue (busParamId (b, kBusSpecs[k].id));
 
     for (int pad = 0; pad < perc::kNumPads; ++pad)
-        setPadName (pad, perc::kits()[0].slots[pad].sound);
+        setPadName (pad, perc::kitPadName (0, pad));
 
     formatManager.registerBasicFormats();
     startTimerHz (20);
@@ -82,6 +128,8 @@ PercForgeProcessor::PercForgeProcessor()
 PercForgeProcessor::~PercForgeProcessor()
 {
     stopTimer();
+    if (kitJob != nullptr)
+        kitJob->stopThread (10000);
     for (auto& s : engine.sampleSets)
         s.store (nullptr);
 }
@@ -108,6 +156,16 @@ void PercForgeProcessor::syncParams()
     engine.spaceSize  = spaceSizeRaw->load();
     engine.spaceDark  = spaceDarkRaw->load();
     engine.spaceLevel = spaceLevelRaw->load();
+    engine.glue       = glueRaw->load();
+    for (int m = 0; m < 3; ++m)   // -40 = off
+        engine.micLevelDb[m] = micRaw[m]->load() <= -39.9f ? -200.0f : micRaw[m]->load();
+    for (int b = 0; b < perc::kNumBuses; ++b)
+    {
+        auto& bp = engine.buses[(size_t) b];
+        float* f[kNumBusSpecs] { &bp.eqLow, &bp.eqMidFreq, &bp.eqMid, &bp.eqHigh, &bp.compThresh, &bp.compRatio,
+                                 &bp.compAttack, &bp.compRelease, &bp.compMakeup, &bp.level, &bp.pan, &bp.room };
+        for (int k = 0; k < kNumBusSpecs; ++k) *f[k] = busRaw[b][k]->load();
+    }
 }
 
 void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -129,11 +187,29 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     float* L = scratch.getWritePointer (0);
     float* R = scratch.getWritePointer (1);
 
+    // a groove previewed from the Grooves page: its notes merged in time with the host's
+    std::array<perc::GroovePlayer::Hit, 512> grooveHits;
+    const int numGrooveHits = groovePlayer.collect (getSampleRate(), numSamples, grooveHits.data(), (int) grooveHits.size());
+    int g = 0;
     int pos = 0;
+    auto playGrooveUntil = [&] (int until)
+    {
+        for (; g < numGrooveHits && grooveHits[(size_t) g].offset < until; ++g)
+        {
+            const auto& h = grooveHits[(size_t) g];
+            if (h.offset > pos)
+            {
+                engine.render (L + pos, R + pos, h.offset - pos);
+                pos = h.offset;
+            }
+            engine.noteOn (h.note, h.velocity);
+        }
+    };
     for (const auto meta : midi)
     {
         const auto msg = meta.getMessage();
         const int when = juce::jlimit (0, numSamples, meta.samplePosition);
+        playGrooveUntil (when + 1);
         if (when > pos)
         {
             engine.render (L + pos, R + pos, when - pos);
@@ -149,6 +225,7 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             engine.noteOn (msg.getNoteNumber(), msg.getFloatVelocity());
         }
     }
+    playGrooveUntil (numSamples);
     if (pos < numSamples)
         engine.render (L + pos, R + pos, numSamples - pos);
 
@@ -178,6 +255,24 @@ void PercForgeProcessor::timerCallback()
         if (auto* p = apvts.getParameter (paramId (pad, perc::fieldIndex ("note"))))
             p->setValueNotifyingHost (p->convertTo0to1 ((float) note));
     }
+
+    // grooves the audio thread no longer plays (or is about to) can go
+    {
+        const auto* playing = groovePlayer.nowPlaying();
+        const auto* wanted = groovePlayer.requested();
+        grooveKeep.erase (std::remove_if (grooveKeep.begin(), grooveKeep.end(),
+                                          [&] (const auto& sq) { return sq.get() != playing && sq.get() != wanted; }),
+                          grooveKeep.end());
+    }
+
+    // a real kit finished loading in the background: put it onto the pads
+    std::unique_ptr<LoadedKit> kit;
+    {
+        const juce::ScopedLock sl (kitLock);
+        kit = std::move (pendingKit);
+    }
+    if (kit != nullptr)
+        applyKit (*kit);
 
     // free replaced sample sets once no voice can still be playing them
     const auto now = juce::Time::getMillisecondCounter();
@@ -231,7 +326,7 @@ void PercForgeProcessor::setCurrentProgram (int index)
             if (auto* p = apvts.getParameter (paramId (pad, f)))
                 p->setValueNotifyingHost (p->convertTo0to1 (perc::getField (prm, f)));
         }
-        setPadName (pad, perc::kits()[(size_t) index].slots[pad].sound);
+        setPadName (pad, perc::kitPadName (index, pad));
     }
 
     // each kit brings its own room
@@ -306,6 +401,11 @@ void PercForgeProcessor::pastePad (int pad)
 
 std::shared_ptr<const perc::Sample> PercForgeProcessor::loadFile (const juce::File& f, juce::String& error)
 {
+    return loadMono (f, 30.0, error);   // 30 s cap per file
+}
+
+std::shared_ptr<perc::Sample> PercForgeProcessor::loadMono (const juce::File& f, double maxSeconds, juce::String& error)
+{
     std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (f));
     if (reader == nullptr)
     {
@@ -313,7 +413,7 @@ std::shared_ptr<const perc::Sample> PercForgeProcessor::loadFile (const juce::Fi
         return nullptr;
     }
 
-    const auto maxSamples = (juce::int64) (reader->sampleRate * 30.0);   // 30 s cap per file
+    const auto maxSamples = (juce::int64) (reader->sampleRate * maxSeconds);
     const int length = (int) juce::jmin (reader->lengthInSamples, maxSamples);
     if (length <= 1)
     {
@@ -328,6 +428,21 @@ std::shared_ptr<const perc::Sample> PercForgeProcessor::loadFile (const juce::Fi
     auto s = std::make_shared<perc::Sample>();
     s->sampleRate = reader->sampleRate;
     s->data.resize ((size_t) length);
+    if (channels == 2)   // keep the stereo image (cymbals and overheads): mid + side
+    {
+        s->side.resize ((size_t) length);
+        bool anySide = false;
+        for (int i = 0; i < length; ++i)
+        {
+            const float l = buf.getSample (0, i), r = buf.getSample (1, i);
+            s->data[(size_t) i] = 0.5f * (l + r);
+            s->side[(size_t) i] = 0.5f * (l - r);
+            anySide = anySide || std::abs (l - r) > 1.0e-5f;
+        }
+        if (! anySide)
+            s->side.clear();   // a mono file saved as stereo
+        return s;
+    }
     for (int i = 0; i < length; ++i)
     {
         float sum = 0.0f;
@@ -338,15 +453,488 @@ std::shared_ptr<const perc::Sample> PercForgeProcessor::loadFile (const juce::Fi
     return s;
 }
 
+std::shared_ptr<perc::Sample> PercForgeProcessor::loadMics (const juce::String& micFiles, double maxSeconds, juce::String& error)
+{
+    static const char* groups[3] { "close", "oh", "room" };
+    auto s = std::make_shared<perc::Sample>();
+    s->multiMic = true;
+    size_t len = 0;
+    for (const auto& item : juce::StringArray::fromTokens (micFiles, ";", ""))
+    {
+        const auto grp = item.upToFirstOccurrenceOf ("=", false, false);
+        for (int m = 0; m < 3; ++m)
+            if (grp == groups[m])
+                if (auto one = loadMono (juce::File (item.fromFirstOccurrenceOf ("=", false, false)), maxSeconds, error))
+                {
+                    s->sampleRate = one->sampleRate;
+                    s->mics[(size_t) m].data = std::move (one->data);
+                    s->mics[(size_t) m].side = std::move (one->side);
+                    len = std::max (len, s->mics[(size_t) m].data.size());
+                }
+    }
+    if (len < 2)
+        return nullptr;
+    for (auto& m : s->mics)   // all the same length, so the voice reads them with one position
+        if (! m.data.empty())
+        {
+            m.data.resize (len, 0.0f);
+            if (! m.side.empty()) m.side.resize (len, 0.0f);
+        }
+    return s;
+}
+
 juce::String PercForgeProcessor::addSamples (int pad, int bucket, const juce::Array<juce::File>& files)
 {
     juce::String error;
     auto& b = sampleModel[(size_t) pad][(size_t) bucket];
     for (const auto& f : files)
         if (auto s = loadFile (f, error))
-            b.push_back ({ f, s });
+            b.push_back ({ f, s, -1, -1, -1.0f, 0.0f, {} });
     publishSamples (pad);
     return error.trim();
+}
+
+// One slice of a take, with a short fade at the end so it never clicks when cut before the tail is gone
+static std::shared_ptr<const perc::Sample> makeSlice (const perc::Sample& take, int start, int end, float vel, float span)
+{
+    start = juce::jlimit (0, (int) take.data.size(), start);
+    end = juce::jlimit (start, (int) take.data.size(), end);
+    auto s = std::make_shared<perc::Sample>();
+    s->sampleRate = take.sampleRate;
+    s->data.assign (take.data.begin() + start, take.data.begin() + end);
+    if (! take.side.empty())
+        s->side.assign (take.side.begin() + start, take.side.begin() + end);
+    const int fade = juce::jmin ((int) s->data.size() / 4, (int) (take.sampleRate * 0.012));
+    for (int i = 0; i < fade; ++i)
+    {
+        const float g = (float) i / (float) fade;
+        s->data[s->data.size() - 1 - (size_t) i] *= g;
+        if (! s->side.empty())
+            s->side[s->side.size() - 1 - (size_t) i] *= g;
+    }
+    s->recVel = vel;
+    s->spanDb = span;
+    return s;
+}
+
+juce::String PercForgeProcessor::importTake (int pad, const juce::File& file)
+{
+    juce::String error;
+    auto take = loadMono (file, 600.0, error);   // takes can be long: up to 10 minutes
+    if (take == nullptr)
+        return error.trim();
+
+    const auto hits = perc::multihit::detect (take->data.data(), (int) take->data.size(), take->sampleRate);
+    if (hits.empty())
+        return file.getFileName() + ": no hits found. Is it one drum, hit several times with a little space between hits?";
+
+    const float span = perc::multihit::spanDb (hits);
+    auto& model = sampleModel[(size_t) pad];
+    for (auto& b : model) b.clear();
+    int perBucket[perc::kNumBuckets] {};
+    for (const auto& h : hits)
+    {
+        const int b = perc::bucketForVelocity ((float) h.velocity / 127.0f);
+        ++perBucket[b];
+        model[(size_t) b].push_back ({ file, makeSlice (*take, h.start, h.end, (float) h.velocity, span),
+                                       h.start, h.end, (float) h.velocity, span, {} });
+    }
+    publishSamples (pad);
+
+    playSamplesAsRecorded (pad);
+    setPadName (pad, file.getFileNameWithoutExtension());
+
+    juce::String msg;
+    msg << "Imported " << (int) hits.size() << " hits from " << file.getFileName() << ":";
+    for (int b = 0; b < perc::kNumBuckets; ++b)
+        msg << " " << perc::bucketName (b) << " " << perBucket[b] << (b < perc::kNumBuckets - 1 ? "," : "");
+    return msg;
+}
+
+// play the recording as it is: no synth layer, no colouring, gentle extra velocity response
+// (the hits already carry their own dynamics)
+void PercForgeProcessor::playSamplesAsRecorded (int pad)
+{
+    for (auto [id, v] : { std::pair<const char*, float> { "synthLevel", 0.0f }, { "sampleLevel", 1.0f }, { "velSens", 0.2f },
+                          { "sampleStart", 0.0f }, { "sampleLength", 10000.0f }, { "reverse", 0.0f }, { "sampleTune", 0.0f },
+                          { "resMix", 0.0f }, { "fold", 0.0f }, { "crush", 0.0f }, { "drive", 0.0f }, { "lfoAmp", 0.0f },
+                          { "lfoPitch", 0.0f }, { "repeats", 0.0f }, { "chaos", 0.0f }, { "attack", 0.0f } })
+        if (auto* p = apvts.getParameter (paramId (pad, perc::fieldIndex (id))))
+            p->setValueNotifyingHost (p->convertTo0to1 (v));
+}
+
+// ------------------------------------------------------------------ real kits (downloaded on request)
+
+namespace
+{
+    struct JobThread : juce::Thread
+    {
+        explicit JobThread (std::function<void (juce::Thread&)> w) : juce::Thread ("PercForge kit"), work (std::move (w)) {}
+        void run() override { work (*this); }
+        std::function<void (juce::Thread&)> work;
+    };
+}
+
+void PercForgeProcessor::setKitStatus (realkits::Stage stage, const juce::String& message)
+{
+    const juce::ScopedLock sl (kitLock);
+    kitMessage = message;
+    kitStage.store (stage);
+}
+
+void PercForgeProcessor::startKitJob (std::function<void (juce::Thread&)> work)
+{
+    if (isKitBusy())
+        return;
+    if (kitJob != nullptr)
+        kitJob->stopThread (1000);
+    kitProgress.store (0.0f);
+    kitJob = std::make_unique<JobThread> (std::move (work));
+    kitJob->startThread();
+}
+
+// Downloads and unpacks one pack (worker thread). True when it is installed.
+bool PercForgeProcessor::installPack (juce::Thread& t, const juce::String& packId)
+{
+    if (realkits::isInstalled (packId))
+        return true;
+    const auto* info = realkits::findPack (packId);
+    const juce::String name = info != nullptr ? info->name : packId;
+    const auto base = realkits::kitsFolder();
+    base.createDirectory();
+    const auto zip = base.getChildFile (packId + ".zip.part");
+    zip.deleteFile();
+    setKitStatus (realkits::Stage::downloading, "Downloading " + name + "...");
+    kitProgress.store (0.0f);
+    {
+        auto in = juce::URL (realkits::urlFor (packId)).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                                                                               .withConnectionTimeoutMs (20000)
+                                                                               .withNumRedirectsToFollow (10));
+        if (in == nullptr)
+        {
+            setKitStatus (realkits::Stage::failed, "Could not reach GitHub to download " + name + ". Check the internet connection.");
+            return false;
+        }
+        juce::FileOutputStream out (zip);
+        if (! out.openedOk())
+        {
+            setKitStatus (realkits::Stage::failed, "Could not write to " + base.getFullPathName());
+            return false;
+        }
+        const auto total = in->getTotalLength();
+        juce::HeapBlock<char> buf (1 << 16);
+        juce::int64 got = 0;
+        while (! in->isExhausted())
+        {
+            if (t.threadShouldExit()) { out.flush(); zip.deleteFile(); return false; }
+            const int n = in->read (buf.get(), 1 << 16);
+            if (n <= 0) break;
+            out.write (buf.get(), (size_t) n);
+            got += n;
+            kitProgress.store (total > 0 ? (float) got / (float) total : 0.0f);
+        }
+        out.flush();
+        if (got == 0 || (total > 0 && got < total))
+        {
+            zip.deleteFile();
+            setKitStatus (realkits::Stage::failed, "The download of " + name + " stopped early. Try again.");
+            return false;
+        }
+    }
+    setKitStatus (realkits::Stage::unpacking, "Unpacking " + name + "...");
+    const auto tmp = base.getChildFile (packId + ".unpack");
+    tmp.deleteRecursively();
+    {
+        juce::ZipFile z (zip);
+        if (z.getNumEntries() == 0 || z.uncompressTo (tmp).failed())
+        {
+            zip.deleteFile();
+            setKitStatus (realkits::Stage::failed, "The download of " + name + " was damaged. Try again.");
+            return false;
+        }
+    }
+    zip.deleteFile();
+    auto root = tmp;   // the zip may hold one top folder
+    if (! root.getChildFile ("pack.json").existsAsFile())
+        for (const auto& f : tmp.findChildFiles (juce::File::findDirectories, false))
+            if (f.getChildFile ("pack.json").existsAsFile()) { root = f; break; }
+    const auto dir = realkits::folderFor (packId);
+    dir.deleteRecursively();
+    if (! root.moveFileTo (dir))
+    {
+        setKitStatus (realkits::Stage::failed, "Could not install " + name + " into " + dir.getFullPathName());
+        return false;
+    }
+    tmp.deleteRecursively();
+    return true;
+}
+
+namespace
+{
+    // a piece missing a zone plays its nearest one (a tom without rim hits plays its centre hits)
+    juce::String zoneFallback (const juce::String& zone)
+    {
+        if (zone == "rim" || zone == "choke" || zone == "edge") return "main";
+        if (zone == "half")   return "open";
+        if (zone == "splash") return "pedal";
+        return {};
+    }
+    // hits kept per zone: all short ones; long cymbal tails are big in memory, so fewer
+    int maxHits (const juce::String& kind, const juce::String& zone)
+    {
+        const bool longTail = kind == "crash" || kind == "china" || kind == "ride" || kind == "splash"
+                              || (kind == "hihat" && (zone == "open" || zone == "half" || zone == "splash"));
+        return longTail ? 16 : 32;
+    }
+}
+
+void PercForgeProcessor::buildKit (const realkits::KitChoice& choice, juce::uint32 slotMask)
+{
+    if (isKitBusy())
+        return;
+    for (int s = 0; s < realkits::kNumSlots; ++s)
+        if ((slotMask >> s) & 1u)
+            kitChoice[(size_t) s] = choice[(size_t) s];
+    const bool full = fullKit;
+    startKitJob ([this, choice, slotMask, full] (juce::Thread& t)
+    {
+        // 1. download the packs that are needed and not here yet
+        // Full: the pack's separate-mics edition where there is one
+        auto folderPack = [full] (const juce::String& id)
+        {
+            const auto* info = realkits::findPack (id);
+            return full && info != nullptr && info->fullSizeMB > 0 ? id + "-full" : id;
+        };
+        juce::StringArray packs;
+        for (int s = 0; s < realkits::kNumSlots; ++s)
+            if (((slotMask >> s) & 1u) && choice[(size_t) s].isNotEmpty())
+                packs.addIfNotAlreadyThere (folderPack (choice[(size_t) s].upToFirstOccurrenceOf ("/", false, false)));
+        for (const auto& id : packs)
+            if (! installPack (t, id))
+                return;
+
+        // 2. decode the hits of each chosen piece
+        auto kit = std::make_unique<LoadedKit>();
+        std::map<juce::String, juce::var> packJson;
+        for (const auto& id : packs)
+            packJson[id] = juce::JSON::parse (realkits::folderFor (id).getChildFile ("pack.json"));
+
+        struct Job { int pad; int slot; juce::String kind; juce::String name; juce::File dir; const juce::Array<juce::var>* hits; int keep; };
+        std::vector<Job> jobs;
+        int total = 0;
+        for (int s = 0; s < realkits::kNumSlots; ++s)
+        {
+            if (! ((slotMask >> s) & 1u))
+                continue;
+            const auto& slot = realkits::slots()[(size_t) s];
+            const auto& ref = choice[(size_t) s];
+            const juce::var* piece = nullptr;
+            const auto packId = folderPack (ref.upToFirstOccurrenceOf ("/", false, false));
+            const auto pieceId = ref.fromFirstOccurrenceOf ("/", false, false);
+            if (ref.isNotEmpty())
+                if (const auto* list = packJson[packId]["pieces"].getArray())
+                    for (const auto& pc : *list)
+                        if (pc["id"].toString() == pieceId) { piece = &pc; break; }
+            for (const auto& zp : slot.zones)
+            {
+                const juce::Array<juce::var>* hits = nullptr;
+                juce::String zone (zp.zone);
+                if (piece != nullptr)
+                {
+                    hits = (*piece)["zones"][juce::Identifier (zone)].getArray();
+                    if (hits == nullptr && zoneFallback (zone).isNotEmpty())
+                        hits = (*piece)["zones"][juce::Identifier (zoneFallback (zone))].getArray();
+                }
+                if (hits == nullptr || hits->isEmpty())
+                {
+                    kit->pads.push_back ({ zp.pad, {}, {}, true });   // back to PercForge's own sound
+                    continue;
+                }
+                const auto kind = (*piece)["kind"].toString();
+                auto name = (*piece)["name"].toString();
+                if (zone != "main") name << " " << zone;
+                const int keep = juce::jmin (hits->size(), maxHits (kind, zone));
+                jobs.push_back ({ zp.pad, s, kind, name, realkits::folderFor (packId), hits, keep });
+                total += keep;
+            }
+        }
+
+        setKitStatus (realkits::Stage::loading, "Loading the kit...");
+        int done = 0;
+        juce::String error;
+        std::map<juce::String, std::shared_ptr<perc::Sample>> cache;   // the kick's two pads share hits
+        std::array<std::set<perc::Sample*>, realkits::kNumSlots> slotHits;
+        std::array<juce::String, realkits::kNumSlots> slotKind;
+        for (const auto& j : jobs)
+        {
+            slotKind[(size_t) j.slot] = j.kind;
+            LoadedKit::Pad pad { j.pad, j.name, {}, false };
+            const int n = j.hits->size();
+            for (int i = 0; i < j.keep; ++i)
+            {
+                if (t.threadShouldExit())
+                    return;
+                // spread the kept hits over the whole velocity range (pack.json lists them soft to hard)
+                const auto& h = j.hits->getReference (j.keep > 1 ? juce::roundToInt ((double) i * (n - 1) / (j.keep - 1)) : n - 1);
+                const float vel = (float) (int) h["vel"];
+                juce::File file;
+                juce::String micFiles;
+                if (auto* files = h["files"].getDynamicObject())   // Full pack: one file per mic group
+                {
+                    for (const auto& kv : files->getProperties())
+                        micFiles << (micFiles.isEmpty() ? "" : ";") << kv.name.toString() << "=" << j.dir.getChildFile (kv.value.toString()).getFullPathName();
+                    file = juce::File (micFiles.fromFirstOccurrenceOf ("=", false, false).upToFirstOccurrenceOf (";", false, false));
+                }
+                else
+                    file = j.dir.getChildFile (h["file"].toString());
+                auto& hit = cache[file.getFullPathName()];   // a hit has one velocity, so pads can share it
+                if (hit == nullptr)
+                    if ((hit = micFiles.isNotEmpty() ? loadMics (micFiles, 20.0, error) : loadMono (file, 20.0, error)) != nullptr)
+                    {
+                        hit->recVel = vel;
+                        hit->spanDb = 18.0f;   // nudges the level between recorded velocity layers
+                    }
+                kitProgress.store ((float) ++done / (float) juce::jmax (1, total));
+                if (hit != nullptr)
+                {
+                    pad.hits.push_back ({ file, hit, -1, -1, vel, 18.0f, micFiles });
+                    slotHits[(size_t) j.slot].insert (hit.get());
+                }
+            }
+            kit->pads.push_back (std::move (pad));
+        }
+
+        // Packs were recorded at different levels: bring each piece's hardest hit to a level that suits its kind,
+        // so pieces from different packs sit together in one kit (the hits keep their own dynamics)
+        std::set<perc::Sample*> scaled;   // the same piece can sit in two slots: scale its hits once
+        for (int s = 0; s < realkits::kNumSlots; ++s)
+        {
+            float peak = 0.0f;
+            for (auto* h : slotHits[(size_t) s])
+            {
+                if (! h->multiMic)
+                    for (size_t i = 0; i < h->data.size(); ++i)
+                        peak = std::max (peak, std::abs (h->data[i]) + (h->side.empty() ? 0.0f : std::abs (h->side[i])));
+                else   // all mics at their default level, as they play
+                    for (size_t i = 0; i < h->length(); ++i)
+                    {
+                        float m = 0.0f, sd = 0.0f;
+                        for (const auto& mic : h->mics)
+                        {
+                            if (mic.data.empty()) continue;
+                            m += mic.data[i];
+                            if (! mic.side.empty()) sd += mic.side[i];
+                        }
+                        peak = std::max (peak, std::abs (m) + std::abs (sd));
+                    }
+            }
+            if (peak <= 1.0e-6f)
+                continue;
+            const float gain = juce::Decibels::decibelsToGain (realkits::targetPeakDb (slotKind[(size_t) s])) / peak;
+            for (auto* h : slotHits[(size_t) s])
+            {
+                if (! scaled.insert (h).second)
+                    continue;
+                for (auto& x : h->data) x *= gain;
+                for (auto& x : h->side) x *= gain;
+                for (auto& mic : h->mics)
+                {
+                    for (auto& x : mic.data) x *= gain;
+                    for (auto& x : mic.side) x *= gain;
+                }
+            }
+        }
+        int padCount = 0;
+        for (const auto& p : kit->pads) padCount += p.hits.empty() ? 0 : 1;
+        {
+            const juce::ScopedLock sl (kitLock);
+            pendingKit = std::move (kit);
+        }
+        setKitStatus (realkits::Stage::done, "Kit ready: real drums on " + juce::String (padCount) + " pads"
+                                             + (error.isNotEmpty() ? " (some files could not be read)" : ""));
+    });
+}
+
+void PercForgeProcessor::loadKitFolder (const juce::File& dir)
+{
+    startKitJob ([this, dir] (juce::Thread& t) { loadKitInto (t, dir); });
+}
+
+// decodes every hit listed in kit.json (worker thread); the timer then puts the kit onto the pads
+void PercForgeProcessor::loadKitInto (juce::Thread& t, const juce::File& dir)
+{
+    const auto json = juce::JSON::parse (dir.getChildFile ("kit.json"));
+    const auto* pads = json["pads"].getArray();
+    if (pads == nullptr)
+    {
+        setKitStatus (realkits::Stage::failed, "No kit.json in " + dir.getFullPathName());
+        return;
+    }
+    auto kit = std::make_unique<LoadedKit>();
+    kit->name = json["name"].toString();
+    setKitStatus (realkits::Stage::loading, "Loading " + kit->name + "...");
+    int total = 0, done = 0;
+    for (const auto& p : *pads)
+        if (const auto* hits = p["hits"].getArray()) total += hits->size();
+    juce::String error;
+    std::map<juce::String, std::shared_ptr<perc::Sample>> cache;   // pads can share hits (Kick 2 = Kick)
+    for (const auto& p : *pads)
+    {
+        LoadedKit::Pad pad;
+        pad.pad = (int) p["pad"];
+        pad.name = p["name"].toString();
+        if (! juce::isPositiveAndBelow (pad.pad, perc::kNumPads))
+            continue;
+        if (const auto* hits = p["hits"].getArray())
+            for (const auto& h : *hits)
+            {
+                if (t.threadShouldExit())
+                    return;
+                const auto file = dir.getChildFile (h["file"].toString());
+                auto& s = cache[file.getFullPathName()];
+                if (s == nullptr)
+                    s = loadMono (file, 30.0, error);
+                kitProgress.store ((float) ++done / (float) juce::jmax (1, total));
+                if (s == nullptr)
+                    continue;
+                const float vel = (float) (int) h["vel"];
+                auto hit = std::make_shared<perc::Sample> (*s);   // each pad's copy knows its velocity
+                hit->recVel = vel;
+                hit->spanDb = 18.0f;   // nudges the level between recorded velocity layers
+                pad.hits.push_back ({ file, hit, -1, -1, vel, 18.0f, {} });
+            }
+        if (! pad.hits.empty())
+            kit->pads.push_back (std::move (pad));
+    }
+    const auto name = kit->name;
+    const int padCount = (int) kit->pads.size();
+    {
+        const juce::ScopedLock sl (kitLock);
+        pendingKit = std::move (kit);
+    }
+    setKitStatus (realkits::Stage::done, "Loaded " + name + " onto " + juce::String (padCount) + " pads"
+                                         + (error.isNotEmpty() ? " (some files could not be read)" : ""));
+}
+
+void PercForgeProcessor::applyKit (LoadedKit& kit)
+{
+    for (auto& p : kit.pads)
+    {
+        auto& model = sampleModel[(size_t) p.pad];
+        for (auto& b : model) b.clear();
+        if (p.restore)   // no piece for this pad: PercForge's generated sound of the current kit
+        {
+            publishSamples (p.pad);
+            applyPad (p.pad, perc::kitPad (currentKit, p.pad), false);
+            setPadName (p.pad, perc::kitPadName (currentKit, p.pad));
+            continue;
+        }
+        for (auto& h : p.hits)
+            model[(size_t) perc::bucketForVelocity (h.vel / 127.0f)].push_back (h);
+        publishSamples (p.pad);
+        playSamplesAsRecorded (p.pad);
+        setPadName (p.pad, p.name);
+    }
 }
 
 void PercForgeProcessor::clearBucket (int pad, int bucket)
@@ -359,7 +947,8 @@ juce::StringArray PercForgeProcessor::getBucketFileNames (int pad, int bucket) c
 {
     juce::StringArray names;
     for (const auto& s : sampleModel[(size_t) pad][(size_t) bucket])
-        names.add (s.file.getFileNameWithoutExtension());
+        names.add (s.start >= 0 ? "hit v" + juce::String ((int) s.vel) + "  " + s.file.getFileNameWithoutExtension()
+                                : s.file.getFileNameWithoutExtension());
     return names;
 }
 
@@ -399,9 +988,29 @@ void PercForgeProcessor::getStateInformation (juce::MemoryBlock& destData)
                 e.setProperty ("pad", pad, nullptr);
                 e.setProperty ("bucket", b, nullptr);
                 e.setProperty ("path", s.file.getFullPathName(), nullptr);
+                if (s.start >= 0)   // a hit cut from a take: remember where, the file is re-cut on load
+                {
+                    e.setProperty ("start", s.start, nullptr);
+                    e.setProperty ("end", s.end, nullptr);
+                }
+                if (s.micFiles.isNotEmpty())   // Full pack hit: its mic files
+                    e.setProperty ("mics", s.micFiles, nullptr);
+                if (s.vel > 0.0f)   // the velocity it was played at (takes and real kits)
+                {
+                    e.setProperty ("vel", s.vel, nullptr);
+                    e.setProperty ("span", s.span, nullptr);
+                }
                 samples.appendChild (e, nullptr);
             }
     state.appendChild (samples, nullptr);
+
+    state.removeChild (state.getChildWithName ("KIT"), nullptr);
+    juce::ValueTree kitTree ("KIT");   // the kit builder's choices (the samples themselves are in SAMPLES)
+    kitTree.setProperty ("full", fullKit, nullptr);
+    for (int s = 0; s < realkits::kNumSlots; ++s)
+        if (kitChoice[(size_t) s].isNotEmpty())
+            kitTree.setProperty ("s" + juce::String (s), kitChoice[(size_t) s], nullptr);
+    state.appendChild (kitTree, nullptr);
 
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
@@ -416,6 +1025,11 @@ void PercForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
     auto tree = juce::ValueTree::fromXml (*xml);
     const auto samples = tree.getChildWithName ("SAMPLES").createCopy();
     tree.removeChild (tree.getChildWithName ("SAMPLES"), nullptr);
+    const auto kitTree = tree.getChildWithName ("KIT").createCopy();
+    tree.removeChild (tree.getChildWithName ("KIT"), nullptr);
+    for (int s = 0; s < realkits::kNumSlots; ++s)
+        kitChoice[(size_t) s] = kitTree.getProperty ("s" + juce::String (s)).toString();
+    fullKit = (bool) kitTree.getProperty ("full", false);
     apvts.replaceState (tree);
 
     for (auto& pad : sampleModel)
@@ -423,14 +1037,42 @@ void PercForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
             b.clear();
 
     juce::String ignored;
+    std::map<juce::String, std::shared_ptr<perc::Sample>> takes;   // each take file is read once
+    std::map<juce::String, std::shared_ptr<perc::Sample>> kitHits;
     for (const auto& e : samples)
     {
         const int pad = e.getProperty ("pad");
         const int b = e.getProperty ("bucket");
         const juce::File f (e.getProperty ("path").toString());
-        if (juce::isPositiveAndBelow (pad, perc::kNumPads) && juce::isPositiveAndBelow (b, perc::kNumBuckets) && f.existsAsFile())
-            if (auto s = loadFile (f, ignored))
-                sampleModel[(size_t) pad][(size_t) b].push_back ({ f, s });
+        if (! (juce::isPositiveAndBelow (pad, perc::kNumPads) && juce::isPositiveAndBelow (b, perc::kNumBuckets) && f.existsAsFile()))
+            continue;
+        if (e.hasProperty ("start"))
+        {
+            auto& take = takes[f.getFullPathName()];
+            if (take == nullptr)
+                take = loadMono (f, 600.0, ignored);
+            if (take == nullptr)
+                continue;
+            const int start = e.getProperty ("start"), end = e.getProperty ("end");
+            const float vel = e.getProperty ("vel"), span = e.getProperty ("span");
+            sampleModel[(size_t) pad][(size_t) b].push_back ({ f, makeSlice (*take, start, end, vel, span), start, end, vel, span, {} });
+        }
+        else if (e.hasProperty ("vel"))   // a hit of a real kit: knows its velocity
+        {
+            const float vel = e.getProperty ("vel"), span = e.getProperty ("span");
+            const auto micFiles = e.getProperty ("mics").toString();
+            auto& s = kitHits[f.getFullPathName()];   // pads can share a hit (both kick pedals)
+            if (s == nullptr)
+                if ((s = micFiles.isNotEmpty() ? loadMics (micFiles, 30.0, ignored) : loadMono (f, 30.0, ignored)) != nullptr)
+                {
+                    s->recVel = vel;
+                    s->spanDb = span;
+                }
+            if (s != nullptr)
+                sampleModel[(size_t) pad][(size_t) b].push_back ({ f, s, -1, -1, vel, span, micFiles });
+        }
+        else if (auto s = loadFile (f, ignored))
+            sampleModel[(size_t) pad][(size_t) b].push_back ({ f, s, -1, -1, -1.0f, 0.0f, {} });
     }
     for (int pad = 0; pad < perc::kNumPads; ++pad)
         publishSamples (pad);
