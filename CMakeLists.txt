@@ -12,6 +12,7 @@ option(PLUGINS_INSTALL_AFTER_BUILD "Copy built plugins into the system plugin fo
 option(BUILD_VOXCHAIN  "Build VoxChain (vocal chain)"        ON)
 option(BUILD_PERCFORGE "Build PercForge (drum synth)"        ON)
 option(BUILD_PEDALFORGE "Build PedalForge (guitar pedals)"   ON)
+option(BUILD_MASTERFORGE "Build MasterForge (mastering suite)" ON)
 
 # JUCE once, for all plugins
 include(FetchContent)
@@ -31,4 +32,7 @@ if(BUILD_PERCFORGE)
 endif()
 if(BUILD_PEDALFORGE)
     add_subdirectory(PedalForge)
+endif()
+if(BUILD_MASTERFORGE)
+    add_subdirectory(MasterForge)
 endif()

@@ -16,6 +16,14 @@ jobs:
       - name: Run tests (no JUCE needed)
         run: PedalForge/tests/run.sh --full
 
+  masterforge-tests:
+    name: MasterForge engine tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run tests (no JUCE needed)
+        run: MasterForge/tests/run.sh --full && MasterForge/tests/run.sh --render
+
   build:
     name: ${{ matrix.name }}
     strategy:
@@ -65,7 +73,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          for p in VoxChain PercForge PedalForge; do
+          for p in VoxChain PercForge PedalForge MasterForge; do
             art="build/$p/${p}_artefacts/Release"
             [[ -d "$art/VST3" ]] && cp -r "$art/VST3/"*.vst3 dist/
             [[ -d "$art/LV2" ]] && cp -r "$art/LV2/"*.lv2 dist/
@@ -99,8 +107,8 @@ jobs:
   release:
     name: Publish release
     # publishes whatever platforms built: a failing macOS build must not hold back Windows and Linux
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.engine-tests.result == 'success' }}
-    needs: [engine-tests, build]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.engine-tests.result == 'success' && needs.masterforge-tests.result == 'success' }}
+    needs: [engine-tests, masterforge-tests, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write

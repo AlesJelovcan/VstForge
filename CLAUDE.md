@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Three JUCE audio plugins plus REAPER scripts, in one repo. The owner uses Linux + REAPER, builds locally,
+Four JUCE audio plugins plus REAPER scripts, in one repo. The owner uses Linux + REAPER, builds locally,
 and shares Windows builds made by GitHub Actions. Keep explanations to the user short; give exact commands.
 
 ## Layout
@@ -32,15 +32,21 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
     hosting (one per FX Loop slot), amp presets, tuner settings.
   - `PluginEditor.*`: the pedalboard UI (library panel, drag and drop, tuner screen).
   - `tests/`: engine tests (g++ only), `tests/reference/reverb_v1` = previous reverb for A/B measurements.
+- `MasterForge/Source`: `MasterParams.h` (parameter table `kSpecs` + enum `P`, presets; plain C++), `MasterEngine.h`
+  (EQ, 3-band LR4 dynamics + width, 4x oversampled saturation/air, true-peak look-ahead limiter, BS.1770 loudness,
+  spectrum feeds; plain C++, real-time safe, constant latency reported to the host), processor, editor.
+  Param ids are stored in sessions: never rename/remove, append at the end of `P`/`kSpecs`.
+  `MasterForge/tests/run.sh` (engine tests, `--full` + sanitizers, `--render [mix.wav]` presets/clicks/aliasing).
 - `reaper/`: `PercForge_Humanizer.jsfx`, `Keep odd/even notes in MIDI selection.lua`.
 
 ## Build / test
 ```
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j$(nproc)    # all plugins (needs network once for JUCE)
-cmake -B build -DBUILD_VOXCHAIN=OFF -DBUILD_PERCFORGE=OFF ...                    # just PedalForge
+cmake -B build -DBUILD_VOXCHAIN=OFF -DBUILD_PERCFORGE=OFF -DBUILD_MASTERFORGE=OFF  # just PedalForge
 PedalForge/tests/run.sh            # quick engine tests (~1 min)
 PedalForge/tests/run.sh --full     # + dimmed-controls scan (~4 min) + ASan
 PedalForge/tests/run.sh --reverb   # reverb metrics new vs reference + before/after renders
+MasterForge/tests/run.sh           # mastering engine tests (~40 s); --full adds sanitizers
 ```
 Show compile errors compactly: `cmake --build build 2>&1 | grep -E "error" -A3 | head -80`.
 Linux build deps are listed in README.md. If JUCE can't be downloaded in a sandbox, the engine tests still run.

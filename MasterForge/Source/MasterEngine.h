@@ -218,8 +218,8 @@ struct HalfBandStage
     static constexpr int kCentre = (kTaps - 1) / 2;
     static constexpr int kHist = 256;   // ring size (power of two, > kTaps)
     static_assert (kTaps < kHist / 2, "ring too small");
-    double h[kTaps] {};
-    int nz[2][kTaps] {}, nzCount[2] {};   // non-zero taps by parity
+    double h[(size_t) kTaps] {};
+    int nz[2][(size_t) kTaps] {}, nzCount[2] {};   // non-zero taps by parity
     double xh[2][kHist] {}; int xp[2] {};   // lower-rate input history
     double vh[2][kHist] {}; int vp[2] {};   // higher-rate history for the down filter
 
@@ -228,10 +228,11 @@ struct HalfBandStage
         auto bessel0 = [] (double x) { double s = 1, t = 1; for (int k = 1; k < 40; ++k) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; } return s; };
         for (int n = 0; n < kTaps; ++n)
         {
-            const double m = n - kCentre, sinc = m == 0 ? 0.5 : std::sin (kPi * m * 0.5) / (kPi * m);
+            const int mi = n - kCentre;
+            const double m = mi, sinc = mi == 0 ? 0.5 : std::sin (kPi * m * 0.5) / (kPi * m);
             const double r = m / (kCentre + 1.0);
-            h[n] = std::abs (sinc) < 1e-12 ? 0.0 : sinc * bessel0 (beta * std::sqrt (std::max (0.0, 1 - r * r))) / bessel0 (beta);
-            if (h[n] != 0.0) nz[n & 1][nzCount[n & 1]++] = n;
+            h[n] = (mi != 0 && (mi & 1) == 0) ? 0.0 : sinc * bessel0 (beta * std::sqrt (std::max (0.0, 1 - r * r))) / bessel0 (beta);
+            if (mi == 0 || (mi & 1) != 0) nz[n & 1][nzCount[n & 1]++] = n;
         }
     }
     void reset() { for (int c = 0; c < 2; ++c) { std::fill (xh[c], xh[c] + kHist, 0.0); std::fill (vh[c], vh[c] + kHist, 0.0); xp[c] = vp[c] = 0; } }
