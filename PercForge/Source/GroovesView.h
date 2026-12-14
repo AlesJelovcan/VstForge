@@ -1,6 +1,6 @@
 #pragma once
 // The Grooves page: pick a folder of MIDI files, every .mid in it (and its subfolders) is listed. Click one to hear it on
-// the kit, see its notes per drum, and drag it into the DAW. The folder is a user setting, not part of the project.
+// the kit, see its notes per drum, and drag it into the DAW ("Drag to track" handle or the picture) or save it as a .mid. The folder is a user setting, not part of the project.
 
 #include "PluginProcessor.h"
 #include "HardwareLook.h"
@@ -36,6 +36,48 @@ inline std::shared_ptr<perc::GrooveSeq> loadGroove (const juce::File& f)
     return seq;
 }
 
+// A button-like handle: press and drag it onto a track in the DAW to drop the selected groove there as a MIDI item
+class GrooveDragHandle : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    std::function<juce::File()> fileToDrag;
+
+    void paint (juce::Graphics& g) override
+    {
+        const bool on = fileToDrag != nullptr && fileToDrag().existsAsFile();
+        auto r = getLocalBounds().toFloat().reduced (1.0f);
+        g.setColour ((on ? Colours::accent2 : Colours::outline).withAlpha (isMouseOver() && on ? 0.55f : 0.3f));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (on ? Colours::accent2 : Colours::outline);
+        g.drawRoundedRectangle (r, 4.0f, 1.2f);
+        // grip dots
+        g.setColour (on ? Colours::text : Colours::dimText);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 2; ++j)
+                g.fillEllipse (r.getX() + 8.0f + 5.0f * (float) j, r.getCentreY() - 6.0f + 5.0f * (float) i, 2.5f, 2.5f);
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.drawText ("Drag to track", r.withTrimmedLeft (22.0f), juce::Justification::centred);
+    }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override  { repaint(); }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragging || e.getDistanceFromDragStart() < 4 || fileToDrag == nullptr)
+            return;
+        const auto f = fileToDrag();
+        if (! f.existsAsFile())
+            return;
+        dragging = true;
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this,
+                                                                   [safe = juce::Component::SafePointer<GrooveDragHandle> (this)]
+                                                                   { if (safe != nullptr) safe->dragging = false; });
+    }
+    juce::MouseCursor getMouseCursor() override { return juce::MouseCursor::DraggingHandCursor; }
+
+private:
+    bool dragging = false;
+};
+
 class GroovesView : public juce::Component, private juce::ListBoxModel
 {
 public:
@@ -48,7 +90,12 @@ public:
         o.osxLibrarySubFolder = "Application Support";
         settings = std::make_unique<juce::PropertiesFile> (o);
 
-        for (auto* b : { &openButton, &playButton, &loopButton, &revealButton })
+        dragHandle.fileToDrag = [this] { return selectedFile(); };
+        dragHandle.setTooltip ("Press here and drag onto a track (or the empty space below the tracks) to put this groove in your song");
+        addAndMakeVisible (dragHandle);
+        saveButton.setTooltip ("Save this groove as a .mid file, e.g. into your project folder. In REAPER: Insert > Media file.");
+        saveButton.onClick = [this] { saveGroove(); };
+        for (auto* b : { &openButton, &playButton, &loopButton, &revealButton, &saveButton })
         {
             if (b != &loopButton) b->getProperties().set ("noLed", true);
             addAndMakeVisible (b);
@@ -99,8 +146,9 @@ public:
     {
         g.setColour (Colours::dimText);
         g.setFont (juce::FontOptions (11.0f));
-        g.drawText (folder.isDirectory() ? folder.getFullPathName() + "   (" + juce::String (files.size()) + " MIDI files)"
-                                         : juce::String ("Choose a folder with MIDI drum grooves (.mid). Subfolders are included."),
+        g.drawText (savedMessage.isNotEmpty() ? savedMessage
+                    : folder.isDirectory() ? folder.getFullPathName() + "   (" + juce::String (files.size()) + " MIDI files)"
+                                           : juce::String ("Choose a folder with MIDI drum grooves (.mid). Subfolders are included."),
                     folderRect, juce::Justification::centredLeft, true);
         drawRoll (g, rollRect);
     }
@@ -120,7 +168,11 @@ public:
         bar.removeFromLeft (6);
         loopButton.setBounds (bar.removeFromLeft (80).reduced (0, 2));
         bar.removeFromLeft (10);
-        autoPlay.setBounds (bar.removeFromLeft (150));
+        autoPlay.setBounds (bar.removeFromLeft (130));
+        bar.removeFromLeft (10);
+        dragHandle.setBounds (bar.removeFromLeft (140).reduced (0, 1));
+        bar.removeFromLeft (6);
+        saveButton.setBounds (bar.removeFromLeft (100).reduced (0, 2));
         filter.setBounds (bar.removeFromRight (260).reduced (0, 2));
         r.removeFromTop (6);
         rollRect = r.removeFromBottom (juce::jmax (180, r.getHeight() * 2 / 5));
@@ -141,6 +193,26 @@ public:
     }
 
 private:
+    void saveGroove()
+    {
+        const auto f = selectedFile();
+        if (! f.existsAsFile()) return;
+        const juce::File start (settings->getValue ("saveFolder", juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName()));
+        chooser = std::make_unique<juce::FileChooser> ("Save groove as MIDI", start.getChildFile (f.getFileName()), "*.mid");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this, f] (const juce::FileChooser& fc)
+                              {
+                                  auto dest = fc.getResult();
+                                  if (dest == juce::File()) return;
+                                  if (! dest.hasFileExtension ("mid;midi")) dest = dest.withFileExtension ("mid");
+                                  settings->setValue ("saveFolder", dest.getParentDirectory().getFullPathName());
+                                  settings->saveIfNeeded();
+                                  savedMessage = f.copyFileTo (dest) ? "Saved " + dest.getFullPathName()
+                                                                     : "Could not save to " + dest.getFullPathName();
+                                  repaint();
+                              });
+    }
+
     void chooseFolder()
     {
         chooser = std::make_unique<juce::FileChooser> ("Folder with MIDI grooves", folder.isDirectory() ? folder : juce::File());
@@ -231,6 +303,8 @@ private:
     }
     void selectedRowsChanged (int row) override
     {
+        savedMessage.clear();
+        dragHandle.repaint();
         const bool wasOn = proc.groovePlayer.nowPlaying() != nullptr;
         select (row);
         if (current != nullptr && (autoPlay.getToggleState() || wasOn))
@@ -253,7 +327,7 @@ private:
         {
             g.setColour (Colours::dimText);
             g.setFont (juce::FontOptions (12.0f));
-            g.drawText ("Click a groove to hear it on this kit. Then drag this picture into your DAW.", area, juce::Justification::centred);
+            g.drawText ("Click a groove to hear it on this kit. Then use \"Drag to track\" (or drag this picture) to put it in your song.", area, juce::Justification::centred);
             return;
         }
         auto r = area.reduced (8);
@@ -261,7 +335,7 @@ private:
         g.setColour (Colours::text);
         g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
         g.drawText (selectedFile().getFileNameWithoutExtension() + "   " + juce::String (current->bpm, 0) + " BPM, "
-                        + juce::String (current->bars) + (current->bars == 1 ? " bar" : " bars") + "     drag me into your DAW",
+                        + juce::String (current->bars) + (current->bars == 1 ? " bar" : " bars") + "     drag this onto a track",
                     head, juce::Justification::centredLeft, true);
         // lanes: the notes used, low (kick) at the bottom
         std::vector<int> notes;
@@ -320,6 +394,9 @@ private:
     std::unique_ptr<juce::PropertiesFile> settings;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TextButton openButton { "Open MIDI folder..." }, revealButton { "Show folder" }, playButton { "Play" }, loopButton { "Loop" };
+    juce::TextButton saveButton { "Save MIDI..." };
+    GrooveDragHandle dragHandle;
+    juce::String savedMessage;
     juce::ToggleButton autoPlay { "Play on click" };
     juce::TextEditor filter;
     juce::ListBox list { "grooves" };

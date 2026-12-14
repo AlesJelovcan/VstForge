@@ -1,7 +1,8 @@
 #pragma once
 // The kit builder page: a starting kit in one click (Jazz, Rock, Metal...), then any piece can be swapped:
 // every slot (kick, snare, hi-hat, toms, cymbals...) lists the recorded pieces of all packs that fit it.
-// Packs not on this computer yet are downloaded when a piece of theirs is picked (the size is shown).
+// Packs not on this computer yet are downloaded when a piece of theirs is picked (the size is shown). The PACKS list
+// at the bottom shows each pack's state (installed, progress with speed, why a download failed) and installs from a zip.
 
 #include "PluginProcessor.h"
 #include "HardwareLook.h"
@@ -38,6 +39,10 @@ public:
                 if (! z.empty()) proc.auditionPad (z.front().pad, 0.8f);
             };
             addAndMakeVisible (row.play);
+            row.note.setColour (juce::Label::textColourId, juce::Colour (0xffff7a5c));
+            row.note.setFont (juce::FontOptions (11.0f));
+            row.note.setInterceptsMouseClicks (false, false);
+            addAndMakeVisible (row.note);
         }
         for (auto* b : { &liteButton, &fullButton })
         {
@@ -59,7 +64,43 @@ public:
             refresh();
         };
         addAndMakeVisible (clearButton);
+
+        for (int i = 0; i < realkits::kNumPacks; ++i)
+        {
+            auto& b = packButtons[(size_t) i];
+            b.getProperties().set ("noLed", true);
+            b.onClick = [this, i] { packButtonClicked (i); };
+            addAndMakeVisible (b);
+        }
+        for (auto* b : { &zipButton, &folderButton, &cancelButton })
+        {
+            b->getProperties().set ("noLed", true);
+            addAndMakeVisible (b);
+        }
+        zipButton.setTooltip ("Install a pack from a PercForge-<name>.zip you already have (no internet needed)");
+        zipButton.onClick = [this] { chooseZip(); };
+        folderButton.setTooltip (realkits::kitsFolder().getFullPathName());
+        folderButton.onClick = [this]
+        {
+            realkits::kitsFolder().createDirectory();
+            realkits::kitsFolder().startAsProcess();
+        };
+        cancelButton.onClick = [this] { proc.cancelKitJob(); };
         refresh();
+    }
+
+    // live download progress (editor timer)
+    void tick()
+    {
+        const auto d = proc.getDownloadInfo();
+        const auto key = d.packId + ":" + juce::String (d.got >> 18) + ":" + juce::String ((int) proc.getKitStage())
+                         + juce::String ((int) proc.isKitBusy());
+        if (key != shownDownload)
+        {
+            shownDownload = key;
+            updatePackButtons();
+            repaint (packsRow);
+        }
     }
 
     // shows the processor's choices (after a session loads, or a build)
@@ -82,6 +123,17 @@ public:
         for (auto& b : recipeButtons) b->setEnabled (! busy);
         for (auto& r : rows) r.box.setEnabled (! busy);
         clearButton.setEnabled (! busy);
+        for (int s = 0; s < realkits::kNumSlots; ++s)
+        {
+            const auto& ref = c[(size_t) s];
+            const auto pack = ref.upToFirstOccurrenceOf ("/", false, false);
+            const auto* info = realkits::findPack (pack);
+            const bool missing = ref.isNotEmpty() && info != nullptr && ! realkits::isInstalled (*info, proc.isFullKit());
+            rows[(size_t) s].note.setText (missing ? (busy ? "waiting for download" : "not downloaded: plays generated")
+                                                   : juce::String(), juce::dontSendNotification);
+        }
+        updatePackButtons();
+        repaint (packsRow);
     }
 
     void paint (juce::Graphics& g) override
@@ -96,8 +148,7 @@ public:
                           "the first time one of its pieces is picked, then it works offline. Shape each drum on the Drum page; "
                           "the group busses are on the Mixer page.",
                           helpRow, juce::Justification::topLeft, 3);
-        g.setFont (juce::FontOptions (11.0f));
-        g.drawFittedText (packsLine(), packsRow, juce::Justification::topLeft, 3);
+        paintPacks (g);
     }
 
     void resized() override
@@ -121,7 +172,16 @@ public:
         }
         r.removeFromTop (4);
         helpRow = r.removeFromTop (46);
-        packsRow = r.removeFromBottom (44);
+        packsRow = r.removeFromBottom (26 + 20 * realkits::kNumPacks + 20);
+        {
+            auto head = packsRow.withHeight (24);
+            head.removeFromLeft (110);
+            zipButton.setBounds (head.removeFromLeft (130).reduced (2, 1));
+            folderButton.setBounds (head.removeFromLeft (130).reduced (2, 1));
+            cancelButton.setBounds (head.removeFromLeft (90).reduced (2, 1));
+            for (int i = 0; i < realkits::kNumPacks; ++i)
+                packButtons[(size_t) i].setBounds (packLine (i).removeFromRight (90).reduced (2, 1));
+        }
         r.removeFromBottom (6);
         const int rowH = juce::jlimit (22, 34, r.getHeight() / realkits::kNumSlots);
         for (auto& row : rows)
@@ -131,6 +191,8 @@ public:
             line.removeFromLeft (8);
             row.play.setBounds (line.removeFromRight (52).reduced (2, 2));
             line.removeFromRight (6);
+            row.note.setBounds (line.removeFromRight (200));
+            line.removeFromRight (4);
             row.box.setBounds (line.reduced (0, 2));
         }
     }
@@ -143,6 +205,7 @@ private:
         juce::Label label;
         juce::ComboBox box;
         juce::TextButton play { "Play" };
+        juce::Label note;   // "not downloaded" when the chosen piece's pack is missing
         std::vector<juce::String> refs;   // item id - 1 -> "pack/piece" ("" = generated)
     };
 
@@ -194,18 +257,146 @@ private:
         refresh();
     }
 
-    juce::String packsLine() const
+    // the pack folder for the edition in use (Full where the pack has it)
+    juce::String folderId (int i) const
     {
-        juce::String t ("Packs: ");
+        const auto& p = realkits::kPacks[i];
+        return juce::String (p.id) + (proc.isFullKit() && p.fullSizeMB > 0 ? "-full" : "");
+    }
+    int packMB (int i) const
+    {
+        const auto& p = realkits::kPacks[i];
+        return proc.isFullKit() && p.fullSizeMB > 0 ? p.fullSizeMB : p.sizeMB;
+    }
+    juce::Rectangle<int> packLine (int i) const
+    {
+        return { packsRow.getX(), packsRow.getY() + 26 + 20 * i, packsRow.getWidth(), 20 };
+    }
+
+    void updatePackButtons()
+    {
+        const bool busy = proc.isKitBusy();
+        for (int i = 0; i < realkits::kNumPacks; ++i)
+        {
+            auto& b = packButtons[(size_t) i];
+            const auto id = folderId (i);
+            const bool installed = realkits::isInstalled (id);
+            b.setButtonText (installed ? "Remove" : proc.getPackError (id).isNotEmpty() ? "Retry" : "Download");
+            b.setTooltip (installed ? "Delete " + realkits::folderFor (id).getFullPathName() + " (download again any time)"
+                                    : "Download " + juce::String (packMB (i)) + " MB from GitHub");
+            b.setEnabled (! busy);
+        }
+        zipButton.setEnabled (! busy);
+        cancelButton.setEnabled (busy);
+    }
+
+    void packButtonClicked (int i)
+    {
+        const auto id = folderId (i);
+        if (realkits::isInstalled (id))
+        {
+            const auto* p = &realkits::kPacks[i];
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Remove pack",
+                                                "Delete " + juce::String (p->name) + " from this computer ("
+                                                    + juce::String (packMB (i)) + " MB)? It can be downloaded again.",
+                                                "Remove", "Keep", this,
+                                                juce::ModalCallbackFunction::create ([this, id] (int r)
+                                                {
+                                                    if (r == 1) { proc.removePack (id); packsChanged(); }
+                                                }));
+            return;
+        }
+        proc.downloadPack (id);
+        refresh();
+    }
+
+    void chooseZip()
+    {
+        zipChooser = std::make_unique<juce::FileChooser> ("PercForge pack (PercForge-<name>.zip)", juce::File(), "*.zip");
+        zipChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                 [this] (const juce::FileChooser& fc)
+                                 {
+                                     const auto f = fc.getResult();
+                                     if (f.existsAsFile()) { proc.installPackFromZip (f); refresh(); }
+                                 });
+    }
+
+    static juce::String mb (juce::int64 bytes) { return juce::String ((double) bytes / 1.0e6, bytes < 10000000 ? 1 : 0); }
+
+    void paintPacks (juce::Graphics& g)
+    {
+        g.setColour (Colours::text);
+        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        g.drawText ("PACKS", packsRow.withHeight (24).withWidth (100), juce::Justification::centredLeft);
+        const auto d = proc.getDownloadInfo();
+        const bool busy = proc.isKitBusy();
         for (int i = 0; i < realkits::kNumPacks; ++i)
         {
             const auto& p = realkits::kPacks[i];
-            const bool full = proc.isFullKit() && p.fullSizeMB > 0;
-            t << p.name << (full ? " Full" : "") << (realkits::isInstalled (p, proc.isFullKit()) ? " (installed)"
-                                                    : " (" + juce::String (full ? p.fullSizeMB : p.sizeMB) + " MB)")
-              << (i < realkits::kNumPacks - 1 ? ",  " : "");
+            const auto id = folderId (i);
+            auto line = packLine (i);
+            line.removeFromRight (96);
+            auto nameArea = line.removeFromLeft (juce::jmin (300, line.getWidth() / 3));
+            g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+            g.setColour (Colours::text);
+            g.drawText (juce::String (p.name) + (id.endsWith ("-full") ? "  FULL" : ""), nameArea.withTrimmedLeft (4),
+                        juce::Justification::centredLeft, true);
+            g.setFont (juce::FontOptions (11.0f));
+            juce::String text;
+            juce::Colour colour = Colours::dimText;
+            const auto err = proc.getPackError (id);
+            if (busy && d.packId == id)
+            {
+                // progress bar behind the text
+                const float frac = d.total > 0 ? (float) d.got / (float) d.total : 0.0f;
+                auto bar = line.reduced (0, 3).toFloat();
+                g.setColour (Colours::outline);
+                g.drawRoundedRectangle (bar, 3.0f, 1.0f);
+                g.setColour (Colours::accent2.withAlpha (0.45f));
+                g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * frac), 3.0f);
+                if (proc.getKitStage() == realkits::Stage::unpacking)
+                    text = "Unpacking...";
+                else if (d.got == 0)
+                    text = "Connecting...";
+                else
+                {
+                    text = "Downloading " + mb (d.got) + (d.total > 0 ? " of " + mb (d.total) : juce::String()) + " MB";
+                    if (d.bytesPerSec > 0.0)
+                    {
+                        text << "   " << juce::String (d.bytesPerSec / 1.0e6, 1) << " MB/s";
+                        if (d.total > d.got)
+                        {
+                            const int secs = (int) ((double) (d.total - d.got) / d.bytesPerSec);
+                            text << "   about " << (secs >= 60 ? juce::String (secs / 60) + " min " : juce::String())
+                                 << juce::String (secs % 60) << " s left";
+                        }
+                    }
+                }
+                colour = Colours::text;
+            }
+            else if (realkits::isInstalled (id))
+            {
+                text = "Installed (" + juce::String (packMB (i)) + " MB)";
+                colour = juce::Colour (0xff8fd18f);
+            }
+            else if (err.isNotEmpty())
+            {
+                text = err;
+                colour = juce::Colour (0xffff7a5c);
+            }
+            else
+                text = "Not downloaded  (" + juce::String (packMB (i)) + " MB)   " + juce::String (p.about);
+            g.setColour (colour);
+            g.drawText (text, line.withTrimmedLeft (6), juce::Justification::centredLeft, true);
         }
-        return t;
+        // the last message, kept until the next one (failures included)
+        const auto stage = proc.getKitStage();
+        if (stage != realkits::Stage::idle)
+        {
+            auto last = packsRow.withTop (packLine (realkits::kNumPacks - 1).getBottom()).withHeight (20);
+            g.setColour (stage == realkits::Stage::failed ? juce::Colour (0xffff7a5c) : Colours::dimText);
+            g.drawText (proc.getKitMessage(), last.withTrimmedLeft (4), juce::Justification::centredLeft, true);
+        }
     }
 
     PercForgeProcessor& proc;
@@ -215,6 +406,10 @@ private:
     juce::Rectangle<int> recipeRow, helpRow, packsRow, editionRow;
     juce::TextButton liteButton { "Lite: premixed, small" }, fullButton { "Full: separate mics (close / OH / room)" };
     bool shownFull = false;
+    std::array<juce::TextButton, (size_t) realkits::kNumPacks> packButtons;
+    juce::TextButton zipButton { "Install from zip..." }, folderButton { "Open kits folder" }, cancelButton { "Cancel" };
+    std::unique_ptr<juce::FileChooser> zipChooser;
+    juce::String shownDownload;
 
 public:
     // after a download finishes, the "(download N MB)" headings are out of date

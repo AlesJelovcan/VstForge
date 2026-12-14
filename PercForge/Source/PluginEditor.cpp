@@ -492,6 +492,8 @@ void PercForgeEditor::timerCallback()
         mixer.tick();
     drumView.tick();
     grooves.tick();
+    if (page == pageBuilder)
+        builder.tick();
 
     // compressor meters
     const float padGr = proc.getPadReduction (selectedPad), glueGr = proc.getGlueReduction();

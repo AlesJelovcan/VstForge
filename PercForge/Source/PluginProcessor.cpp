@@ -593,80 +593,226 @@ void PercForgeProcessor::startKitJob (std::function<void (juce::Thread&)> work)
     kitJob->startThread();
 }
 
+void PercForgeProcessor::packFailed (const juce::String& packId, const juce::String& message)
+{
+    {
+        const juce::ScopedLock sl (kitLock);
+        packErrors[packId] = message;
+        dlPack.clear();
+    }
+    setKitStatus (realkits::Stage::failed, message);
+}
+
+PercForgeProcessor::DownloadInfo PercForgeProcessor::getDownloadInfo() const
+{
+    DownloadInfo d;
+    {
+        const juce::ScopedLock sl (kitLock);
+        d.packId = dlPack;
+    }
+    d.got = dlGot.load();
+    d.total = dlTotal.load();
+    d.bytesPerSec = dlRate.load();
+    return d;
+}
+
+juce::String PercForgeProcessor::getPackError (const juce::String& packId) const
+{
+    const juce::ScopedLock sl (kitLock);
+    const auto it = packErrors.find (packId);
+    return it != packErrors.end() ? it->second : juce::String();
+}
+
+namespace
+{
+    juce::String packDisplayName (const juce::String& packId)
+    {
+        const bool full = packId.endsWith ("-full");
+        const auto* info = realkits::findPack (full ? packId.dropLastCharacters (5) : packId);
+        return (info != nullptr ? juce::String (info->name) : packId) + (full ? " Full" : "");
+    }
+}
+
 // Downloads and unpacks one pack (worker thread). True when it is installed.
 bool PercForgeProcessor::installPack (juce::Thread& t, const juce::String& packId)
 {
     if (realkits::isInstalled (packId))
         return true;
-    const auto* info = realkits::findPack (packId);
-    const juce::String name = info != nullptr ? info->name : packId;
+    const juce::String name = packDisplayName (packId);
     const auto base = realkits::kitsFolder();
-    base.createDirectory();
+    if (! base.createDirectory())
+    {
+        packFailed (packId, "Could not make the kits folder " + base.getFullPathName());
+        return false;
+    }
     const auto zip = base.getChildFile (packId + ".zip.part");
     zip.deleteFile();
-    setKitStatus (realkits::Stage::downloading, "Downloading " + name + "...");
+    {
+        const juce::ScopedLock sl (kitLock);
+        dlPack = packId;
+        packErrors.erase (packId);
+    }
+    dlGot.store (0);
+    dlTotal.store (0);
+    dlRate.store (0.0);
+    setKitStatus (realkits::Stage::downloading, "Connecting to GitHub for " + name + "...");
     kitProgress.store (0.0f);
     {
+        int status = 0;
         auto in = juce::URL (realkits::urlFor (packId)).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                                                                                .withConnectionTimeoutMs (20000)
-                                                                               .withNumRedirectsToFollow (10));
-        if (in == nullptr)
+                                                                               .withNumRedirectsToFollow (10)
+                                                                               .withStatusCode (&status));
+        if (in == nullptr || status >= 400)
         {
-            setKitStatus (realkits::Stage::failed, "Could not reach GitHub to download " + name + ". Check the internet connection.");
+            packFailed (packId, status == 404 ? name + " is not on the download server yet. If you have its zip, use \"Install from zip\"."
+                              : status >= 400 ? "GitHub answered " + juce::String (status) + " for " + name + ". Try again later."
+                                              : "Could not reach GitHub to download " + name + ". Check the internet connection.");
             return false;
         }
         juce::FileOutputStream out (zip);
         if (! out.openedOk())
         {
-            setKitStatus (realkits::Stage::failed, "Could not write to " + base.getFullPathName());
+            packFailed (packId, "Could not write to " + base.getFullPathName());
             return false;
         }
         const auto total = in->getTotalLength();
+        dlTotal.store (juce::jmax ((juce::int64) 0, total));
+        setKitStatus (realkits::Stage::downloading, "Downloading " + name);
         juce::HeapBlock<char> buf (1 << 16);
-        juce::int64 got = 0;
+        juce::int64 got = 0, rateFrom = 0;
+        auto rateTime = juce::Time::getMillisecondCounterHiRes();
         while (! in->isExhausted())
         {
-            if (t.threadShouldExit()) { out.flush(); zip.deleteFile(); return false; }
+            if (t.threadShouldExit())
+            {
+                out.flush();
+                zip.deleteFile();
+                packFailed (packId, "Download of " + name + " cancelled.");
+                return false;
+            }
             const int n = in->read (buf.get(), 1 << 16);
             if (n <= 0) break;
-            out.write (buf.get(), (size_t) n);
+            if (! out.write (buf.get(), (size_t) n))
+            {
+                zip.deleteFile();
+                packFailed (packId, "The disk is full or not writable: " + base.getFullPathName());
+                return false;
+            }
             got += n;
+            dlGot.store (got);
             kitProgress.store (total > 0 ? (float) got / (float) total : 0.0f);
+            const auto now = juce::Time::getMillisecondCounterHiRes();
+            if (now - rateTime > 1000.0)
+            {
+                const double r = (double) (got - rateFrom) * 1000.0 / (now - rateTime);
+                dlRate.store (dlRate.load() > 0.0 ? 0.6 * dlRate.load() + 0.4 * r : r);
+                rateFrom = got;
+                rateTime = now;
+            }
         }
         out.flush();
         if (got == 0 || (total > 0 && got < total))
         {
             zip.deleteFile();
-            setKitStatus (realkits::Stage::failed, "The download of " + name + " stopped early. Try again.");
+            packFailed (packId, "The download of " + name + " stopped at " + juce::String ((double) got / 1.0e6, 1)
+                                    + " MB. Check the connection and try again.");
             return false;
         }
     }
+    const bool ok = unpackPack (packId, name, zip);
+    zip.deleteFile();
+    return ok;
+}
+
+// Unpacks a pack's zip into its folder (worker thread).
+bool PercForgeProcessor::unpackPack (const juce::String& packId, const juce::String& name, const juce::File& zip)
+{
     setKitStatus (realkits::Stage::unpacking, "Unpacking " + name + "...");
+    const auto base = realkits::kitsFolder();
+    base.createDirectory();
     const auto tmp = base.getChildFile (packId + ".unpack");
     tmp.deleteRecursively();
     {
         juce::ZipFile z (zip);
         if (z.getNumEntries() == 0 || z.uncompressTo (tmp).failed())
         {
-            zip.deleteFile();
-            setKitStatus (realkits::Stage::failed, "The download of " + name + " was damaged. Try again.");
+            tmp.deleteRecursively();
+            packFailed (packId, "The zip of " + name + " is damaged (or the disk is full). Try again.");
             return false;
         }
     }
-    zip.deleteFile();
     auto root = tmp;   // the zip may hold one top folder
     if (! root.getChildFile ("pack.json").existsAsFile())
         for (const auto& f : tmp.findChildFiles (juce::File::findDirectories, false))
             if (f.getChildFile ("pack.json").existsAsFile()) { root = f; break; }
+    if (! root.getChildFile ("pack.json").existsAsFile())
+    {
+        tmp.deleteRecursively();
+        packFailed (packId, "That zip is not a PercForge pack (no pack.json inside).");
+        return false;
+    }
     const auto dir = realkits::folderFor (packId);
     dir.deleteRecursively();
     if (! root.moveFileTo (dir))
     {
-        setKitStatus (realkits::Stage::failed, "Could not install " + name + " into " + dir.getFullPathName());
+        tmp.deleteRecursively();
+        packFailed (packId, "Could not install " + name + " into " + dir.getFullPathName());
         return false;
     }
     tmp.deleteRecursively();
+    {
+        const juce::ScopedLock sl (kitLock);
+        packErrors.erase (packId);
+        dlPack.clear();
+    }
     return true;
+}
+
+void PercForgeProcessor::downloadPack (const juce::String& packId)
+{
+    startKitJob ([this, packId] (juce::Thread& t)
+    {
+        if (installPack (t, packId))
+            setKitStatus (realkits::Stage::done, packDisplayName (packId) + " is installed.");
+    });
+}
+
+bool PercForgeProcessor::removePack (const juce::String& packId)
+{
+    if (isKitBusy())
+        return false;
+    const auto dir = realkits::folderFor (packId);
+    const bool ok = ! dir.exists() || dir.deleteRecursively();
+    setKitStatus (realkits::Stage::done, ok ? packDisplayName (packId) + " removed. Pads already loaded keep playing until you change the kit."
+                                            : "Could not remove " + dir.getFullPathName());
+    return ok;
+}
+
+void PercForgeProcessor::installPackFromZip (const juce::File& zip)
+{
+    // PercForge-<pack>.zip, as on the release; the name says which pack (and edition) it is
+    auto id = zip.getFileNameWithoutExtension();
+    if (id.startsWithIgnoreCase ("PercForge-"))
+        id = id.substring (10);
+    id = id.toLowerCase();
+    const auto plain = id.endsWith ("-full") ? id.dropLastCharacters (5) : id;
+    if (realkits::findPack (plain) == nullptr)
+    {
+        setKitStatus (realkits::Stage::failed, zip.getFileName() + " is not one of PercForge's packs (expected a name like PercForge-bigrusty.zip).");
+        return;
+    }
+    startKitJob ([this, id, zip] (juce::Thread&)
+    {
+        if (unpackPack (id, packDisplayName (id), zip))
+            setKitStatus (realkits::Stage::done, packDisplayName (id) + " is installed. Pick its pieces below.");
+    });
+}
+
+void PercForgeProcessor::cancelKitJob()
+{
+    if (kitJob != nullptr)
+        kitJob->signalThreadShouldExit();
 }
 
 namespace
@@ -773,7 +919,10 @@ void PercForgeProcessor::buildKit (const realkits::KitChoice& choice, juce::uint
             for (int i = 0; i < j.keep; ++i)
             {
                 if (t.threadShouldExit())
+                {
+                    setKitStatus (realkits::Stage::failed, "Loading cancelled.");
                     return;
+                }
                 // spread the kept hits over the whole velocity range (pack.json lists them soft to hard)
                 const auto& h = j.hits->getReference (j.keep > 1 ? juce::roundToInt ((double) i * (n - 1) / (j.keep - 1)) : n - 1);
                 const float vel = (float) (int) h["vel"];
@@ -889,7 +1038,10 @@ void PercForgeProcessor::loadKitInto (juce::Thread& t, const juce::File& dir)
             for (const auto& h : *hits)
             {
                 if (t.threadShouldExit())
+                {
+                    setKitStatus (realkits::Stage::failed, "Loading cancelled.");
                     return;
+                }
                 const auto file = dir.getChildFile (h["file"].toString());
                 auto& s = cache[file.getFullPathName()];
                 if (s == nullptr)

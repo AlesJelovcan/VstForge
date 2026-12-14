@@ -93,6 +93,14 @@ public:
     realkits::Stage getKitStage() const { return kitStage.load(); }
     float getKitProgress() const { return kitProgress.load(); }
     juce::String getKitMessage() const { const juce::ScopedLock sl (kitLock); return kitMessage; }
+    // ---- pack downloads, shown on the Build kit page (message thread)
+    struct DownloadInfo { juce::String packId; juce::int64 got = 0, total = 0; double bytesPerSec = 0.0; };
+    DownloadInfo getDownloadInfo() const;                    // packId empty = nothing downloading
+    juce::String getPackError (const juce::String& packId) const;   // why the last try failed, empty = no failure
+    void downloadPack (const juce::String& packId);         // folder id ("bigrusty", "bigrusty-full")
+    bool removePack (const juce::String& packId);
+    void installPackFromZip (const juce::File& zip);        // a PercForge-<pack>.zip from anywhere (offline install)
+    void cancelKitJob();
 
     // for the Drum page's picture (message thread)
     perc::PadParams getPadParams (int pad) const
@@ -143,6 +151,12 @@ private:
     };
     void startKitJob (std::function<void (juce::Thread&)> work);
     bool installPack (juce::Thread& t, const juce::String& packId);
+    bool unpackPack (const juce::String& packId, const juce::String& name, const juce::File& zip);
+    void packFailed (const juce::String& packId, const juce::String& message);
+    juce::String dlPack;                              // guarded by kitLock
+    std::map<juce::String, juce::String> packErrors;  // guarded by kitLock
+    std::atomic<juce::int64> dlGot { 0 }, dlTotal { 0 };
+    std::atomic<double> dlRate { 0.0 };
     std::vector<std::shared_ptr<perc::GrooveSeq>> grooveKeep;   // message thread
     realkits::KitChoice kitChoice;   // message thread
     bool fullKit = false;
