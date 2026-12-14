@@ -188,6 +188,7 @@ static juce::String displayText (int m, const float* v)
                 if (iv > 0) ivs << (ivs.isEmpty() ? "" : "+") << steps[juce::jlimit (0, 17, iv)];
             return ivs.isEmpty() ? t : t + " " + ivs;
         }
+        case mBass:    return choiceText (pBsOctave, v).toUpperCase() + ((int) std::lround (v[pBsPlaying]) == 1 ? " CHORDS" : "");
         default: return {};
     }
 }

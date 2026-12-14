@@ -45,6 +45,7 @@ inline constexpr Switch kDefaultSwitch[pedal::kNumModules] {
     kStomp,   // wah
     kPad,     // harmonizer
     kSoft,    // loop
+    kStomp,   // bass
 };
 
 // the big knobs of each type (-1: none); the wah's main control is its treadle
@@ -63,6 +64,7 @@ inline constexpr int kMain[pedal::kNumModules][3] {
     { pedal::pPwPedal,    -1,                  -1 },
     { pedal::pHmV1Level,  pedal::pHmV2Level,   pedal::pHmDry },
     { pedal::pLpSend,     pedal::pLpReturn,    pedal::pLpMix },
+    { pedal::pBsBass,     pedal::pBsSub,       pedal::pBsTone },
 };
 
 inline int choiceCount (int p)
@@ -125,6 +127,7 @@ inline std::string label (int p)
         { "V2 Level", "V2" }, { "Voice 1", "INT 1" }, { "Voice 2", "INT 2" }, { "V1 Pan", "V1 PAN" },
         { "V2 Pan", "V2 PAN" }, { "Stages", "STAGE" }, { "Center", "CENTER" }, { "Manual", "MANUAL" },
         { "Spread", "SPREAD" }, { "Stereo", "STEREO" }, { "Detune", "DETUNE" }, { "Balance", "HORN" },
+        { "Playing", "PLAY" },
     };
     const char* name = pedal::kParams[p].name;
     for (const auto& m : map) if (std::strcmp (m[0], name) == 0) return m[1];

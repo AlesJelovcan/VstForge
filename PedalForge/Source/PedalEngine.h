@@ -1754,6 +1754,98 @@ private:
     std::atomic<float> ring[kRing] {};
 };
 
+// ---------------------------------------------------------------- 15. Bass (guitar to bass)
+// An octave (or two) down, like a bass player doubling the line. The tracker gives the note: the shifter's
+// grains follow its period (smooth on single notes), and a sine an octave below it adds the weight a bass has
+// ("Sub"). Chords: only the low part goes to the shifter and the tracker, so it follows the lowest notes
+// instead of turning the whole chord to mush. Mono out in the middle; the guitar ("Guitar") keeps its stereo.
+// Plain shifter on purpose: a bass should sound darker as it drops, not like a guitar with a low voice.
+class Bass : public Module
+{
+public:
+    void prepare (double s) override
+    {
+        sr = s;
+        tracker.prepare (s);
+        shifter.prepare (s);
+        ready = false;
+        reset();
+    }
+    void reset() override
+    {
+        tracker.reset(); shifter.reset();
+        for (auto* f : { &low1, &low2, &tone1, &tone2, &rumble }) f->reset();
+        period = 0.0f; subHz = 0.0f; subPhase = 0.0f; subGate = 0.0f; env = 0.0f; sqEnv = 0.0f;
+        lastTone = -1.0f;
+    }
+    void process (float* L, float* R, int n, const Context& c) override
+    {
+        const float ratio = (int) std::lround (c.p[pBsOctave]) == 1 ? 0.25f : 0.5f;
+        const bool chords = (int) std::lround (c.p[pBsPlaying]) == 1;
+        const float bassLvl = c.p[pBsBass], subLvl = c.p[pBsSub], dry = c.p[pBsDry];
+        const float squash = c.p[pBsSquash];
+        const float level = std::pow (10.0f, c.p[pBsLevel] / 20.0f);
+        if (std::abs (c.p[pBsTone] - lastTone) > 0.5f)
+        {
+            lastTone = c.p[pBsTone];
+            tone1.set (lastTone, 0.54f, sr); tone2.set (lastTone, 1.31f, sr);   // 4th-order low-pass: a bass amp's top end
+        }
+        if (! ready) { low1.set (260.0f, 0.54f, sr); low2.set (260.0f, 1.31f, sr); rumble.set (35.0f, 0.7f, sr); ready = true; }
+        const float envA = timeCoef (2.0f, sr), envR = timeCoef (90.0f, sr);
+        const float gateK = timeCoef (12.0f, sr), hzK = timeCoef (6.0f, sr);
+        const float sqA = timeCoef (8.0f, sr), sqR = timeCoef (150.0f, sr);
+        const float ratioSq = 1.0f + 7.0f * squash, thr = 0.06f;
+        const float makeup = std::pow (10.0f, squash * 9.0f / 20.0f);
+        float lp, bp, hp;
+        for (int i = 0; i < n; ++i)
+        {
+            const float mid = 0.5f * (L[i] + R[i]);
+            float x = mid;
+            if (chords) { low1.process (mid, lp, bp, hp); low2.process (lp, x, bp, hp); }
+            if (tracker.push (x))
+            {
+                if (tracker.voiced && tracker.period > 8.0f) period = tracker.period;
+                voiced = tracker.voiced && period > 8.0f;
+            }
+            // grains of whole periods on a note (no warble), a fixed size on chords
+            const float grain = (! chords && period > 8.0f)
+                                    ? period * std::max (2.0f, std::round (0.045f * (float) sr / period))
+                                    : 0.05f * (float) sr;
+            shifter.push (x);
+            const float oct = shifter.read (ratio, grain);
+
+            // sub: a sine on the note, an octave (or two) down, as loud as the playing
+            const float a = std::abs (x);
+            env += (a - env) * (a > env ? envA : envR);
+            subGate += ((voiced ? 1.0f : 0.0f) - subGate) * gateK;
+            if (period > 8.0f) subHz += ((float) sr / period * ratio - subHz) * hzK;
+            subPhase += subHz / (float) sr; subPhase -= std::floor (subPhase);
+            const float sub = std::sin (kTwoPi * subPhase) * env * subGate * 1.6f;
+
+            float y = bassLvl * oct * 1.4f + subLvl * sub;
+            rumble.process (y, lp, bp, hp); y = hp;
+            tone1.process (y, lp, bp, hp); tone2.process (lp, y, bp, hp);
+
+            // squash: a bass compressor, evens out the notes
+            const float ay = std::abs (y);
+            sqEnv += (ay - sqEnv) * (ay > sqEnv ? sqA : sqR);
+            float g = 1.0f;
+            if (squash > 0.001f && sqEnv > thr) g = std::pow (sqEnv / thr, 1.0f / ratioSq - 1.0f);
+            y *= g * (squash > 0.001f ? makeup : 1.0f) * level;
+
+            L[i] = y + dry * L[i];
+            R[i] = y + dry * R[i];
+        }
+    }
+private:
+    double sr = 48000.0;
+    PitchTracker tracker;
+    Shifter shifter;
+    Svf low1, low2, tone1, tone2, rumble;
+    bool ready = false, voiced = false;
+    float period = 0.0f, subHz = 0.0f, subPhase = 0.0f, subGate = 0.0f, env = 0.0f, sqEnv = 0.0f, lastTone = -1.0f;
+};
+
 // ---------------------------------------------------------------- the board
 inline std::unique_ptr<Module> makeModule (int type)
 {
@@ -1773,6 +1865,7 @@ inline std::unique_ptr<Module> makeModule (int type)
         case mPedalWah: return std::make_unique<PedalWah>();
         case mHarm:     return std::make_unique<Harmonizer>();
         case mLoop:     return std::make_unique<FxLoop>();
+        case mBass:     return std::make_unique<Bass>();
         default:        return nullptr;
     }
 }
