@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Three JUCE audio plugins plus REAPER scripts, in one repo. The owner uses Linux + REAPER, builds locally,
+Four JUCE audio plugins plus REAPER scripts, in one repo. The owner uses Linux + REAPER, builds locally,
 and shares Windows builds made by GitHub Actions. Keep explanations to the user short; give exact commands.
 
 ## Layout
@@ -36,6 +36,14 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
     hosting (one per FX Loop slot), amp presets, tuner settings.
   - `PluginEditor.*`: the pedalboard UI (library panel, drag and drop, tuner screen).
   - `tests/`: engine tests (g++ only), `tests/reference/reverb_v1` = previous reverb for A/B measurements.
+- `SynthForge/Source` (MIDI instrument, GarageBand-style sounds; see SynthForge/README.md for the pack roadmap):
+  - `Models.h`: `ModelId` (Piano, Organ, Strings, Choir) and `kModels` (each model's 6 knob names + defaults).
+  - `Dsp.h`: oscillators (rotating sine, polyBLEP saw), SVF, one-pole, noise, `ScopedFlushDenormals`.
+  - `Piano.h`, `Organ.h` (+ `OrganBus`: drive, rotating speaker), `Strings.h`, `Choir.h`: one voice struct per model.
+  - `SynthEngine.h`: voices, shared envelope, sustain pedal, `modelGain`, reverb, `Engine`. Plain C++, real-time safe.
+  - `Packs.h`: packs of sounds (model + knobs + attack/release/space + `trimDb`); `allSounds()` order = host programs.
+  - `PluginProcessor.*` (params `model`, `m1..m6`, `attack`, `release`, `space`, `volume`), `PluginEditor.*`.
+  - `tests/`: `enginetest.cpp` (every model), `leveltest.cpp` (every sound at -23 dB), `render.cpp` (`run.sh --render`).
 - `reaper/`: `PercForge_Humanizer.jsfx`, `Keep odd/even notes in MIDI selection.lua`.
 
 ## Build / test
@@ -85,6 +93,13 @@ Linux build deps are listed in README.md. If JUCE can't be downloaded in a sandb
   (keep it last). MIDI/automation only set atomics; switching happens on the message thread (processor `Timer`).
   New pedals/splits are written into every stored snapshot (`snapshotsAdopt`), duplicates copy theirs.
 - Keep presets' `settings` strings using real param ids; `pathA=` / `pathB=` list module numbers for routing.
+
+## SynthForge rules
+- Append only: new `ModelId`s, sounds (`allSounds()` index = saved program number), packs and parameters go at
+  the end. Never rename the param ids. A new model: `kModels` entry, a voice struct, the two `switch`es in `Voice`.
+- Every new sound must pass `tests/leveltest.cpp` (within 1.5 dB of -23 dB): run `./bin/leveltest --suggest` and
+  copy the trim into `Packs.h`. Retune `modelGain` only when a whole model is off.
+- Before finishing: `SynthForge/tests/run.sh` (also checks CPU: 8 notes under 25 % of a core).
 
 ## Style
 JUCE style: 4 spaces, a space before `(` in calls, `juce::` qualified, braces on their own lines for functions.

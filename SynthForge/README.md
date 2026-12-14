@@ -21,6 +21,14 @@ so the plugin stays a few MB and every sound can be shaped with a handful of kno
 | Strings | String Ensemble, Slow Strings, Chamber Strings, Synth Strings |
 | Choir | Choir Aahs, Choir Oohs, Dark Choir, Airy Voices |
 
+### The knobs of each instrument
+| Instrument | Knobs |
+|---|---|
+| Piano | Hardness (felt to hard hammer), Tone (lid closed to open), Decay, Detune (in tune to honky-tonk), Hammer noise, Width (low notes left, high right) |
+| Organ | Low / Body / Top (drawbar groups), Percussion, Drive, Rotor (off, slow, fast above 60 %) |
+| Strings | Brightness, Ensemble (section spread), Vibrato, Bow noise, Octave (cellos underneath), Width |
+| Choir | Vowel (Ooh > Oh > Aah > Eh > Ee), Breath, Ensemble, Vibrato, Brightness, Width |
+
 MIDI: velocity, sustain pedal (CC64), mod wheel (CC1: vibrato / rotor speed), pitch bend (±2 semitones).
 
 ## Roadmap (one pack at a time)
@@ -36,7 +44,15 @@ MIDI: velocity, sustain pedal (CC64), mod wheel (CC1: vibrato / rotor speed), pi
 Rules for later packs: append new models and parameters at the end only (saved sessions store model numbers),
 and level-match every new sound to the existing ones (`tests/run.sh` checks it).
 
+## Build
+Built with the other plugins from the top folder (see the main README), or only this one:
+```
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_VOXCHAIN=OFF -DBUILD_PERCFORGE=OFF -DBUILD_PEDALFORGE=OFF
+cmake --build build -j$(nproc)
+```
+
 ## Engine tests (no JUCE needed)
 ```
-SynthForge/tests/run.sh
+SynthForge/tests/run.sh            # every instrument + every sound's loudness
+SynthForge/tests/run.sh --render   # also writes a demo of each sound to SynthForge/tests/renders
 ```

@@ -58,6 +58,7 @@ xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins
 | [`PedalForge/`](PedalForge/README.md) | The pedalboard above |
 | [`VoxChain/`](VoxChain/README.md) | Vocal channel strip: low cut, autotune, compressor + leveler, warmth, EQ, de-esser, harmony, doubler, delay, reverb. Plug and play. |
 | [`PercForge/`](PercForge/README.md) | MIDI drum synth: generated acoustic (rock, jazz, metal), electronic and horror kits, plus your own samples |
+| [`SynthForge/`](SynthForge/README.md) | Everyday instruments, generated live: piano, organ, strings, choir (more packs coming) |
 | [`reaper/`](reaper) | REAPER extras: a live MIDI drum humanizer (JSFX), "keep odd / even notes" MIDI scripts (Lua) |
 
 ## Skins
