@@ -68,11 +68,30 @@ public:
         if (! f.existsAsFile())
             return;
         dragging = true;
-        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this,
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ dragAddress (f) }, false, this,
                                                                    [safe = juce::Component::SafePointer<GrooveDragHandle> (this)]
                                                                    { if (safe != nullptr) safe->dragging = false; });
     }
     juce::MouseCursor getMouseCursor() override { return juce::MouseCursor::DraggingHandCursor; }
+
+    // What is handed to the DAW: a copy with a plain name (letters, digits, - and _), as an escaped file:// address.
+    // JUCE on Linux passes paths unescaped, and REAPER then fails on spaces and the like ("Could not import items").
+    static juce::String dragAddress (const juce::File& f)
+    {
+        juce::String name;
+        for (auto c : f.getFileNameWithoutExtension())
+            name << (juce::CharacterFunctions::isLetterOrDigit (c) || c == '-' || c == '_' ? juce::String::charToString (c) : "_");
+        const auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("PercForge").getChildFile ("Dragged grooves");
+        dir.createDirectory();
+        auto copy = dir.getChildFile (name.substring (0, 80) + ".mid");
+        if (! f.copyFileTo (copy))
+            copy = f;
+       #if JUCE_LINUX || JUCE_BSD
+        return juce::URL (copy).toString (false) + "\r\n";
+       #else
+        return copy.getFullPathName();
+       #endif
+    }
 
 private:
     bool dragging = false;
@@ -187,7 +206,7 @@ public:
             if (auto f = selectedFile(); f.existsAsFile())
             {
                 dragging = true;
-                juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this,
+                juce::DragAndDropContainer::performExternalDragDropOfFiles ({ GrooveDragHandle::dragAddress (f) }, false, this,
                                                                            [this] { dragging = false; });
             }
     }
