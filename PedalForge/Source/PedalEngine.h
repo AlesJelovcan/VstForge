@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -1475,6 +1476,347 @@ private:
 // ---------------------------------------------------------------- 13. Harmonizer (pitch-tracked, in key)
 // At every pick attack the harmony voices duck out until the new note is confirmed, then fade in on the
 // right pitch: no burst of the previous interval, no warble while the tracker makes up its mind.
+// ---------------------------------------------------------------- chord harmonizer (Playing: Chords)
+// One pitch tracker can't follow a chord, and shifting the whole chord by one interval puts the other notes
+// outside the key. Here every note of the chord moves by its own interval in the scale (a 3rd above C is E,
+// above E is G, above G is B):
+//  1. which notes sound: a ~170 ms spectrum (fine enough to tell C3 from E3 from G3). From low to high, a note
+//     needs its own fundamental and another partial, and must not sit on a harmonic of a lower note found
+//     (that is an overtone; a doubled octave moves with the lower note anyway).
+//  2. the sound: an ~85 ms spectrum, 8x overlap. Every peak belongs to the note whose harmonic it is and moves,
+//     with the bins around it, to that note's new pitch, its phase carried on from the last frame
+//     (peak-locked phase vocoder, Laroche & Dolson 1999).
+// The harmony voices lag the guitar by about 85 ms (low chord notes need that long to be told apart); the dry
+// guitar is not delayed.
+class ChordHarmony
+{
+public:
+    static constexpr int kMaxNotes = 6, kMaxPeaks = 256;
+
+    void prepare (double s)
+    {
+        sr = s;
+        N = 1024;
+        while (N < (int) (0.08 * sr)) N *= 2;          // 4096 at 44.1/48 kHz: low chord notes (34 Hz apart) stay apart
+        NA = 2 * N;                                     // ~170 ms for finding the notes
+        hop = N / 8;
+        makeWindow (win, N); makeWindow (winA, NA);
+        double sum2 = 0.0;
+        for (float w : win) sum2 += (double) w * w;
+        olaGain = (float) ((double) hop / sum2);
+        inBuf.assign ((size_t) NA, 0.0f);
+        re.assign ((size_t) NA, 0.0f); im.assign ((size_t) NA, 0.0f);
+        mag.assign ((size_t) N / 2 + 1, 0.0f); ph.assign ((size_t) N / 2 + 1, 0.0f); prevPh = ph;
+        magA.assign ((size_t) NA / 2 + 1, 0.0f);
+        for (int v = 0; v < 2; ++v)
+        {
+            outRe[v].assign ((size_t) N, 0.0f); outIm[v].assign ((size_t) N, 0.0f);
+            outPh[v].assign ((size_t) N / 2 + 1, 0.0f);
+            ola[v].assign ((size_t) N, 0.0f);
+        }
+        written.assign ((size_t) N / 2 + 1, 0);
+        cosT.resize ((size_t) NA / 2); sinT.resize ((size_t) NA / 2);
+        for (int i = 0; i < NA / 2; ++i) { cosT[(size_t) i] = std::cos (kTwoPi * (float) i / (float) NA); sinT[(size_t) i] = std::sin (kTwoPi * (float) i / (float) NA); }
+        reset();
+    }
+
+    void reset()
+    {
+        std::fill (inBuf.begin(), inBuf.end(), 0.0f);
+        std::fill (prevPh.begin(), prevPh.end(), 0.0f);
+        for (int v = 0; v < 2; ++v) { std::fill (ola[v].begin(), ola[v].end(), 0.0f); std::fill (outPh[v].begin(), outPh[v].end(), 0.0f); }
+        for (auto& n : notes) n = {};
+        inPos = 0; filled = 0; olaPos = 0; frameCount = 0;
+    }
+
+    // semitones of each voice for a played MIDI note (filled by the Harmonizer from key, scale and intervals)
+    std::array<std::array<float, 128>, 2> shiftFor {};
+    bool voiceOn[2] { false, false };
+
+    // one sample in, the two voices' samples out (mono each)
+    void push (float x, float& y0, float& y1)
+    {
+        inBuf[(size_t) inPos] = x;
+        inPos = (inPos + 1) % NA;
+        y0 = ola[0][(size_t) olaPos]; y1 = ola[1][(size_t) olaPos];
+        ola[0][(size_t) olaPos] = 0.0f; ola[1][(size_t) olaPos] = 0.0f;
+        olaPos = (olaPos + 1) % N;
+        if (++filled >= hop) { filled = 0; frame(); }
+    }
+
+    int lowestNote() const
+    {
+        int n = -1;
+        for (const auto& s : notes) if (s.on && (n < 0 || s.midi < n)) n = s.midi;
+        return n;
+    }
+
+private:
+    struct NoteState { int midi = -1; int seen = 0, missing = 0; bool on = false; float f0 = 0.0f; };
+    struct Peak { int bin = 0; float hz = 0, mag = 0; int note = -1; int lo = 0, hi = 0; };
+    struct DPeak { float hz = 0, amp = 0; };
+
+    static void makeWindow (std::vector<float>& w, int n)
+    {
+        w.assign ((size_t) n, 0.0f);
+        for (int i = 0; i < n; ++i) w[(size_t) i] = 0.5f - 0.5f * std::cos (kTwoPi * (float) i / (float) n);
+    }
+
+    // in-place radix-2 FFT of size n (n divides NA; the twiddles are NA's, strided)
+    void fft (std::vector<float>& xr, std::vector<float>& xi, int n, bool inverse)
+    {
+        for (int i = 1, j = 0; i < n; ++i)
+        {
+            int b = n >> 1;
+            for (; j & b; b >>= 1) j ^= b;
+            j ^= b;
+            if (i < j) { std::swap (xr[(size_t) i], xr[(size_t) j]); std::swap (xi[(size_t) i], xi[(size_t) j]); }
+        }
+        for (int len = 2; len <= n; len <<= 1)
+        {
+            const int half = len >> 1, step = NA / len;
+            for (int i = 0; i < n; i += len)
+                for (int j = 0; j < half; ++j)
+                {
+                    const float wr = cosT[(size_t) (j * step)], wi = inverse ? sinT[(size_t) (j * step)] : -sinT[(size_t) (j * step)];
+                    const size_t a = (size_t) (i + j), b = a + (size_t) half;
+                    const float tr = xr[b] * wr - xi[b] * wi, ti = xr[b] * wi + xi[b] * wr;
+                    xr[b] = xr[a] - tr; xi[b] = xi[a] - ti;
+                    xr[a] += tr; xi[a] += ti;
+                }
+        }
+    }
+
+    static float wrap (float a) { return a - kTwoPi * std::floor ((a + kPi) / kTwoPi); }
+    float binHz() const { return (float) sr / (float) N; }
+
+    void frame()
+    {
+        if ((frameCount++ & 1) == 0)
+            detectNotes();
+
+        // ---- the sound: the last N samples
+        const int K = N / 2;
+        for (int i = 0; i < N; ++i)
+        {
+            re[(size_t) i] = inBuf[(size_t) ((inPos + NA - N + i) % NA)] * win[(size_t) i];
+            im[(size_t) i] = 0.0f;
+        }
+        fft (re, im, N, false);
+        float peakMax = 0.0f;
+        for (int k = 0; k <= K; ++k)
+        {
+            mag[(size_t) k] = std::sqrt (re[(size_t) k] * re[(size_t) k] + im[(size_t) k] * im[(size_t) k]);
+            ph[(size_t) k] = std::atan2 (im[(size_t) k], re[(size_t) k]);
+            peakMax = std::max (peakMax, mag[(size_t) k]);
+        }
+        nPeaks = 0;
+        const float floorMag = std::max (peakMax * 0.0015f, 1e-4f);   // about -56 dB under the loudest partial
+        for (int k = 1; k < K - 1 && nPeaks < kMaxPeaks; ++k)
+        {
+            const float m = mag[(size_t) k];
+            if (m < floorMag || m <= mag[(size_t) k - 1] || m < mag[(size_t) k + 1])
+                continue;
+            const float expected = kTwoPi * (float) hop * (float) k / (float) N;
+            const float dev = wrap (ph[(size_t) k] - prevPh[(size_t) k] - expected);
+            const float hz = ((float) k + dev * (float) N / (kTwoPi * (float) hop)) * binHz();
+            Peak pk; pk.bin = k; pk.hz = hz; pk.mag = m;
+            peaks[(size_t) nPeaks++] = pk;
+        }
+        // regions: each peak owns the bins down to the lowest point towards its neighbours
+        for (int p = 0; p < nPeaks; ++p)
+        {
+            auto& pk = peaks[(size_t) p];
+            int lo = 1, hi = K - 1;
+            if (p > 0) { const int a = peaks[(size_t) p - 1].bin; int b = a; for (int k = a; k < pk.bin; ++k) if (mag[(size_t) k] < mag[(size_t) b]) b = k; lo = b + 1; }
+            if (p < nPeaks - 1) { const int a = peaks[(size_t) p + 1].bin; int b = pk.bin; for (int k = pk.bin; k < a; ++k) if (mag[(size_t) k] <= mag[(size_t) b]) b = k; hi = b; }
+            pk.lo = std::max (1, std::min (lo, pk.bin));
+            pk.hi = std::min (K - 1, std::max (hi, pk.bin));
+        }
+        prevPh = ph;
+
+        assignPeaks();
+        for (int v = 0; v < 2; ++v)
+            if (voiceOn[v]) synth (v);
+    }
+
+    // ---- which notes sound, on the long (~85 ms) spectrum
+    void detectNotes()
+    {
+        const int KA = NA / 2;
+        for (int i = 0; i < NA; ++i)
+        {
+            re[(size_t) i] = inBuf[(size_t) ((inPos + i) % NA)] * winA[(size_t) i];
+            im[(size_t) i] = 0.0f;
+        }
+        fft (re, im, NA, false);
+        float top = 0.0f;
+        for (int k = 0; k <= KA; ++k)
+        {
+            magA[(size_t) k] = std::sqrt (re[(size_t) k] * re[(size_t) k] + im[(size_t) k] * im[(size_t) k]);
+            top = std::max (top, magA[(size_t) k]);
+        }
+        const float hzA = (float) sr / (float) NA;
+        nD = 0;
+        for (int k = 2; k < KA - 2 && nD < kMaxPeaks; ++k)
+        {
+            const float m = magA[(size_t) k];
+            if (m < top * 0.003f || m <= magA[(size_t) k - 1] || m < magA[(size_t) k + 1]) continue;
+            // must rise clearly above the dips on both sides (a ripple of noise doesn't; a chord note next
+            // to another chord note does)
+            float dipL = m, dipR = m;
+            for (int j = 1; j <= 3; ++j) { dipL = std::min (dipL, magA[(size_t) (k - j > 0 ? k - j : 0)]); dipR = std::min (dipR, magA[(size_t) std::min (k + j, KA)]); }
+            if (m < 1.3f * std::max (dipL, dipR)) continue;
+            // parabolic interpolation on log magnitude: the true frequency between bins
+            const float a = std::log (magA[(size_t) k - 1] + 1e-9f), b = std::log (m + 1e-9f), c = std::log (magA[(size_t) k + 1] + 1e-9f);
+            const float den = a - 2.0f * b + c;   // negative at a peak
+            const float off = den < -1e-6f ? 0.5f * (a - c) / den : 0.0f;
+            dpk[(size_t) nD++] = { ((float) k + std::clamp (off, -0.5f, 0.5f)) * hzA, m };
+        }
+
+        // Notes, low to high. A note must show its own fundamental and at least one more partial. A candidate
+        // that sits on a harmonic of a lower note already found is that note's overtone, not a new note
+        // (an octave or twelfth doubled on top moves with the lower note anyway: same pitch class, same interval).
+        int found[kMaxNotes]; int nFound = 0;
+        float foundF0[kMaxNotes] {}, foundAmp[kMaxNotes] {};
+        int usedPeak[kMaxNotes];
+        for (int midi = 36; midi <= 88; ++midi)
+        {
+            const float f0 = 440.0f * std::exp2 ((float) (midi - 69) / 12.0f);
+            const int p1 = closest (f0, 0.025f);
+            if (p1 < 0 || dpk[(size_t) p1].amp < top * 0.02f) continue;
+            bool harmonic = false, samePeak = false;
+            for (int i = 0; i < nFound; ++i)
+            {
+                samePeak = samePeak || usedPeak[i] == p1;
+                const float r = dpk[(size_t) p1].hz / foundF0[i];
+                const float h = std::round (r);
+                harmonic = harmonic || (h >= 2.0f && h <= 12.0f && std::abs (r - h) < 0.018f * h);
+            }
+            if (harmonic || samePeak) continue;
+            int support = 0;
+            for (int h = 2; h <= 6; ++h)
+                if (const int p = closest (f0 * (float) h, 0.03f); p >= 0 && dpk[(size_t) p].amp > top * 0.005f) ++support;
+            if (support < 1) continue;
+            if (nFound == kMaxNotes)
+            {
+                // full: keep the strongest fundamentals
+                int weakest = 0;
+                for (int i = 1; i < nFound; ++i) if (foundAmp[i] < foundAmp[weakest]) weakest = i;
+                if (foundAmp[weakest] >= dpk[(size_t) p1].amp) continue;
+                for (int i = weakest; i < nFound - 1; ++i) { found[i] = found[i + 1]; foundF0[i] = foundF0[i + 1]; foundAmp[i] = foundAmp[i + 1]; usedPeak[i] = usedPeak[i + 1]; }
+                --nFound;
+            }
+            found[nFound] = midi; foundF0[nFound] = dpk[(size_t) p1].hz; foundAmp[nFound] = dpk[(size_t) p1].amp; usedPeak[nFound] = p1;
+            ++nFound;
+        }
+        // a much weaker "note" next to strong ones is most likely leftover from them
+        float strongest = 0.0f;
+        for (int i = 0; i < nFound; ++i) strongest = std::max (strongest, foundAmp[i]);
+        {
+            int k = 0;
+            for (int i = 0; i < nFound; ++i)
+                if (foundAmp[i] >= strongest * 0.08f) { found[k] = found[i]; foundF0[k] = foundF0[i]; foundAmp[k] = foundAmp[i]; usedPeak[k] = usedPeak[i]; ++k; }
+            nFound = k;
+        }
+        // a note comes in after 2 detections in a row and leaves after 4 misses (no flicker)
+        for (auto& s : notes)
+        {
+            if (s.midi < 0) continue;
+            bool here = false;
+            for (int i = 0; i < nFound; ++i) here = here || found[i] == s.midi;
+            if (here) { ++s.seen; s.missing = 0; if (s.seen >= 2) s.on = true; }
+            else if (++s.missing > 4) s = {};
+        }
+        for (int i = 0; i < nFound; ++i)
+        {
+            bool known = false;
+            for (auto& s : notes) known = known || s.midi == found[i];
+            if (known) continue;
+            for (auto& s : notes) if (s.midi < 0) { s.midi = found[i]; s.seen = 1; s.missing = 0; s.on = false; break; }
+        }
+        for (auto& s : notes) if (s.midi >= 0) s.f0 = 440.0f * std::exp2 ((float) (s.midi - 69) / 12.0f);
+    }
+
+    int closest (float hz, float tol) const
+    {
+        int best = -1; float bestErr = tol * hz;
+        for (int p = 0; p < nD; ++p)
+        {
+            const float e = std::abs (dpk[(size_t) p].hz - hz);
+            if (e < bestErr) { bestErr = e; best = p; }
+        }
+        return best;
+    }
+
+    // every peak belongs to the note whose harmonic it is (closest match); other peaks go by their own pitch
+    void assignPeaks()
+    {
+        for (int p = 0; p < nPeaks; ++p)
+        {
+            auto& pk = peaks[(size_t) p];
+            float bestErr = 0.03f; int owner = -1;
+            for (const auto& s : notes)
+            {
+                if (! s.on) continue;
+                const float h = std::round (pk.hz / s.f0);
+                if (h < 1.0f || h > 24.0f) continue;
+                const float err = std::abs (pk.hz - h * s.f0) / (h * s.f0) * (1.0f + 0.02f * h);   // prefer low harmonics
+                if (err < bestErr) { bestErr = err; owner = s.midi; }
+            }
+            if (owner < 0)
+                owner = std::clamp ((int) std::lround (69.0f + 12.0f * std::log2 (std::max (20.0f, pk.hz) / 440.0f)), 0, 127);
+            pk.note = owner;
+        }
+    }
+
+    void synth (int v)
+    {
+        const int K = N / 2;
+        auto& yr = outRe[v]; auto& yi = outIm[v]; auto& oph = outPh[v];
+        std::fill (yr.begin(), yr.end(), 0.0f); std::fill (yi.begin(), yi.end(), 0.0f);
+        std::fill (written.begin(), written.end(), 0);
+        for (int p = 0; p < nPeaks; ++p)
+        {
+            const auto& pk = peaks[(size_t) p];
+            const float ratio = std::exp2 (shiftFor[(size_t) v][(size_t) pk.note] / 12.0f);
+            const float hzOut = pk.hz * ratio;
+            const int target = (int) std::lround (hzOut / binHz());
+            if (target < 1 || target >= K) continue;
+            const int d = target - pk.bin;
+            // the peak's phase runs on at its new frequency; the bins around it keep their offsets to the peak
+            const float phOut = oph[(size_t) target] + kTwoPi * (float) hop * hzOut / (float) sr;
+            for (int k = pk.lo; k <= pk.hi; ++k)
+            {
+                const int kk = k + d;
+                if (kk < 1 || kk >= K) continue;
+                const float a = phOut + (ph[(size_t) k] - ph[(size_t) pk.bin]);
+                yr[(size_t) kk] += mag[(size_t) k] * std::cos (a);
+                yi[(size_t) kk] += mag[(size_t) k] * std::sin (a);
+                written[(size_t) kk] = 1;
+            }
+        }
+        for (int k = 1; k < K; ++k)
+            if (written[(size_t) k]) oph[(size_t) k] = std::atan2 (yi[(size_t) k], yr[(size_t) k]);
+        for (int k = 1; k < K; ++k) { yr[(size_t) (N - k)] = yr[(size_t) k]; yi[(size_t) (N - k)] = -yi[(size_t) k]; }
+        yr[0] = yi[0] = 0.0f; yr[(size_t) K] = yi[(size_t) K] = 0.0f;
+        fft (yr, yi, N, true);
+        const float g = olaGain / (float) N;
+        for (int i = 0; i < N; ++i)
+            ola[v][(size_t) ((olaPos + i) % N)] += yr[(size_t) i] * win[(size_t) i] * g;
+    }
+
+    double sr = 48000.0;
+    int N = 2048, NA = 4096, hop = 256, inPos = 0, filled = 0, olaPos = 0, nPeaks = 0, nD = 0, frameCount = 0;
+    float olaGain = 1.0f;
+    std::vector<float> win, winA, inBuf, re, im, mag, ph, prevPh, magA, cosT, sinT;
+    std::vector<char> written;
+    std::vector<float> outRe[2], outIm[2], outPh[2], ola[2];
+    std::array<Peak, kMaxPeaks> peaks {};
+    std::array<DPeak, kMaxPeaks> dpk {};
+    std::array<NoteState, kMaxNotes * 2> notes {};
+};
+
 class Harmonizer : public Module
 {
 public:
@@ -1484,6 +1826,7 @@ public:
         tracker.prepare (s);
         for (auto& v : voices) v.prepare (s);
         for (auto& v : formantVoices) v.prepare (s);
+        chord.prepare (s);
         reset();
     }
     void reset() override
@@ -1491,6 +1834,9 @@ public:
         tracker.reset();
         for (auto& v : voices) v.reset();
         for (auto& v : formantVoices) v.reset();
+        chord.reset();
+        lastChords = false;
+        cKey = -1;
         voicePeriod = 0.0f;
         ratio[0] = ratio[1] = target[0] = target[1] = 1.0f;
         gate = 0.0f; gateTarget = 0.0f; switching = false; fastEnv = slowEnv = hfLp = hfFast = hfSlow = 0.0f; cooldown = 0;
@@ -1514,6 +1860,19 @@ public:
             gl[v] = std::cos (a) * 1.41421356f * lvl[v];
             gr[v] = std::sin (a) * 1.41421356f * lvl[v];
         }
+        // Playing: Chords -> every note of the chord gets its own harmony (ChordHarmony)
+        const bool chords = (int) std::lround (c.p[pHmPlaying]) == 1;
+        if (chords != lastChords)
+        {
+            lastChords = chords;
+            if (chords) chord.reset(); else { tracker.reset(); gate = gateTarget = 0.0f; }
+        }
+        if (chords)
+        {
+            processChords (L, R, n, key, mode, iv, det, gl, gr, dry);
+            return;
+        }
+
         const float duck = timeCoef (1.5f, sr), rise = timeCoef (8.0f, sr);
         const float fA = timeCoef (0.5f, sr), fR = timeCoef (25.0f, sr), sA = timeCoef (30.0f, sr), sR = timeCoef (250.0f, sr);
         const float hfCoef = onePoleCoef (1500.0f, sr);
@@ -1611,6 +1970,35 @@ public:
     std::atomic<int> targetSemis[2] { { -999 }, { -999 } };
 private:
     static double s_or (double v) { return v; }
+
+    void processChords (float* L, float* R, int n, int key, int mode, const int* iv, float det,
+                        const float* gl, const float* gr, float dry)
+    {
+        if (key != cKey || mode != cMode || iv[0] != cIv[0] || iv[1] != cIv[1] || det != cDet)
+        {
+            cKey = key; cMode = mode; cIv[0] = iv[0]; cIv[1] = iv[1]; cDet = det;
+            for (int v = 0; v < 2; ++v)
+            {
+                chord.voiceOn[v] = iv[v] > 0;
+                const float cents = (v == 0 ? det : -det) * 0.01f;
+                for (int m = 0; m < 128; ++m)
+                    chord.shiftFor[(size_t) v][(size_t) m] = (float) harmonySemitones (m, key, mode, iv[v]) + cents;
+            }
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            float y0 = 0.0f, y1 = 0.0f;
+            chord.push (0.5f * (L[i] + R[i]), y0, y1);
+            const float outL = L[i] * dry + y0 * gl[0] + y1 * gl[1];
+            const float outR = R[i] * dry + y0 * gr[0] + y1 * gr[1];
+            L[i] = outL; R[i] = outR;
+        }
+        const int low = chord.lowestNote();   // the display shows the lowest note of the chord and its harmony
+        detected.store (low);
+        for (int v = 0; v < 2; ++v)
+            targetSemis[v].store (low >= 0 && iv[v] > 0 ? harmonySemitones (low, key, mode, iv[v]) : -999);
+    }
+
     void retarget (int key, int mode, const int* iv, float det)
     {
         for (int v = 0; v < 2; ++v)
@@ -1636,6 +2024,10 @@ private:
     PitchTracker tracker;
     Shifter voices[2];
     PsolaShifter formantVoices[2];
+    ChordHarmony chord;
+    bool lastChords = false;
+    int cKey = -1, cMode = -1, cIv[2] { -1, -1 };
+    float cDet = -1.0f;
     float voicePeriod = 0.0f;
     float pos[2] {}, goal[2] {}, step[2] {};   // Slide: voice pitch in octaves (log2 of the ratio)
     float glideSamples = 1920.0f;

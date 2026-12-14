@@ -13,6 +13,7 @@ your TONE3000 / NAM / IR plugins.
 | Envelope Filter | auto-wah, low-pass or band-pass, sweeps up or down | before the amp |
 | **FX Loop** | hosts your amp plugin (TONE3000 etc.) inside the chain; send, return, mix, phase | where the amp goes |
 | **Harmonizer** | tracks the note you play and adds 2 voices that stay in key, each with its own level and pan | either side (clean signal tracks best) |
+| **Bass** | your guitar as a bass, an octave or two down, with a sine Sub, Tone, Squash (compressor) and the guitar blended in; single notes or the lowest string of a strum | first, before the amp (clean signal tracks best) |
 | Uni-Vibe | lamp + photocells driving 4 staggered phase stages; chorus or vibrato | before a driven amp |
 | Phaser | 4/6/8/12 stages, feedback, stereo spread | before the amp |
 | Flanger | manual, through-to-jet feedback (+/-), stereo | either side |
@@ -26,6 +27,14 @@ your TONE3000 / NAM / IR plugins.
 The Wah's **Pedal** knob is a normal plugin parameter. In REAPER, click the Pedal knob, then in the FX window
 choose **Param > Learn** and move your expression pedal (or any MIDI controller). You can also draw automation for it.
 
+### Bass
+- **Octave**: -1 Oct (a bass doubling your line) or -2 Oct (synth-bass depth). **Bass** is the shifted guitar, **Sub** a
+  pure sine on the same note, locked to it. **Guitar** blends your dry guitar back in (0 = bass only).
+- **Tone** is the bass amp's top end, **Squash** a bass compressor that evens the notes out. Every note comes out about
+  as loud as the guitar went in.
+- **Playing: Single notes** follows single notes and bass lines. **Playing: Chords** plays the lowest string of each
+  strum as the bass note (about 70-110 ms after the strum), so you can strum and get a bass line under it.
+
 ### Harmonizer
 - **Key** and **Scale**: Major, Dorian, Phrygian, Lydian, Mixolydian, Minor, Locrian, Harmonic Minor, Melodic Minor,
   Major/Minor Pentatonic, Blues, or **Chromatic (fixed)** for parallel intervals that ignore the key.
@@ -37,8 +46,12 @@ choose **Param > Learn** and move your expression pedal (or any MIDI controller)
   each with its own level and **pan**. Classic twin-guitar: Voice 1 = +3rd panned left, Voice 2 = +5th panned right.
 - **Detune** thickens the voices (Voice 1 sharp, Voice 2 flat). With Unison it works as a doubler.
 - The panel shows the note you're playing and the notes each voice is singing.
-- It follows single notes (like a real harmony pedal), not chords. Range: about 36 Hz (low B/A on 7/8-strings,
+- **Playing: Single notes** follows single notes, like a real harmony pedal. Range: about 36 Hz (low B/A on 7/8-strings,
   drop tunings) up to the top frets.
+- **Playing: Chords** harmonizes chords: every note of the chord moves by its own interval in the key (a 3rd above C
+  is E, above E is G, above G is B), so a strummed C major with "+3rd" gives E minor, not a chord shifted out of key.
+  Up to 6 notes. The harmony comes in about 85 ms after the strum (low chord notes need that long to be told apart),
+  so it suits strummed and held chords more than fast riffs; Onset and Glide do nothing in this mode.
 - At each pick attack the harmony voices duck out, and fade back in on the right note as soon as it's confirmed
   (about 40 ms for guitar notes, a little longer for the lowest strings). So you never hear the previous note's harmony
   or a warble while it decides. Very fast runs will have the harmony entering slightly behind each note.
@@ -174,3 +187,19 @@ Windows builds: see the repo's top README (GitHub Actions builds them for you).
 - `Source/BoardLayout.h`: pedalboard geometry (rows, split/merge, cables, drop targets), plain C++
 - `Source/PluginEditor.*`: the pedalboard interface
 - `tests/`: engine tests and measurements
+
+## Skins
+
+Click **SKIN** at the top. "Faces" (my drawings) is built in, and you can make your own: in the SKIN menu choose
+**Open skins folder**, create a folder named after your skin, and put one picture per pedal in it:
+`gate`, `swell`, `env`, `vibe`, `phase`, `flange`, `chorus`, `trem`, `rotary`, `delay`, `verb`, `wah`, `harm`, `loop`
+(`.png` or `.jpg`, tall pictures fit best). An optional `colours.txt` sets each pedal's colour, switch style,
+font and name:
+```
+delay = #a55b29
+delay.switch = ring             // stomp, topper, soft, ring or pad
+delay.font = Creepster-Regular.ttf
+delay.label = ECHO
+delay.title = #ffe36e           // colour of the name
+```
+[`skins/Faces`](skins/Faces) is a complete example.

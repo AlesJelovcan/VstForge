@@ -7,6 +7,10 @@ out/
 PedalForge/tests/bin/
 PedalForge/tests/renders/
 VoxChain/tests/bin/
+SynthForge/tests/bin/
+SynthForge/tests/renders/
+MasterForge/tests/bin/
+MasterForge/tests/renders/
 *.raw
 *.o
 # editors / OS

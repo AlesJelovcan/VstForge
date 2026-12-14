@@ -186,6 +186,7 @@ static juce::String displayText (int m, const float* v)
             juce::String ivs;
             for (int iv : { (int) std::lround (v[pHmV1]), (int) std::lround (v[pHmV2]) })
                 if (iv > 0) ivs << (ivs.isEmpty() ? "" : "+") << steps[juce::jlimit (0, 17, iv)];
+            if ((int) std::lround (v[pHmPlaying]) == 1) ivs << (ivs.isEmpty() ? "" : " ") << "CHORDS";
             return ivs.isEmpty() ? t : t + " " + ivs;
         }
         case mBass:    return choiceText (pBsOctave, v).toUpperCase() + ((int) std::lround (v[pBsPlaying]) == 1 ? " CHORDS" : "");
@@ -1487,7 +1488,8 @@ void PedalForgeEditor::buildControls()
         if (type == pedal::mPedalWah)
             hint = "Rock it with your expression pedal: in REAPER click the Pedal knob, then the FX window's Param > Learn, and move your pedal.";
         if (type == pedal::mHarm)
-            hint = "Play single notes. Pick Key and Scale, or press Learn key and play the root note (or a phrase) for a few seconds.";
+            hint = "Single notes, or set Playing to Chords for strummed chords. Pick Key and Scale, or press Learn key and play the "
+                   "root note (or a phrase) for a few seconds.";
         if (type == pedal::mLoop)
             hint = "Load your amp plugin (e.g. TONE3000) here. Pedals before it go into the amp, pedals after it come after. "
                    "Mix below 100% blends in the clean signal (kept in time with the amp).";
