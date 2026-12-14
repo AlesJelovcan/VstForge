@@ -312,12 +312,15 @@ private:
 
     void chooseZip()
     {
-        zipChooser = std::make_unique<juce::FileChooser> ("PercForge pack (PercForge-<name>.zip)", juce::File(), "*.zip");
-        zipChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        zipChooser = std::make_unique<juce::FileChooser> ("PercForge packs (PercForge-<name>.zip; pick several at once)", juce::File(), "*.zip");
+        zipChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                     | juce::FileBrowserComponent::canSelectMultipleItems,
                                  [this] (const juce::FileChooser& fc)
                                  {
-                                     const auto f = fc.getResult();
-                                     if (f.existsAsFile()) { proc.installPackFromZip (f); refresh(); }
+                                     juce::Array<juce::File> zips;
+                                     for (const auto& f : fc.getResults())
+                                         if (f.existsAsFile()) zips.add (f);
+                                     if (! zips.isEmpty()) { proc.installPacksFromZips (zips); refresh(); }
                                  });
     }
 

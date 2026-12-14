@@ -99,7 +99,7 @@ public:
     juce::String getPackError (const juce::String& packId) const;   // why the last try failed, empty = no failure
     void downloadPack (const juce::String& packId);         // folder id ("bigrusty", "bigrusty-full")
     bool removePack (const juce::String& packId);
-    void installPackFromZip (const juce::File& zip);        // a PercForge-<pack>.zip from anywhere (offline install)
+    void installPacksFromZips (const juce::Array<juce::File>& zips);   // PercForge-<pack>.zip files from anywhere (offline install)
     void cancelKitJob();
 
     // for the Drum page's picture (message thread)

@@ -789,23 +789,35 @@ bool PercForgeProcessor::removePack (const juce::String& packId)
     return ok;
 }
 
-void PercForgeProcessor::installPackFromZip (const juce::File& zip)
+void PercForgeProcessor::installPacksFromZips (const juce::Array<juce::File>& zips)
 {
     // PercForge-<pack>.zip, as on the release; the name says which pack (and edition) it is
-    auto id = zip.getFileNameWithoutExtension();
-    if (id.startsWithIgnoreCase ("PercForge-"))
-        id = id.substring (10);
-    id = id.toLowerCase();
-    const auto plain = id.endsWith ("-full") ? id.dropLastCharacters (5) : id;
-    if (realkits::findPack (plain) == nullptr)
+    juce::StringArray ids;
+    juce::Array<juce::File> files;
+    for (const auto& zip : zips)
     {
-        setKitStatus (realkits::Stage::failed, zip.getFileName() + " is not one of PercForge's packs (expected a name like PercForge-bigrusty.zip).");
-        return;
+        auto id = zip.getFileNameWithoutExtension();
+        if (id.startsWithIgnoreCase ("PercForge-"))
+            id = id.substring (10);
+        id = id.toLowerCase();
+        const auto plain = id.endsWith ("-full") ? id.dropLastCharacters (5) : id;
+        if (realkits::findPack (plain) == nullptr)
+        {
+            setKitStatus (realkits::Stage::failed, zip.getFileName() + " is not one of PercForge's packs (expected a name like PercForge-bigrusty.zip).");
+            return;
+        }
+        ids.add (id);
+        files.add (zip);
     }
-    startKitJob ([this, id, zip] (juce::Thread&)
+    startKitJob ([this, ids, files] (juce::Thread& t)
     {
-        if (unpackPack (id, packDisplayName (id), zip))
-            setKitStatus (realkits::Stage::done, packDisplayName (id) + " is installed. Pick its pieces below.");
+        int done = 0;
+        for (int i = 0; i < ids.size() && ! t.threadShouldExit(); ++i)
+            if (unpackPack (ids[i], packDisplayName (ids[i]), files[i]))
+                ++done;
+        if (done == ids.size())
+            setKitStatus (realkits::Stage::done, (done == 1 ? packDisplayName (ids[0]) + " is" : juce::String (done) + " packs are")
+                                                     + " installed. Pick a starting kit or any piece above.");
     });
 }
 
