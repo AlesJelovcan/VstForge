@@ -4,6 +4,7 @@
 #include "DrumEngine.h"
 #include "MultiHit.h"
 #include "Grooves.h"
+#include "Humanizer.h"
 #include "Params.h"
 #include <chrono>
 #include <cstdio>
@@ -467,6 +468,77 @@ static void testGroovePlayer()
     check (count == 8 && pl.nowPlaying() == nullptr, "groove without loop plays once and stops", count);
 }
 
+// Humanize: with zero variation every hit lands exactly one lookahead late; with variation hits spread around it, the
+// kick stays tight, the snare drags, nothing is lost, every offset is inside its block, velocities stay in range
+static void testHumanizer()
+{
+    const double sr = 48000.0;
+    const int block = 512;
+    auto run = [&] (const perc::HumanizeParams& p, std::vector<long>& delays, std::vector<int>& notes, std::vector<float>& vels, bool& inBlock)
+    {
+        perc::Humanizer h;
+        h.prepare (sr);
+        perc::Humanizer::Event out[256];
+        long pos = 0;
+        std::vector<long> sent;
+        inBlock = true;
+        for (int b = 0; b < 2000; ++b)
+        {
+            // a hit every 6000 samples, alternating kick / snare / hats
+            for (int off = 0; off < block; ++off)
+                if ((pos + off) % 6000 == 0)
+                {
+                    const int k = (int) ((pos + off) / 6000) % 3;
+                    const perc::HumanRole role = k == 0 ? perc::HumanRole::kick : k == 1 ? perc::HumanRole::snare : perc::HumanRole::hats;
+                    h.add ({ off, 0, 36 + k, 0.7f }, role, p);
+                    sent.push_back (pos + off);
+                }
+            const int n = h.collect (block, out, 256);
+            for (int i = 0; i < n; ++i)
+            {
+                inBlock = inBlock && out[i].offset >= 0 && out[i].offset < block;
+                const long t = pos + out[i].offset;
+                delays.push_back (t - sent[delays.size()]);   // the queue keeps the order: hits are far apart
+                notes.push_back (out[i].note);
+                vels.push_back (out[i].value);
+            }
+            pos += block;
+        }
+        return (int) sent.size();
+    };
+    const long look = (long) (25.0 * sr / 1000.0);
+    {
+        perc::HumanizeParams p;
+        p.timingMs = 0; p.snareMs = 0; p.velPct = 0; p.driftPct = 0; p.repeatPct = 0;
+        std::vector<long> d; std::vector<int> n; std::vector<float> v; bool inBlock = false;
+        const int sent = run (p, d, n, v, inBlock);
+        bool ok = (int) d.size() >= sent - 1 && inBlock;
+        for (size_t i = 0; ok && i < d.size(); ++i) ok = std::abs (d[i] - look) <= 1 && std::abs (v[i] - 0.7f) < 1e-4f;
+        check (ok, "humanize at zero: every hit exactly one lookahead late, velocity kept", (double) d.size());
+    }
+    {
+        perc::HumanizeParams p;   // defaults: 6 ms timing, snare +3 ms, kick 0.6 tight, 8 % velocity
+        std::vector<long> d; std::vector<int> n; std::vector<float> v; bool inBlock = false;
+        const int sent = run (p, d, n, v, inBlock);
+        double sum[3] {}, sq[3] {}; int cnt[3] {};
+        float vmin = 1, vmax = 0;
+        for (size_t i = 0; i < d.size(); ++i)
+        {
+            const int k = n[i] - 36;
+            const double ms = (d[i] - look) * 1000.0 / sr;
+            sum[k] += ms; sq[k] += ms * ms; cnt[k]++;
+            vmin = std::min (vmin, v[i]); vmax = std::max (vmax, v[i]);
+        }
+        auto sd = [&] (int k) { const double m = sum[k] / cnt[k]; return std::sqrt (sq[k] / cnt[k] - m * m); };
+        const double snareMean = sum[1] / cnt[1];
+        check ((int) d.size() >= sent - 1 && inBlock, "humanize: no hit lost, all inside their block", (double) d.size());
+        check (sd (2) > 2.5 && sd (2) < 5.0, "humanize: hats spread about 3.4 ms", sd (2));
+        check (sd (0) < 0.5 * sd (2), "humanize: kick tighter than hats", sd (0));
+        check (snareMean > 2.0 && snareMean < 4.0, "humanize: snare drags 3 ms", snareMean);
+        check (vmin > 0.45f && vmax <= 1.0f && vmax - vmin > 0.1f, "humanize: velocities vary and stay in range", vmax - vmin);
+    }
+}
+
 int main()
 {
     testDetection ("snare", 40, 0.40f);
@@ -479,6 +551,7 @@ int main()
     testShape();
     testMics();
     testGroovePlayer();
+    testHumanizer();
     std::printf (failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
 }

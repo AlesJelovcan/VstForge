@@ -1,5 +1,5 @@
 #pragma once
-// The Grooves page: pick a folder of MIDI files, every .mid in it (and its subfolders) is listed. Click one to hear it on
+// The Grooves page: HUMANIZE (live timing / velocity variation of all drum MIDI) on top; pick a folder of MIDI files, every .mid in it (and its subfolders) is listed. Click one to hear it on
 // the kit, see its notes per drum, and drag it into the DAW ("Drag to track" handle or the picture) or save it as a .mid. The folder is a user setting, not part of the project.
 
 #include "PluginProcessor.h"
@@ -133,6 +133,43 @@ public:
         autoPlay.setColour (juce::ToggleButton::textColourId, Colours::dimText);
         addAndMakeVisible (autoPlay);
 
+        // Humanize: works on everything that plays the kit (your MIDI items, live playing, this page's preview)
+        humButton.setClickingTogglesState (true);
+        humButton.setTooltip ("Live timing and velocity variation of the drum MIDI. Your MIDI items are never changed: "
+                              "switch it off and you hear them exactly as written. Notes can land early too: PercForge "
+                              "asks the DAW to send the MIDI 'Lookahead' earlier while this is on.");
+        addAndMakeVisible (humButton);
+        humOnAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "humOn", humButton);
+        const char* names[] { "Timing", "Feel", "Snare", "Hats", "Kick tight", "Velocity", "Drift", "Strength", "Repeats", "Lookahead" };
+        const char* tips[] {
+            "Random timing spread (ms)",
+            "Whole kit: - rushes, + lays back (ms)",
+            "Snare: + drags behind the beat, - pushes ahead (ms)",
+            "Hi-hats and ride: + drag, - push (ms)",
+            "How locked the kick stays to the grid (1 = exactly on it)",
+            "Random velocity (%)",
+            "Slow ups and downs in energy, like a real player (%)",
+            "Every hit harder or softer (%)",
+            "Quick repeats of the same drum come out softer (%)",
+            "How early the DAW sends the MIDI, so notes can also land early. Bigger than your biggest push; adds this much delay when playing live" };
+        for (size_t i = 0; i < humKnobs.size(); ++i)
+        {
+            auto& k = humKnobs[i];
+            k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
+            k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            k.slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent2);
+            k.slider.setTooltip (tips[i]);
+            k.label.setText (names[i], juce::dontSendNotification);
+            k.label.setJustificationType (juce::Justification::centred);
+            k.label.setFont (juce::FontOptions (11.0f));
+            k.label.setColour (juce::Label::textColourId, Colours::dimText);
+            addAndMakeVisible (k.slider);
+            addAndMakeVisible (k.label);
+            k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+                proc.apvts, PercForgeProcessor::kHumanSpecs[i].id, k.slider);
+        }
+
         filter.setTextToShowWhenEmpty ("filter: e.g. jazz, fill, 7-8", Colours::dimText);
         filter.onTextChange = [this] { applyFilter(); };
         addAndMakeVisible (filter);
@@ -163,6 +200,10 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        g.setColour (Colours::lcd.withAlpha (0.55f));
+        g.fillRoundedRectangle (humRect.toFloat(), 6.0f);
+        g.setColour (Colours::outline);
+        g.drawRoundedRectangle (humRect.toFloat(), 6.0f, 1.0f);
         g.setColour (Colours::dimText);
         g.setFont (juce::FontOptions (11.0f));
         g.drawText (savedMessage.isNotEmpty() ? savedMessage
@@ -175,6 +216,20 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (4);
+        humRect = r.removeFromTop (78);
+        {
+            auto h = humRect.reduced (4, 4);
+            humButton.setBounds (h.removeFromLeft (110).withSizeKeepingCentre (110, 28));
+            h.removeFromLeft (8);
+            const int w = h.getWidth() / (int) humKnobs.size();
+            for (auto& k : humKnobs)
+            {
+                auto cell = h.removeFromLeft (w);
+                k.label.setBounds (cell.removeFromTop (13));
+                k.slider.setBounds (cell);
+            }
+        }
+        r.removeFromTop (8);
         auto top = r.removeFromTop (28);
         openButton.setBounds (top.removeFromLeft (170).reduced (0, 2));
         top.removeFromLeft (6);
@@ -414,6 +469,16 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TextButton openButton { "Open MIDI folder..." }, revealButton { "Show folder" }, playButton { "Play" }, loopButton { "Loop" };
     juce::TextButton saveButton { "Save MIDI..." };
+    juce::TextButton humButton { "HUMANIZE" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> humOnAttachment;
+    struct HumKnob
+    {
+        juce::Slider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+    std::array<HumKnob, PercForgeProcessor::kHumanSpecs.size()> humKnobs;
+    juce::Rectangle<int> humRect;
     GrooveDragHandle dragHandle;
     juce::String savedMessage;
     juce::ToggleButton autoPlay { "Play on click" };

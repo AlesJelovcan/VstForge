@@ -7,6 +7,7 @@
 #include "MultiHit.h"
 #include "RealKits.h"
 #include "Grooves.h"
+#include "Humanizer.h"
 #include <map>
 
 class PercForgeProcessor : public juce::AudioProcessor, private juce::Timer
@@ -128,6 +129,21 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+    // Humanize knobs (ids are stored in sessions: append only). The order matches perc::HumanizeParams.
+    struct HumanSpec { const char* id; const char* name; float lo, hi, def; const char* unit; };
+    static constexpr std::array<HumanSpec, 10> kHumanSpecs {{
+        { "humTiming",   "Humanize Timing",       0.0f, 30.0f,   6.0f, "ms" },
+        { "humFeel",     "Humanize Feel",       -20.0f, 20.0f,   0.0f, "ms" },
+        { "humSnare",    "Humanize Snare",      -20.0f, 20.0f,   3.0f, "ms" },
+        { "humHats",     "Humanize Hats",       -20.0f, 20.0f,   0.0f, "ms" },
+        { "humKick",     "Humanize Kick Tight",   0.0f,  1.0f,   0.6f, "" },
+        { "humVel",      "Humanize Velocity",     0.0f, 40.0f,   8.0f, "%" },
+        { "humDrift",    "Humanize Drift",        0.0f, 30.0f,   5.0f, "%" },
+        { "humStrength", "Humanize Strength",    50.0f, 150.0f, 100.0f, "%" },
+        { "humRepeat",   "Humanize Repeats",      0.0f, 25.0f,   6.0f, "%" },
+        { "humLook",     "Humanize Lookahead",    0.0f, 40.0f,  25.0f, "ms" },
+    }};
+
 private:
     struct LoadedSample
     {
@@ -178,6 +194,11 @@ private:
     // a Full-pack hit: one file per mic group ("close=...;oh=...;room=..." paths), kept apart
     std::shared_ptr<perc::Sample> loadMics (const juce::String& micFiles, double maxSeconds, juce::String& error);
     std::atomic<float>* micRaw[3] {};
+    std::atomic<float>* humOnRaw = nullptr;
+    std::array<std::atomic<float>*, 10> humRaw {};
+    perc::Humanizer humanizer;
+    perc::HumanRole humanRole (const perc::Humanizer::Event& e) const;
+    void updateLatency();
 
     perc::Engine engine;
     std::atomic<float>* raw[perc::kNumPads][perc::kNumSpecs] {};

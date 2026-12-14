@@ -46,7 +46,7 @@ do), a 6-bus mixer, and a Grooves page for your MIDI files. [More](PercForge/REA
 
 ![PercForge](docs/screenshots/percforge.jpg)
 
-**Also:** [`reaper/`](reaper) has a live MIDI drum humanizer (JSFX) and "keep odd / even notes" MIDI scripts (Lua).
+**Also:** [`reaper/`](reaper) has "keep odd / even notes" MIDI scripts (Lua). The drum humanizer is now built into PercForge.
 
 ## Download
 

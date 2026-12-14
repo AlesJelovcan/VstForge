@@ -96,6 +96,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout PercForgeProcessor::createLa
     global ("micOH",    "Kit Overheads",  -40.0f, 6.0f, 0.0f, "dB", 2);
     global ("micRoom",  "Kit Room Mics",  -40.0f, 6.0f, 0.0f, "dB", 2);
 
+    // Humanize (live timing / velocity variation of incoming MIDI). Off by default: old sessions play as before.
+    params.push_back (std::make_unique<AudioParameterBool> (ParameterID { "humOn", 2 }, "Humanize", false));
+    for (const auto& h : kHumanSpecs)
+        global (h.id, h.name, h.lo, h.hi, h.def, h.unit, 2);
+
     return { params.begin(), params.end() };
 }
 
@@ -114,6 +119,9 @@ PercForgeProcessor::PercForgeProcessor()
     micRaw[0] = apvts.getRawParameterValue ("micClose");
     micRaw[1] = apvts.getRawParameterValue ("micOH");
     micRaw[2] = apvts.getRawParameterValue ("micRoom");
+    humOnRaw = apvts.getRawParameterValue ("humOn");
+    for (size_t i = 0; i < kHumanSpecs.size(); ++i)
+        humRaw[i] = apvts.getRawParameterValue (kHumanSpecs[i].id);
     for (int b = 0; b < perc::kNumBuses; ++b)
         for (int k = 0; k < kNumBusSpecs; ++k)
             busRaw[b][k] = apvts.getRawParameterValue (busParamId (b, kBusSpecs[k].id));
@@ -146,6 +154,16 @@ void PercForgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scratch.setSize (2, juce::jmax (1, samplesPerBlock));
     masterGain.reset (sampleRate, 0.05);
     masterGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (masterRaw->load()));
+    humanizer.prepare (sampleRate);
+    updateLatency();
+}
+
+// the humanizer's lookahead is latency only while it is on
+void PercForgeProcessor::updateLatency()
+{
+    const int want = humOnRaw->load() > 0.5f ? (int) std::floor (humRaw[9]->load() * getSampleRate() / 1000.0) : 0;
+    if (want != getLatencySamples())
+        setLatencySamples (want);
 }
 
 void PercForgeProcessor::syncParams()
@@ -187,45 +205,66 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     float* L = scratch.getWritePointer (0);
     float* R = scratch.getWritePointer (1);
 
-    // a groove previewed from the Grooves page: its notes merged in time with the host's
-    std::array<perc::GroovePlayer::Hit, 512> grooveHits;
-    const int numGrooveHits = groovePlayer.collect (getSampleRate(), numSamples, grooveHits.data(), (int) grooveHits.size());
-    int g = 0;
-    int pos = 0;
-    auto playGrooveUntil = [&] (int until)
-    {
-        for (; g < numGrooveHits && grooveHits[(size_t) g].offset < until; ++g)
-        {
-            const auto& h = grooveHits[(size_t) g];
-            if (h.offset > pos)
-            {
-                engine.render (L + pos, R + pos, h.offset - pos);
-                pos = h.offset;
-            }
-            engine.noteOn (h.note, h.velocity);
-        }
-    };
+    // this block's hits: the host's MIDI and a groove previewed from the Grooves page, in time order
+    using Ev = perc::Humanizer::Event;
+    std::array<Ev, 1024> evs;
+    int ne = 0;
     for (const auto meta : midi)
     {
         const auto msg = meta.getMessage();
-        const int when = juce::jlimit (0, numSamples, meta.samplePosition);
-        playGrooveUntil (when + 1);
-        if (when > pos)
-        {
-            engine.render (L + pos, R + pos, when - pos);
-            pos = when;
-        }
-        if (msg.isController() && msg.getControllerNumber() == 4)   // hi-hat pedal
-            engine.hatPedal = (float) msg.getControllerValue() / 127.0f;
+        const int when = juce::jlimit (0, numSamples - 1, meta.samplePosition);
+        if (msg.isController() && msg.getControllerNumber() == 4 && ne < (int) evs.size())   // hi-hat pedal
+            evs[(size_t) ne++] = { when, 1, 0, (float) msg.getControllerValue() / 127.0f };
         if (msg.isNoteOn())
         {
             int lp = learnPad.load();
             if (lp >= 0 && learnPad.compare_exchange_strong (lp, -1))
                 learnedNote.store ((lp << 8) | msg.getNoteNumber());
-            engine.noteOn (msg.getNoteNumber(), msg.getFloatVelocity());
+            if (ne < (int) evs.size())
+                evs[(size_t) ne++] = { when, 0, msg.getNoteNumber(), msg.getFloatVelocity() };
         }
     }
-    playGrooveUntil (numSamples);
+    {
+        std::array<perc::GroovePlayer::Hit, 512> grooveHits;
+        const int numGrooveHits = groovePlayer.collect (getSampleRate(), numSamples, grooveHits.data(), (int) grooveHits.size());
+        for (int i = 0; i < numGrooveHits && ne < (int) evs.size(); ++i)
+            evs[(size_t) ne++] = { grooveHits[(size_t) i].offset, 0, grooveHits[(size_t) i].note, grooveHits[(size_t) i].velocity };
+        std::stable_sort (evs.begin(), evs.begin() + ne, [] (const Ev& x, const Ev& y) { return x.offset < y.offset; });
+    }
+
+    // Humanize: every hit goes through the queue (lookahead +/- its variation); switched off, what is queued plays now
+    if (humOnRaw->load() > 0.5f)
+    {
+        perc::HumanizeParams hp;
+        float* f[] { &hp.timingMs, &hp.feelMs, &hp.snareMs, &hp.hatsMs, &hp.kickTight, &hp.velPct, &hp.driftPct,
+                     &hp.strengthPct, &hp.repeatPct, &hp.lookMs };
+        for (size_t i = 0; i < kHumanSpecs.size(); ++i) *f[i] = humRaw[i]->load();
+        for (int i = 0; i < ne; ++i)
+            humanizer.add (evs[(size_t) i], humanRole (evs[(size_t) i]), hp);
+        ne = humanizer.collect (numSamples, evs.data(), (int) evs.size());
+    }
+    else if (humanizer.hasPending())
+    {
+        std::array<Ev, 1024> queued;
+        const int nq = humanizer.collect (1, queued.data(), (int) queued.size());   // everything still waiting
+        for (int i = 0; i < nq && ne < (int) evs.size(); ++i)
+            evs[(size_t) ne++] = { 0, queued[(size_t) i].type, queued[(size_t) i].note, queued[(size_t) i].value };
+        std::stable_sort (evs.begin(), evs.begin() + ne, [] (const Ev& x, const Ev& y) { return x.offset < y.offset; });
+        humanizer.reset();
+    }
+
+    int pos = 0;
+    for (int i = 0; i < ne; ++i)
+    {
+        const auto& e = evs[(size_t) i];
+        if (e.offset > pos)
+        {
+            engine.render (L + pos, R + pos, e.offset - pos);
+            pos = e.offset;
+        }
+        if (e.type == 1) engine.hatPedal = e.value;
+        else             engine.noteOn (e.note, e.value);
+    }
     if (pos < numSamples)
         engine.render (L + pos, R + pos, numSamples - pos);
 
@@ -243,10 +282,29 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
 }
 
+// which humanize group a note belongs to: the group bus of the first pad it plays (General MIDI ride notes count as hats,
+// like the old REAPER script)
+perc::HumanRole PercForgeProcessor::humanRole (const perc::Humanizer::Event& e) const
+{
+    if (e.type != 0) return perc::HumanRole::other;
+    if (e.note == 51 || e.note == 53 || e.note == 59) return perc::HumanRole::hats;
+    for (int p = 0; p < perc::kNumPads; ++p)
+        if (engine.pads[(size_t) p].note == e.note)
+            switch (engine.pads[(size_t) p].bus)
+            {
+                case 0:  return perc::HumanRole::kick;
+                case 1:  return perc::HumanRole::snare;
+                case 3:  return perc::HumanRole::hats;
+                default: return perc::HumanRole::other;
+            }
+    return perc::HumanRole::other;
+}
+
 // ------------------------------------------------------------------ message-thread housekeeping
 
 void PercForgeProcessor::timerCallback()
 {
+    updateLatency();
     // finish MIDI learn
     const int learned = learnedNote.exchange (-1);
     if (learned >= 0)

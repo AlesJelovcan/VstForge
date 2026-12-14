@@ -145,8 +145,20 @@ reduction, dashed = threshold, markers where Attack / Hold / Decay act. **Attack
 ## Grooves: your MIDI files
 Open **Grooves**, press **Open MIDI folder...** and pick a folder of drum grooves (.mid). Every MIDI file in it and its
 subfolders is listed (type in the filter to narrow it: "jazz fill"). Click one to hear it on the current kit (Loop on
-or off, Play / Stop), see its notes per drum, and drag the picture into your DAW to use the file. General MIDI drum
-notes play the matching pads. The folder is remembered for next time (it is a PercForge setting, not part of a project).
+or off, Play / Stop), see its notes per drum, and grab **Drag to track** (or the picture) and drop it on a track to use
+the file. **Save MIDI...** writes it anywhere instead (then in REAPER: Insert > Media file). General MIDI drum notes play
+the matching pads. The folder is remembered for next time (it is a PercForge setting, not part of a project).
+
+## Humanize
+The **HUMANIZE** row on top of the Grooves page makes programmed drums feel played, live: your MIDI items are never
+changed, switch it off and they play exactly as written. It works on everything that plays the kit (MIDI items, live
+playing, the groove preview).
+- **Timing:** random spread (ms). **Feel:** the whole kit rushes (-) or lays back (+).
+- **Snare / Hats:** drag (+) or push (-) just those (hats include the ride). Groups follow each pad's mixer bus.
+- **Kick tight:** 1 keeps the kick on the grid. **Velocity:** random. **Drift:** slow ups and downs in energy.
+- **Strength:** every hit harder or softer. **Repeats:** quick repeats of the same drum come out softer.
+- **Lookahead:** notes can land early too: while Humanize is on, PercForge asks the DAW to send the MIDI this much
+  earlier (reported as latency). Make it bigger than your biggest push. Playing live, it is that much delay.
 
 ## Mixer: group busses
 The **Mixer** page has six busses like a drummer's desk: Kick, Snare, Toms, Hats, Cymbals, Perc. Every pad goes to one
