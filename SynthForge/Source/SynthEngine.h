@@ -4,6 +4,7 @@
 // prepare() allocates (reverb lines) and must be called off the audio thread or before playback.
 #include "Models.h"
 #include "Piano.h"
+#include "Organ.h"
 #include <array>
 #include <vector>
 
@@ -32,6 +33,7 @@ struct Voice
     bool attacking = true;
 
     PianoVoice piano;
+    OrganVoice organ;
 
     void start (int m, const NoteStart& s, float attackSec, uint64_t when)
     {
@@ -42,6 +44,7 @@ struct Voice
         switch (model)
         {
             case kPiano: piano.start (s); break;
+            case kOrgan: organ.start (s); break;
             default:     piano.start (s); break;
         }
     }
@@ -60,6 +63,7 @@ struct Voice
         switch (model)
         {
             case kPiano: alive = piano.render (vl, vr, n, c); break;
+            case kOrgan: alive = organ.render (vl, vr, n, c); break;
             default:     alive = piano.render (vl, vr, n, c); break;
         }
         const float g = modelGain (model);
@@ -173,6 +177,7 @@ public:
     {
         sr = (float) sampleRate;
         reverb.prepare (sr);
+        organBus.prepare (sr);
         allNotesOff (true);
         outGain = dbToGain (volumeDb);
     }
@@ -246,13 +251,24 @@ public:
             std::fill (l, l + n, 0.0f);
             std::fill (r, r + n, 0.0f);
 
+            // organ notes go through the organ's own drive and rotor first
+            float ol[kChunk] {}, orr[kChunk] {};
+            bool anyOrgan = false;
             for (auto& v : voices)
                 if (v.active)
                 {
                     BlockCtx c;
                     c.sr = sr; c.pitchMul = pitchMul; c.mod = modWheel; c.knobs = knobs[v.model];
-                    v.render (l, r, n, c);
+                    const bool isOrgan = v.model == kOrgan;
+                    anyOrgan |= isOrgan;
+                    v.render (isOrgan ? ol : l, isOrgan ? orr : r, n, c);
                 }
+            if (anyOrgan || organTail > 0)
+            {
+                organTail = anyOrgan ? (int) sr : organTail - n;   // let the rotor's delay line empty out
+                organBus.process (ol, orr, n, knobs[kOrgan], modWheel);
+                for (int i = 0; i < n; ++i) { l[i] += ol[i]; r[i] += orr[i]; }
+            }
 
             reverb.process (l, r, n, clamp01 (space));
 
@@ -287,6 +303,8 @@ private:
 
     std::array<Voice, kMaxVoices> voices;
     Reverb reverb;
+    OrganBus organBus;
+    int organTail = 0;
     float sr = 48000.0f, pitchMul = 1.0f, modWheel = 0.0f, outGain = 1.0f;
     bool sustainPedal = false;
     uint64_t counter = 0;
