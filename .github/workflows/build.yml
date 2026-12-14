@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          for p in VoxChain PercForge PedalForge MasterForge SynthForge; do
+          for p in VoxChain PercForge PedalForge SynthForge MasterForge; do
             art="build/$p/${p}_artefacts/Release"
             [[ -d "$art/VST3" ]] && cp -r "$art/VST3/"*.vst3 dist/
             [[ -d "$art/LV2" ]] && cp -r "$art/LV2/"*.lv2 dist/

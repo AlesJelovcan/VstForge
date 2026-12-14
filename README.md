@@ -119,7 +119,7 @@ cmake --build build -j
 **Or let GitHub build it:** every push builds all three systems (Actions tab > latest run > Artifacts),
 and pushing a tag like `v1.4.0` publishes a release.
 
-The engine tests run with plain g++: `PedalForge/tests/run.sh`, `MasterForge/tests/run.sh`.
+The engine tests run with plain g++: `PedalForge/tests/run.sh`, `MasterForge/tests/run.sh`, `SynthForge/tests/run.sh`.
 
 </details>
 
