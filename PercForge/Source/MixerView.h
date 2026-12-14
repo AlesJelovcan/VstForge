@@ -1,0 +1,174 @@
+#pragma once
+// The mixer page: one channel per group bus (Kick, Snare, Toms, Hats, Cymbals, Perc). Each pad goes to one bus
+// (the "Bus" knob of its channel strip); a bus has its own EQ, compressor, room send, pan and level, then the glue
+// compressor and master follow. Same signal flow as a drummer's desk: close mics -> group -> mix bus.
+
+#include "PluginProcessor.h"
+#include "HardwareLook.h"
+
+class MixerView : public juce::Component
+{
+public:
+    explicit MixerView (PercForgeProcessor& p) : proc (p)
+    {
+        for (int b = 0; b < perc::kNumBuses; ++b)
+            for (int k = 0; k < PercForgeProcessor::kNumBusSpecs; ++k)
+            {
+                const auto& spec = PercForgeProcessor::kBusSpecs[k];
+                auto& c = cells[(size_t) b][(size_t) k];
+                const bool fader = juce::String (spec.id) == "level";   // the bus level is a fader, like a desk
+                c.slider.setSliderStyle (fader ? juce::Slider::LinearVertical : juce::Slider::RotaryHorizontalVerticalDrag);
+                c.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
+                if (fader)
+                {
+                    c.slider.setColour (juce::Slider::trackColourId, busColour (b).withAlpha (0.8f));
+                    c.slider.setColour (juce::Slider::backgroundColourId, Colours::lcd);
+                    c.slider.setColour (juce::Slider::thumbColourId, Colours::text);
+                    c.slider.setSkewFactorFromMidPoint (0.0);
+                }
+                c.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+                c.slider.setColour (juce::Slider::rotarySliderFillColourId, colourFor (k));
+                if (juce::String (spec.unit).isNotEmpty() && juce::String (spec.unit) != ":1")
+                    c.slider.setTextValueSuffix (" " + juce::String (spec.unit));
+                c.label.setText (spec.name, juce::dontSendNotification);
+                c.label.setJustificationType (juce::Justification::centred);
+                c.label.setFont (juce::FontOptions (10.5f));
+                c.label.setColour (juce::Label::textColourId, Colours::dimText);
+                addAndMakeVisible (c.slider);
+                addAndMakeVisible (c.label);
+                c.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+                    proc.apvts, PercForgeProcessor::busParamId (b, spec.id), c.slider);
+            }
+    }
+
+    // meters and the list of pads on each bus
+    void tick()
+    {
+        bool changed = false;
+        for (int b = 0; b < perc::kNumBuses; ++b)
+        {
+            const float gr = proc.getBusReduction (b);
+            if (std::abs (gr - shownGr[(size_t) b]) > 0.05f) { shownGr[(size_t) b] = gr; changed = true; }
+        }
+        const int busField = perc::fieldIndex ("bus");
+        std::array<juce::String, perc::kNumBuses> lists;
+        for (int pad = 0; pad < perc::kNumPads; ++pad)
+        {
+            const int b = juce::jlimit (0, perc::kNumBuses - 1,
+                                        (int) proc.apvts.getRawParameterValue (PercForgeProcessor::paramId (pad, busField))->load());
+            auto& l = lists[(size_t) b];
+            l << (l.isEmpty() ? "" : ", ") << proc.getPadName (pad).upToFirstOccurrenceOf (" (", false, false);
+        }
+        if (lists != padLists) { padLists = lists; changed = true; }
+        if (changed) repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        for (int b = 0; b < perc::kNumBuses; ++b)
+        {
+            const auto r = columns[(size_t) b];
+            g.setColour (Colours::bg.withAlpha (0.55f));
+            g.fillRoundedRectangle (r.toFloat(), 6.0f);
+            g.setColour (Colours::outline);
+            g.drawRoundedRectangle (r.toFloat(), 6.0f, 1.0f);
+            g.setColour (busColour (b));
+            g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+            g.drawText (juce::String (perc::busName (b)).toUpperCase(), r.getX(), r.getY() + 4, r.getWidth(), 18, juce::Justification::centred);
+            g.setColour (Colours::dimText);
+            g.setFont (juce::FontOptions (9.5f));
+            g.drawFittedText (padLists[(size_t) b].isEmpty() ? juce::String ("no pads") : padLists[(size_t) b],
+                              r.getX() + 4, r.getY() + 22, r.getWidth() - 8, 36, juce::Justification::centredTop, 3, 0.9f);
+
+            // section captions
+            g.setColour (Colours::text.withAlpha (0.7f));
+            g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+            for (auto [y, t] : { std::pair<int, const char*> { eqY, "EQ" }, { compY, "COMPRESSOR" }, { outY, "SEND + OUT" } })
+            {
+                g.drawText (t, r.getX(), y, r.getWidth(), 12, juce::Justification::centred);
+                g.setColour (Colours::outline);
+                g.drawHorizontalLine (y - 3, (float) r.getX() + 8.0f, (float) r.getRight() - 8.0f);
+                g.setColour (Colours::text.withAlpha (0.7f));
+            }
+
+            // gain reduction meter at the bottom
+            auto m = juce::Rectangle<int> (r.getX() + 8, r.getBottom() - 20, r.getWidth() - 16, 8);
+            g.setColour (Colours::lcd);
+            g.fillRoundedRectangle (m.toFloat(), 3.0f);
+            const float w = (float) m.getWidth() * juce::jlimit (0.0f, 1.0f, shownGr[(size_t) b] / 20.0f);
+            g.setColour (Colours::blood);
+            g.fillRoundedRectangle (m.toFloat().removeFromRight (w), 3.0f);
+            g.setColour (Colours::dimText);
+            g.setFont (juce::FontOptions (9.0f));
+            g.drawText ("GR " + juce::String (shownGr[(size_t) b], 1) + " dB", m.translated (0, -12).withHeight (11), juce::Justification::centred);
+        }
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (4);
+        const int colW = area.getWidth() / perc::kNumBuses;
+        // knob layout per column: EQ 2x2, compressor 3+2, then room / pan / level
+        const int top = area.getY() + 62;
+        const int bottom = area.getBottom() - 36;
+        const int knobH = juce::jlimit (52, 80, (bottom - top - 3 * 22 - 160) / 5);
+        const int step = knobH + 6;   // room between a value and the next label
+        eqY = top;
+        compY = eqY + 16 + 2 * step + 4;
+        outY = compY + 16 + 2 * step + 4;
+        for (int b = 0; b < perc::kNumBuses; ++b)
+        {
+            auto col = area.removeFromLeft (colW).reduced (3, 0);
+            columns[(size_t) b] = col;
+            auto inner = col.reduced (4, 0);
+            auto place = [&] (int k, int x, int y, int w, int h)
+            {
+                auto& c = cells[(size_t) b][(size_t) k];
+                auto cell = juce::Rectangle<int> (inner.getX() + x, y, w, h);
+                c.label.setBounds (cell.removeFromTop (12));
+                c.slider.setBounds (cell);
+            };
+            const int half = inner.getWidth() / 2, third = inner.getWidth() / 3;
+            const int h = knobH;
+            // EQ: Low, High / Mid, Mid Freq
+            place (0, 0, eqY + 16, half, h);            place (3, half, eqY + 16, half, h);
+            place (2, 0, eqY + 16 + step, half, h);     place (1, half, eqY + 16 + step, half, h);
+            // compressor: Threshold, Ratio, Makeup / Attack, Release
+            place (4, 0, compY + 16, third, h);         place (5, third, compY + 16, third, h);   place (8, 2 * third, compY + 16, third, h);
+            place (6, 0, compY + 16 + step, half, h);   place (7, half, compY + 16 + step, half, h);
+            // out: Room, Pan, then the level fader down to the meter
+            place (11, 0, outY + 16, half, h);          place (10, half, outY + 16, half, h);
+            const int faderTop = outY + 16 + step;
+            place (9, inner.getWidth() / 4, faderTop, inner.getWidth() / 2, juce::jmax (60, bottom - 8 - faderTop));
+        }
+    }
+
+    static juce::Colour busColour (int b)
+    {
+        const juce::Colour c[perc::kNumBuses] { Colours::body, Colours::character, Colours::tone, Colours::noise, Colours::output, Colours::motion };
+        return c[juce::jlimit (0, perc::kNumBuses - 1, b)];
+    }
+
+private:
+    static juce::Colour colourFor (int k)
+    {
+        if (k < 4) return Colours::tone;          // EQ
+        if (k < 9) return Colours::character;     // compressor
+        if (k == 11) return Colours::motion;      // room
+        return Colours::output;                   // pan, level
+    }
+
+    struct Cell
+    {
+        juce::Slider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+
+    PercForgeProcessor& proc;
+    std::array<std::array<Cell, PercForgeProcessor::kNumBusSpecs>, perc::kNumBuses> cells;
+    std::array<juce::Rectangle<int>, perc::kNumBuses> columns;
+    std::array<float, perc::kNumBuses> shownGr {};
+    std::array<juce::String, perc::kNumBuses> padLists;
+    int eqY = 0, compY = 0, outY = 0;
+};

@@ -1,28 +1,46 @@
 #include "PluginEditor.h"
+#if PERCFORGE_ART
+ #include "PercArt.h"
+#endif
 
-namespace Colours
-{
-    const juce::Colour bg       { 0xff0f1014 };
-    const juce::Colour panel    { 0xff1b1d24 };
-    const juce::Colour outline  { 0xff2c303a };
-    const juce::Colour accent   { 0xffff8a3d };   // orange
-    const juce::Colour accent2  { 0xff4fd1c5 };   // teal (hits)
-    const juce::Colour blood    { 0xffd6455d };   // learn / horror red
-    const juce::Colour text     { 0xffe6e8eb };
-    const juce::Colour dimText  { 0xff8a919c };
-}
 
 static juce::Font font (float size, bool bold = false)
 {
     return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain));
 }
 
+// panels are smoked glass when there is artwork behind them
+static bool hasArt = false;
+static juce::Colour panelFill() { return hasArt ? Colours::panel.withAlpha (0.82f) : Colours::panel; }
+
+// knob and title colour of each section, taken from the painting (like MasterForge's modules)
+static juce::Colour groupColour (int group)
+{
+    switch (group)
+    {
+        case perc::gBody:   return Colours::body;
+        case perc::gTone:   return Colours::tone;
+        case perc::gNoise:  return Colours::noise;
+        case perc::gMotion:
+        case perc::gRes:    return Colours::motion;
+        case perc::gChar:
+        case perc::gStrip:  return Colours::character;
+        case perc::gSample: return Colours::accent2;
+        default:            return Colours::output;
+    }
+}
+
 static void drawPanel (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title, juce::Colour titleColour = Colours::accent)
 {
-    g.setColour (Colours::panel);
+    g.setColour (panelFill());
     g.fillRoundedRectangle (r.toFloat(), 8.0f);
     g.setColour (Colours::outline);
     g.drawRoundedRectangle (r.toFloat(), 8.0f, 1.0f);
+    // screws in the corners, like MasterForge's plates
+    const auto rf = r.toFloat().reduced (7.0f);
+    float angle = (float) (r.getX() * 7 + r.getY() * 3);
+    for (auto pt : { rf.getTopRight(), rf.getBottomLeft(), rf.getBottomRight() })
+        hw::drawScrew (g, pt, 3.2f, angle += 0.9f);
     g.setColour (titleColour);
     g.setFont (font (11.0f, true));
     g.drawText (title, r.getX() + 10, r.getY() + 4, r.getWidth() - 20, 14, juce::Justification::centredLeft);
@@ -41,6 +59,8 @@ BucketBox::BucketBox (PercForgeProcessor& p, int bucketIndex) : proc (p), bucket
                               [this] (const juce::FileChooser& fc) { addFiles (fc.getResults()); });
     };
     clearButton.onClick = [this] { proc.clearBucket (pad, bucket); refresh(); };
+    addButton.getProperties().set ("noLed", true);
+    clearButton.getProperties().set ("noLed", true);
     addAndMakeVisible (addButton);
     addAndMakeVisible (clearButton);
 }
@@ -88,7 +108,7 @@ void BucketBox::paint (juce::Graphics& g)
 {
     static const char* ranges[perc::kNumBuckets] { "vel 1-40", "vel 41-80", "vel 81-110", "vel 111-127" };
     auto r = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (dragOver ? Colours::accent.withAlpha (0.25f) : Colours::bg);
+    g.setColour (dragOver ? Colours::accent.withAlpha (0.25f) : Colours::bg.withAlpha (hasArt ? 0.7f : 1.0f));
     g.fillRoundedRectangle (r, 6.0f);
     g.setColour (dragOver ? Colours::accent : Colours::outline);
     g.drawRoundedRectangle (r, 6.0f, 1.0f);
@@ -110,7 +130,7 @@ void BucketBox::paint (juce::Graphics& g)
     else
     {
         g.setColour (Colours::accent2);
-        const int shown = juce::jmin (3, names.size());
+        const int shown = juce::jmin (names.size(), juce::jmax (1, (getHeight() - 24 - 34) / 14 - 1));
         for (int i = 0; i < shown; ++i, y += 14)
             g.drawText (names[i], 8, y, getWidth() - 16, 14, juce::Justification::centredLeft, true);
         if (names.size() > shown)
@@ -131,38 +151,23 @@ void BucketBox::resized()
 // =====================================================================================  Editor
 
 PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
-    : AudioProcessorEditor (&p), proc (p)
+    : AudioProcessorEditor (&p), proc (p), builder (p), mixer (p), drumView (p), grooves (p)
 {
-    lnf.setColour (juce::Slider::rotarySliderFillColourId, Colours::accent);
-    lnf.setColour (juce::Slider::rotarySliderOutlineColourId, Colours::outline);
-    lnf.setColour (juce::Slider::thumbColourId, Colours::text);
-    lnf.setColour (juce::Slider::textBoxTextColourId, Colours::text);
-    lnf.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-    lnf.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
-    lnf.setColour (juce::Label::textColourId, Colours::dimText);
-    lnf.setColour (juce::TextButton::buttonColourId, Colours::panel);
-    lnf.setColour (juce::TextButton::textColourOffId, Colours::text);
-    lnf.setColour (juce::TextButton::textColourOnId, Colours::text);
-    lnf.setColour (juce::ToggleButton::textColourId, Colours::text);
-    lnf.setColour (juce::ToggleButton::tickColourId, Colours::accent);
-    lnf.setColour (juce::ComboBox::backgroundColourId, Colours::panel);
-    lnf.setColour (juce::ComboBox::outlineColourId, Colours::outline);
-    lnf.setColour (juce::ComboBox::textColourId, Colours::text);
-    lnf.setColour (juce::ComboBox::arrowColourId, Colours::accent);
-    lnf.setColour (juce::PopupMenu::backgroundColourId, Colours::panel);
-    lnf.setColour (juce::PopupMenu::textColourId, Colours::text);
-    lnf.setColour (juce::PopupMenu::headerTextColourId, Colours::accent);
-    lnf.setColour (juce::PopupMenu::highlightedBackgroundColourId, Colours::accent.withAlpha (0.35f));
+#if PERCFORGE_ART
+    {
+        int size = 0;
+        if (auto* data = PercArt::getNamedResource (PercArt::namedResourceList[0], size))
+            painting = juce::ImageCache::getFromMemory (data, size);
+    }
+#endif
+    hasArt = painting.isValid();
     setLookAndFeel (&lnf);
 
-    // --- pads ---
+    // --- pads: a drum kit you can hit ---
+    kitView.onHit = [this] (int pad, float velocity) { selectPad (pad); proc.auditionPad (pad, velocity); };
+    addAndMakeVisible (kitView);
     for (int i = 0; i < perc::kNumPads; ++i)
-    {
-        auto& b = padButtons[(size_t) i];
-        b.onClick = [this, i] { selectPad (i); proc.auditionPad (i); };
-        addAndMakeVisible (b);
         lastHits[(size_t) i] = proc.getHitCount (i);
-    }
 
     // --- per-pad controls ---
     for (int f = 0; f < perc::kNumSpecs; ++f)
@@ -173,6 +178,8 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
         k.label.setText (spec.name, juce::dontSendNotification);
         k.label.setJustificationType (juce::Justification::centred);
         k.label.setFont (font (11.0f));
+        k.label.setColour (juce::Label::textColourId, Colours::dimText);
+        k.slider.setColour (juce::Slider::rotarySliderFillColourId, groupColour (spec.group));
         addAndMakeVisible (k.label);
 
         if (k.isToggle)
@@ -186,10 +193,14 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
             k.slider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 80, 22);
             k.label.setJustificationType (juce::Justification::centredRight);
             addAndMakeVisible (k.slider);
+            for (auto* c : k.slider.getChildren())   // the stepper's +/- are plain push buttons
+                if (auto* b = dynamic_cast<juce::Button*> (c))
+                    b->getProperties().set ("noLed", true);
         }
         else
         {
             k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 15);
+            k.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
             if (juce::String (spec.unit).isNotEmpty())
                 k.slider.setTextValueSuffix (" " + juce::String (spec.unit));
             addAndMakeVisible (k.slider);
@@ -197,15 +208,20 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
     }
 
     // --- global space + master ---
-    const char* globalIds[4]   { "spaceSize", "spaceDark", "spaceLevel", "master" };
-    const char* globalNames[4] { "Size", "Dark", "Level", "Master" };
-    for (int i = 0; i < 4; ++i)
+    const char* globalIds[8]   { "spaceSize", "spaceDark", "spaceLevel", "micClose", "micOH", "micRoom", "glue", "master" };
+    const char* globalNames[8] { "Size", "Dark", "Level", "Close", "Overheads", "Room Mic", "Glue", "Master" };
+    for (int i = 0; i < 8; ++i)
     {
         auto& gk = globals[(size_t) i];
         gk.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 15);
+        gk.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         gk.label.setText (globalNames[i], juce::dontSendNotification);
         gk.label.setJustificationType (juce::Justification::centred);
         gk.label.setFont (font (11.0f));
+        gk.label.setColour (juce::Label::textColourId, Colours::dimText);
+        gk.slider.setColour (juce::Slider::rotarySliderFillColourId, i < 3 ? Colours::motion : i < 6 ? Colours::accent2 : i == 6 ? Colours::character : Colours::output);
+        if (i >= 3 && i < 6)
+            gk.slider.setTooltip ("The whole kit's mic level (Full packs: close mics, overheads, room kept apart)");
         addAndMakeVisible (gk.slider);
         addAndMakeVisible (gk.label);
         gk.attachment = std::make_unique<SliderAttachment> (proc.apvts, globalIds[i], gk.slider);
@@ -239,7 +255,10 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
     soundPrev.setTooltip ("Previous sound for this pad (plays it)");
     soundNext.setTooltip ("Next sound for this pad (plays it)");
     for (auto* b : { &kitPrev, &kitNext, &soundPrev, &soundNext })
+    {
+        b->getProperties().set ("noLed", true);
         addAndMakeVisible (b);
+    }
 
     // --- sound templates, grouped by category ---
     {
@@ -281,10 +300,32 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
         proc.auditionPad (selectedPad);
     };
     learnButton.onClick  = [this] { proc.startLearn (selectedPad); showMessage ("Hit a drum or key to set the trigger note"); };
+    importButton.onClick = [this]
+    {
+        takeChooser = std::make_unique<juce::FileChooser> ("One recording of many hits of one drum",
+                                                           juce::File(), proc.getFormatManager().getWildcardForAllFormats());
+        takeChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      const auto f = fc.getResult();
+                                      if (! f.existsAsFile()) return;
+                                      showMessage (proc.importTake (selectedPad, f));
+                                      for (auto& b : buckets) b->refresh();
+                                      proc.auditionPad (selectedPad);
+                                  });
+    };
+    importButton.setTooltip ("Load one recording with many hits of one drum (soft to hard). PercForge finds every hit, "
+                             "measures how hard it was struck and fills this pad's buckets, so every velocity has "
+                             "its own real hits. Replaces this pad's samples.");
     mutateButton.setTooltip ("Nudge every sound knob a little at random");
     randomButton.setTooltip ("Random starting sound, heavily mutated");
-    for (auto* b : { &playButton, &mutateButton, &randomButton, &copyButton, &pasteButton, &learnButton })
+    for (auto* b : { &playButton, &mutateButton, &randomButton, &copyButton, &pasteButton, &learnButton, &importButton })
+    {
+        if (b != &learnButton)
+            b->getProperties().set ("noLed", true);   // plain push buttons; Learn has an LED that lights while learning
         addAndMakeVisible (b);
+    }
+    learnButton.setColour (juce::TextButton::buttonOnColourId, Colours::blood);
 
     padTitle.setFont (font (17.0f, true));
     padTitle.setColour (juce::Label::textColourId, Colours::text);
@@ -302,11 +343,31 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
         addAndMakeVisible (*buckets[(size_t) b]);
     }
 
+    // --- pages ---
+    const char* pageTips[kNumPages] { "The selected pad's sound in depth: synthesis, samples, every knob",
+                                      "Build a kit from real recorded drums: jazz, rock, metal... then swap any piece",
+                                      "Group busses: EQ, compressor, room, pan and level for kick, snare, toms, hats, cymbals, percussion",
+                                      "The selected drum: tune, attack, hold, decay, punch, cuts, EQ, compressor, with a picture of what they do",
+                                      "Your MIDI grooves: open a folder, click one to hear it on this kit, drag it into the DAW" };
+    for (int i = 0; i < kNumPages; ++i)
+    {
+        auto& b = pageButtons[(size_t) i];
+        b.setClickingTogglesState (false);
+        b.setTooltip (pageTips[i]);
+        b.onClick = [this, i] { setPage (i); };
+        addAndMakeVisible (b);
+    }
+    addChildComponent (builder);
+    addChildComponent (mixer);
+    addChildComponent (drumView);
+    addChildComponent (grooves);
+
     setResizable (true, true);
-    setResizeLimits (1050, 760, 1800, 1300);
-    setSize (1270, 950);
+    setResizeLimits (1250, 900, 2000, 1400);
+    setSize (1500, 1040);
     selectPad (0);
-    showMessage ("Click a pad to hear it. Drop your own sounds into the buckets.");
+    setPage (pageDrum);
+    showMessage ("Click a pad to hear it. Drop your own sounds into the buckets, or import a multi-hit take.");
     startTimerHz (30);
 }
 
@@ -364,6 +425,7 @@ void PercForgeEditor::selectPad (int pad)
     }
     for (auto& b : buckets)
         b->setPad (pad);
+    drumView.setPad (pad);
     timerCallback();
 }
 
@@ -379,27 +441,20 @@ void PercForgeEditor::timerCallback()
         if (hits != lastHits[idx])
         {
             lastHits[idx] = hits;
-            flashFrames[idx] = 6;
+            kitView.flash (i);
         }
-
-        juce::Colour c = Colours::panel;
-        if (i == selectedPad)     c = Colours::accent.withAlpha (0.35f);
-        if (i == learning)        c = Colours::blood.withAlpha (0.6f);
-        if (flashFrames[idx] > 0) { c = Colours::accent2.withAlpha (0.2f + 0.12f * (float) flashFrames[idx]); --flashFrames[idx]; }
-        padButtons[idx].setColour (juce::TextButton::buttonColourId, c);
-
         const int note = (int) proc.apvts.getRawParameterValue (PercForgeProcessor::paramId (i, noteField))->load();
-        const auto text = proc.getPadName (i) + "\n" + juce::MidiMessage::getMidiNoteName (note, true, true, 3)
-                        + (proc.padHasSamples (i) ? "  +smp" : "");
-        if (padButtons[idx].getButtonText() != text)
-            padButtons[idx].setButtonText (text);
+        kitView.setPadInfo (i, proc.getPadName (i), juce::MidiMessage::getMidiNoteName (note, true, true, 3), proc.padHasSamples (i));
     }
+    kitView.setSelected (selectedPad);
+    kitView.setLearning (learning);
+    kitView.tick();
 
     const auto title = "Pad " + juce::String (selectedPad + 1) + ": " + proc.getPadName (selectedPad);
     if (padTitle.getText() != title)
         padTitle.setText (title, juce::dontSendNotification);
 
-    learnButton.setColour (juce::TextButton::buttonColourId, learning >= 0 ? Colours::blood : Colours::panel);
+    learnButton.setToggleState (learning >= 0, juce::dontSendNotification);
     if (kitBox.getSelectedId() != proc.getCurrentProgram() + 1)
         kitBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
 
@@ -408,31 +463,149 @@ void PercForgeEditor::timerCallback()
 
     if (messageTicks > 0 && --messageTicks == 0)
         statusLabel.setText ({}, juce::dontSendNotification);
+
+    // real drums: download / loading progress on the Build kit tab and in the message line
+    {
+        const auto stage = proc.getKitStage();
+        const bool busy = proc.isKitBusy();
+        const int pct = (int) std::lround (proc.getKitProgress() * 100.0f);
+        if (stage != shownKitStage || (busy && pct != shownKitPercent) || busy != wasBusy)
+        {
+            shownKitStage = stage;
+            shownKitPercent = pct;
+            const bool showPct = stage == realkits::Stage::downloading || stage == realkits::Stage::loading;
+            pageButtons[pageBuilder].setButtonText (! busy ? juce::String ("Build kit")
+                                                    : stage == realkits::Stage::downloading ? "Downloading " + juce::String (pct) + "%"
+                                                    : stage == realkits::Stage::unpacking ? juce::String ("Unpacking...")
+                                                    : "Loading " + juce::String (pct) + "%");
+            if (stage != realkits::Stage::idle)
+                showMessage (proc.getKitMessage() + (busy && showPct ? "  " + juce::String (pct) + "%" : juce::String()));
+            if (busy != wasBusy)
+            {
+                wasBusy = busy;
+                if (busy) builder.refresh();
+                else      builder.packsChanged();   // installed packs, enabled boxes
+            }
+        }
+    }
+    if (page == pageMixer)
+        mixer.tick();
+    drumView.tick();
+    grooves.tick();
+
+    // compressor meters
+    const float padGr = proc.getPadReduction (selectedPad), glueGr = proc.getGlueReduction();
+    if (std::abs (padGr - shownPadGr) > 0.05f) { shownPadGr = padGr; repaint (groupRects[(size_t) perc::gStrip]); }
+    if (std::abs (glueGr - shownGlueGr) > 0.05f) { shownGlueGr = glueGr; repaint (spaceRect); }
+}
+
+void PercForgeEditor::setPage (int newPage)
+{
+    page = newPage;
+    for (int i = 0; i < kNumPages; ++i)
+        pageButtons[(size_t) i].setToggleState (i == page, juce::dontSendNotification);
+    const bool sound = page == pageSound;
+    for (auto& k : knobs)
+    {
+        k.slider.setVisible (sound && ! k.isToggle);
+        k.toggle.setVisible (sound && k.isToggle);
+        k.label.setVisible (sound);
+    }
+    for (juce::Component* c : { (juce::Component*) &padTitle, (juce::Component*) &soundBox, (juce::Component*) &soundPrev,
+                                (juce::Component*) &soundNext, (juce::Component*) &playButton, (juce::Component*) &mutateButton,
+                                (juce::Component*) &randomButton, (juce::Component*) &copyButton, (juce::Component*) &pasteButton,
+                                (juce::Component*) &learnButton, (juce::Component*) &importButton })
+        c->setVisible (sound);
+    builder.setVisible (page == pageBuilder);
+    mixer.setVisible (page == pageMixer);
+    drumView.setVisible (page == pageDrum);
+    grooves.setVisible (page == pageGrooves);
+    if (page == pageBuilder) builder.refresh();
+    resized();
+    repaint();
+}
+
+void PercForgeEditor::drawMeter (juce::Graphics& g, juce::Rectangle<int> panel, float reductionDb)
+{
+    auto r = juce::Rectangle<int> (panel.getRight() - 150, panel.getY() + 6, 140, 10);
+    g.setColour (Colours::dimText);
+    g.setFont (font (10.0f));
+    g.drawText ("GR " + juce::String (reductionDb, 1) + " dB", r.removeFromLeft (60), juce::Justification::centredRight);
+    r.removeFromLeft (6);
+    g.setColour (Colours::bg);
+    g.fillRoundedRectangle (r.toFloat(), 3.0f);
+    const float w = (float) r.getWidth() * juce::jlimit (0.0f, 1.0f, reductionDb / 20.0f);
+    g.setColour (Colours::blood);
+    g.fillRoundedRectangle (r.toFloat().removeFromRight (w), 3.0f);   // grows leftward, like a hardware GR meter
+}
+
+// The artwork, scaled to cover the window, darkened a little so the panels and text read; drawn once per size
+void PercForgeEditor::renderBackdrop()
+{
+    backdrop = {};
+    if (! painting.isValid() || getWidth() <= 0 || getHeight() <= 0)
+        return;
+    const int w = getWidth(), h = getHeight();
+    backdrop = juce::Image (juce::Image::RGB, w, h, true);
+    juce::Graphics g (backdrop);
+    const float scale = juce::jmax ((float) w / (float) painting.getWidth(), (float) h / (float) painting.getHeight());
+    const float pw = (float) painting.getWidth() * scale, ph = (float) painting.getHeight() * scale;
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+    g.drawImage (painting, juce::Rectangle<float> (((float) w - pw) * 0.5f, ((float) h - ph) * 0.35f, pw, ph));
+    g.fillAll (juce::Colours::black.withAlpha (0.25f));
+    g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.65f), 0.0f, 0.0f,
+                                             juce::Colours::transparentBlack, 0.0f, 70.0f, false));
+    g.fillRect (0, 0, w, 70);
 }
 
 void PercForgeEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (Colours::bg);
+    if (backdrop.isValid())
+        g.drawImageAt (backdrop, 0, 0);
+    else
+        g.fillAll (Colours::bg);
+    if (hasArt)
+    {
+        // smoked strips behind the toolbar and the messages, so text never sits right on the painting
+        g.setColour (Colours::bg.withAlpha (0.72f));
+        if (page == pageSound)
+            g.fillRoundedRectangle (toolbarRect.toFloat().expanded (6.0f, 4.0f), 8.0f);
+        g.fillRoundedRectangle (statusRect.toFloat().expanded (4.0f), 8.0f);
+    }
 
     g.setColour (Colours::text);
     g.setFont (font (24.0f, true));
     g.drawText ("PERCFORGE", 18, 12, 200, 32, juce::Justification::centredLeft);
     g.setColour (Colours::dimText);
     g.setFont (font (12.0f));
-    g.drawText ("generated drums: acoustic rock / jazz / metal, electronic, horror, your own sounds",
-                200, 16, 520, 26, juce::Justification::centredLeft);
+    g.drawText ("generated + real recorded drums, your own takes",
+                200, 16, juce::jmax (0, pageButtons[pageDrum].getX() - 210), 26, juce::Justification::centredLeft);
 
-    drawPanel (g, padsRect, "PADS");
-    drawPanel (g, spaceRect, "SPACE (reverb) + MASTER");
-    for (int gi = 0; gi < perc::kNumGroups; ++gi)
-        if (gi != perc::gTrigger && ! groupRects[(size_t) gi].isEmpty())
-            drawPanel (g, groupRects[(size_t) gi], perc::groupName (gi),
-                       gi == perc::gSample ? Colours::accent2 : Colours::accent);
+    drawPanel (g, padsRect, "KIT: 32 pads. Click to play, middle = harder, right-click a crash to choke");
+    drawPanel (g, spaceRect, "SPACE (reverb), KIT MICS (Full packs), GLUE + MASTER");
+    drawMeter (g, spaceRect, shownGlueGr);
     drawPanel (g, bucketsRect, "EXPRESSION BUCKETS: hit softer or harder to pick a bucket", Colours::accent2);
+    if (page == pageBuilder)
+        drawPanel (g, pageRect, "BUILD A KIT FROM REAL DRUMS", Colours::accent2);
+    else if (page == pageGrooves)
+        drawPanel (g, pageRect, "GROOVES: your MIDI files, played on this kit", Colours::accent2);
+    else if (page == pageDrum)
+        drawPanel (g, pageRect, "DRUM: " + proc.getPadName (selectedPad) + "  (pad " + juce::String (selectedPad + 1) + ")", Colours::accent2);
+    else if (page == pageMixer)
+        drawPanel (g, pageRect, "MIXER: each pad goes to a group bus (the Bus knob on its strip), then Space, Glue and Master", Colours::accent);
+    else
+    {
+        for (int gi = 0; gi < perc::kNumGroups; ++gi)
+            if (gi != perc::gTrigger && ! groupRects[(size_t) gi].isEmpty())
+                drawPanel (g, groupRects[(size_t) gi], perc::groupName (gi), groupColour (gi));
+        if (! groupRects[(size_t) perc::gStrip].isEmpty())
+            drawMeter (g, groupRects[(size_t) perc::gStrip], shownPadGr);
+    }
 }
 
 void PercForgeEditor::resized()
 {
+    renderBackdrop();
     auto area = getLocalBounds().reduced (12);
 
     // header
@@ -442,19 +615,24 @@ void PercForgeEditor::resized()
     kitBox.setBounds (header.removeFromRight (240).reduced (0, 6));
     header.removeFromRight (4);
     kitPrev.setBounds (header.removeFromRight (32).reduced (0, 6));
+    header.removeFromRight (16);
+    for (int i : { pageGrooves, pageMixer, pageBuilder, pageSound, pageDrum })   // right to left: Drum, Sound design, Build kit, Mixer, Grooves
+    {
+        pageButtons[(size_t) i].setBounds (header.removeFromRight (i == pageBuilder || i == pageSound ? 110 : 80).reduced (0, 6));
+        header.removeFromRight (4);
+    }
     area.removeFromTop (8);
 
     // ---- left column: pads, space, status ----
-    auto left = area.removeFromLeft (318);
+    // left column: the kit, sized to its drawing, then the room, messages and the buckets
+    auto left = area.removeFromLeft (juce::jlimit (480, 760, (int) ((float) getWidth() * 0.4f)));
     area.removeFromLeft (14);
 
-    padsRect = left.removeFromTop (330);
+    padsRect = left.removeFromTop ((left.getWidth() - 12) * 650 / 1180 + 24);
     {
-        auto grid = padsRect.reduced (8);
-        grid.removeFromTop (16);
-        const int cw = grid.getWidth() / 4, ch = grid.getHeight() / 4;
-        for (int i = 0; i < perc::kNumPads; ++i)
-            padButtons[(size_t) i].setBounds (juce::Rectangle<int> (grid.getX() + (i % 4) * cw, grid.getY() + (i / 4) * ch, cw, ch).reduced (3));
+        auto kit = padsRect.reduced (6);
+        kit.removeFromTop (16);
+        kitView.setBounds (kit);
     }
     left.removeFromTop (8);
 
@@ -462,7 +640,7 @@ void PercForgeEditor::resized()
     {
         auto inner = spaceRect.reduced (6);
         inner.removeFromTop (18);
-        const int w = inner.getWidth() / 4;
+        const int w = inner.getWidth() / (int) globals.size();
         for (auto& gk : globals)
         {
             auto cell = inner.removeFromLeft (w);
@@ -471,9 +649,31 @@ void PercForgeEditor::resized()
         }
     }
     left.removeFromTop (8);
-    statusLabel.setBounds (left.removeFromTop (60));
+    statusRect = left.removeFromTop (44);
+    statusLabel.setBounds (statusRect);
+    left.removeFromTop (8);
+    bucketsRect = left;
+    {
+        auto inner = bucketsRect.reduced (6);
+        inner.removeFromTop (16);
+        const int bw = inner.getWidth() / perc::kNumBuckets;
+        for (auto& b : buckets)
+            b->setBounds (inner.removeFromLeft (bw).reduced (3, 0));
+    }
 
-    // ---- right: toolbar ----
+    // ---- right: the page ----
+    pageRect = area;
+    {
+        auto inner = pageRect.reduced (6);
+        inner.removeFromTop (18);
+        builder.setBounds (inner);
+        mixer.setBounds (inner);
+        drumView.setBounds (inner);
+        grooves.setBounds (inner);
+    }
+
+    // ---- right, Pad sound page: toolbar ----
+    toolbarRect = area.withHeight (64);
     auto row1 = area.removeFromTop (30);
     padTitle.setBounds (row1.removeFromLeft (260));
     {
@@ -500,12 +700,15 @@ void PercForgeEditor::resized()
         b->setBounds (row2.removeFromLeft (76));
         row2.removeFromLeft (6);
     }
+    row2.removeFromLeft (6);
+    importButton.setBounds (row2.removeFromLeft (juce::jmin (200, row2.getWidth())));
     area.removeFromTop (10);
 
     // ---- right: knob rows ----
     const std::vector<std::vector<int>> rows {
-        { perc::gBody }, { perc::gTone }, { perc::gNoise }, { perc::gMotion, perc::gRes }, { perc::gChar, perc::gOut }, { perc::gSample } };
-    const int knobW = juce::jlimit (56, 96, (area.getWidth() - 40) / 10);   // scales with window size
+        { perc::gBody }, { perc::gTone }, { perc::gNoise }, { perc::gMotion, perc::gRes }, { perc::gChar, perc::gOut },
+        { perc::gStrip }, { perc::gSample }, { perc::gShape } };
+    const int knobW = juce::jlimit (54, 96, (area.getWidth() - 40) / 10);   // scales with window size
     const int rowH = (area.getHeight() - 8 * ((int) rows.size() - 1)) / (int) rows.size();
 
     for (auto& rg : groupRects) rg = {};
@@ -536,15 +739,6 @@ void PercForgeEditor::resized()
                 else
                     k.slider.setBounds (cell);
             }
-        }
-        if (ri == rows.size() - 1)
-        {
-            bucketsRect = row;
-            auto inner = row.reduced (6);
-            inner.removeFromTop (16);
-            const int bw = inner.getWidth() / perc::kNumBuckets;
-            for (auto& b : buckets)
-                b->setBounds (inner.removeFromLeft (bw).reduced (3, 0));
         }
     }
 }

@@ -19,6 +19,8 @@ jobs:
         run: VoxChain/tests/run.sh --full
       - name: SynthForge (no JUCE needed)
         run: SynthForge/tests/run.sh
+      - name: PercForge (no JUCE needed)
+        run: PercForge/tests/run.sh --full
 
   masterforge-tests:
     name: MasterForge engine tests
@@ -55,7 +57,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build libasound2-dev libjack-jackd2-dev ladspa-sdk \
             libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
-            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev mesa-common-dev
+            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev mesa-common-dev \
+            libcurl4-openssl-dev
 
       - name: Configure
         shell: bash

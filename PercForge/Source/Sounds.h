@@ -2,6 +2,7 @@
 // Sound templates and full kits. Each template only lists what differs from PadParams defaults
 // (note and choke come from the kit, not the template).
 #include "DrumEngine.h"
+#include <string>
 
 namespace perc
 {
@@ -302,7 +303,7 @@ struct Kit
     const char* name;
     const char* category;
     float spaceSize, spaceDark, spaceLevel;   // the room
-    KitSlot slots[kNumPads];
+    KitSlot slots[kNumBasePads];
 };
 
 // Standard e-kit / General MIDI layout used by all acoustic kits:
@@ -311,7 +312,7 @@ struct Kit
     { name, cat, sz, dk, lv, { { kick, 36, 0, T, D }, { snare, 38, 0, T, D }, { rim, 40, 0, T, D }, { xs, 37, 0, T, D }, \
                                { hc, 42, 1, T, D }, { hp, 44, 1, T, D }, { ho, 46, 1, T, D }, \
                                { t1, 48, 0, T + 2, D }, { t2, 45, 0, T, D }, { t3, 43, 0, T, D }, \
-                               { cr, 49, 0, T, D }, { cr2, 57, 0, T - 1.5f, D }, { ride, 51, 0, T, D }, { bell, 53, 0, T, D }, \
+                               { cr, 49, 2, T, D }, { cr2, 57, 3, T - 1.5f, D }, { ride, 51, 0, T, D }, { bell, 53, 0, T, D }, \
                                { china, 52, 0, T, D }, { splash, 55, 0, T, D } } }
 
 inline const std::vector<Kit>& kits()
@@ -359,7 +360,107 @@ inline const std::vector<Kit>& kits()
 }
 #undef ACOUSTIC_KIT
 
+// ---------------------------------------------------------------- articulations and extra pieces (pads 16..31)
+// Derived from the kit's own pads, so every kit gets them: the rim of each tom is the same drum hit at the edge,
+// a choke is a quiet grab in the crash's choke group (it cuts the crash off), and so on.
+struct ExtraPad
+{
+    const char* suffix;        // added to the base pad's sound name ("" = use 'name' as is)
+    const char* name;          // used when suffix is empty
+    int base;                  // pad to derive from (-1 = template 'name')
+    int note, choke;
+    float tune;
+    void (*shape) (PadParams&);
+};
+
+inline void shapeRim (PadParams& p)
+{
+    p.strike = 0.95f; p.hardness = 1.0f; p.click = std::max (p.click, 0.35f);
+    p.bodyDecay *= 0.75f; p.level += 1.0f;
+    p.noiseLevel = std::max (p.noiseLevel, 0.15f); p.filterFreq = 5000.0f; p.noiseDecay = 60.0f;
+}
+inline void shapeHalfOpen (PadParams& p)  { p.bodyDecay *= 0.4f; p.noiseDecay *= 0.4f; p.toneDecay *= 0.4f; }
+inline void shapeFootSplash (PadParams& p){ p.bodyDecay *= 3.0f; p.noiseDecay *= 3.0f; p.toneDecay *= 3.0f; p.hardness *= 0.5f; p.level -= 3.0f; }
+inline void shapeChoke (PadParams& p)
+{
+    p.bodyDecay = 45.0f; p.noiseDecay = 35.0f; p.toneDecay = 35.0f; p.hardness = 0.1f; p.level -= 18.0f; p.space = 0.0f;
+}
+inline void shapeRideEdge (PadParams& p)  { p.strike = 1.0f; p.bodyDecay *= 1.6f; p.noiseDecay *= 1.6f; p.level += 2.0f; }
+inline void shapeCrash3 (PadParams& p)    { p.bodyDecay *= 1.3f; p.strike = std::min (1.0f, p.strike + 0.1f); }
+inline void shapeStack (PadParams& p)
+{
+    p.bodyDecay *= 0.3f; p.noiseDecay *= 0.3f; p.toneDecay *= 0.3f; p.strike = 1.0f; p.metal = std::min (1.0f, p.metal + 0.3f); p.chaos += 0.1f;
+}
+inline void shapeKick2 (PadParams& p)     { p.chaos += 0.05f; }
+inline void shapeSame (PadParams&) {}
+
+inline const ExtraPad& extraPad (int pad)
+{
+    static const ExtraPad e[kNumPads - kNumBasePads] {
+        { " rim", "",                 7, 50, 0,  0.0f, shapeRim },        // 16 tom 1 rim
+        { " rim", "",                 8, 47, 0,  0.0f, shapeRim },        // 17 tom 2 rim
+        { " rim", "",                 9, 58, 0,  0.0f, shapeRim },        // 18 floor tom rim
+        { " half-open", "",           6, 23, 1,  0.0f, shapeHalfOpen },   // 19 hi-hat half-open
+        { " foot splash", "",         5, 21, 1,  0.0f, shapeFootSplash }, // 20 hi-hat foot splash
+        { " choke", "",              10, 28, 2,  0.0f, shapeChoke },      // 21 crash 1 choke
+        { " choke", "",              11, 29, 3,  0.0f, shapeChoke },      // 22 crash 2 choke
+        { " edge", "",               12, 59, 0,  0.0f, shapeRideEdge },   // 23 ride edge (crash ride)
+        { " 3", "",                  10, 31, 0,  2.5f, shapeCrash3 },     // 24 crash 3
+        { " 2", "",                  15, 32, 0,  3.0f, shapeSame },       // 25 splash 2
+        { "", "Stack",               14, 34, 0,  2.0f, shapeStack },      // 26 stack
+        { "", "Cowbell",             -1, 56, 0,  0.0f, shapeSame },       // 27 cowbell
+        { "", "Tambourine",          -1, 54, 0,  0.0f, shapeSame },       // 28 tambourine
+        { " 2", "",                   0, 35, 0,  0.0f, shapeKick2 },      // 29 kick 2 (double pedal)
+        { " 2", "",                   9, 41, 0, -3.0f, shapeSame },       // 30 floor tom 2
+        { " 2 rim", "",               9, 33, 0, -3.0f, shapeRim },        // 31 floor tom 2 rim
+    };
+    return e[pad - kNumBasePads];
+}
+
+inline PadParams basePad (int kit, int pad);
+
+// Electronic and horror kits lay their pads out their own way: their extra pads are the acoustic
+// articulations of the first kit, a real kit to layer with (on notes that don't clash with theirs).
+inline bool isAcousticKit (int kit)
+{
+    const std::string_view c (kits()[(size_t) kit].category);
+    return c == "Rock" || c == "Jazz" || c == "Metal";
+}
+
 inline PadParams kitPad (int kit, int pad)
+{
+    if (pad >= kNumBasePads)
+    {
+        const auto& x = extraPad (pad);
+        const auto& k = kits()[(size_t) kit];
+        const int from = isAcousticKit (kit) ? kit : 0;
+        PadParams p = x.base >= 0 ? basePad (from, x.base) : templates()[(size_t) templateIndex (x.name)].params;
+        p.note = x.note;
+        for (const auto& s : k.slots)   // in kits with their own note map, never share a note with a main pad
+            if (s.note == x.note) { p.note = 72 + (pad - kNumBasePads); break; }
+        p.choke = x.choke;
+        const float m = std::exp2 (x.tune / 12.0f);
+        p.pitch *= m; p.bodyTune *= m; p.resPitch *= m;
+        x.shape (p);
+        p.bus = defaultBus (pad);
+        return p;
+    }
+    auto p = basePad (kit, pad);
+    p.bus = defaultBus (pad);
+    return p;
+}
+
+inline std::string kitPadName (int kit, int pad)
+{
+    if (pad < kNumBasePads)
+        return kits()[(size_t) kit].slots[pad].sound;
+    const auto& x = extraPad (pad);
+    if (x.base < 0 || x.suffix[0] == 0)
+        return x.name;
+    return std::string (kits()[(size_t) (isAcousticKit (kit) ? kit : 0)].slots[x.base].sound) + x.suffix;
+}
+
+inline PadParams basePad (int kit, int pad)
 {
     const auto& slot = kits()[(size_t) kit].slots[pad];
     PadParams p = templates()[(size_t) templateIndex (slot.sound)].params;

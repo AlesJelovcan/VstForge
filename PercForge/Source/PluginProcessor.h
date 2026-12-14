@@ -4,6 +4,10 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "Params.h"
 #include "Sounds.h"
+#include "MultiHit.h"
+#include "RealKits.h"
+#include "Grooves.h"
+#include <map>
 
 class PercForgeProcessor : public juce::AudioProcessor, private juce::Timer
 {
@@ -37,6 +41,20 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     static juce::String paramId (int pad, int field) { return "p" + juce::String (pad) + "_" + perc::kSpecs[field].id; }
+
+    // group bus controls: ids "bus<b>_<id>", order = BusParams fields
+    struct BusSpec { const char* id; const char* name; float min, max, def, centre; const char* unit; };
+    static constexpr int kNumBusSpecs = 12;
+    static constexpr BusSpec kBusSpecs[kNumBusSpecs] {
+        { "eqLow", "Low", -12, 12, 0, 0, "dB" },        { "eqMidFreq", "Mid Freq", 200, 8000, 1000, 1000, "Hz" },
+        { "eqMid", "Mid", -12, 12, 0, 0, "dB" },        { "eqHigh", "High", -12, 12, 0, 0, "dB" },
+        { "compThresh", "Threshold", -48, 0, 0, 0, "dB" }, { "compRatio", "Ratio", 1, 20, 1, 4, ":1" },
+        { "compAttack", "Attack", 0.1f, 100, 10, 10, "ms" }, { "compRelease", "Release", 10, 1000, 150, 150, "ms" },
+        { "compMakeup", "Makeup", 0, 24, 0, 0, "dB" },  { "level", "Level", -36, 12, 0, 0, "dB" },
+        { "pan", "Pan", -1, 1, 0, 0, "" },              { "room", "Room", 0, 1, 0, 0, "" },
+    };
+    static juce::String busParamId (int bus, const char* id) { return "bus" + juce::String (bus) + "_" + id; }
+    float getBusReduction (int b) const { return engine.busReduction[(size_t) b].load(); }
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     // ---- editor actions (message thread) ----
@@ -58,6 +76,43 @@ public:
 
     // ---- your own samples ----
     juce::String addSamples (int pad, int bucket, const juce::Array<juce::File>& files); // returns error text
+    // One recording of many hits of one drum: cut into hits, each placed in the bucket of its velocity.
+    // Replaces the pad's samples. Returns a message for the user.
+    juce::String importTake (int pad, const juce::File& file);
+    // ---- real (sampled) kits, downloaded on request (RealKits.h) ----
+    // Kit builder: puts the chosen pieces ("pack/piece" per slot, empty = generated sound) onto their pads,
+    // downloading packs that are not installed yet. Only the slots in slotMask change.
+    void buildKit (const realkits::KitChoice& choice, juce::uint32 slotMask);
+    const realkits::KitChoice& getKitChoice() const { return kitChoice; }
+    // Lite = small premixed packs; Full = the mics kept apart (close / overheads / room) where a pack has them.
+    // Changing it reloads every slot of the kit.
+    bool isFullKit() const { return fullKit; }
+    void setFullKit (bool full) { if (full != fullKit && ! isKitBusy()) { fullKit = full; buildKit (kitChoice, (1u << realkits::kNumSlots) - 1u); } }
+    void loadKitFolder (const juce::File& dir);      // any folder with a kit.json
+    bool isKitBusy() const { return kitJob != nullptr && kitJob->isThreadRunning(); }
+    realkits::Stage getKitStage() const { return kitStage.load(); }
+    float getKitProgress() const { return kitProgress.load(); }
+    juce::String getKitMessage() const { const juce::ScopedLock sl (kitLock); return kitMessage; }
+
+    // for the Drum page's picture (message thread)
+    perc::PadParams getPadParams (int pad) const
+    {
+        perc::PadParams prm;
+        for (int f = 0; f < perc::kNumSpecs; ++f)
+            perc::setField (prm, f, raw[pad][f]->load());
+        return prm;
+    }
+    std::shared_ptr<perc::SampleSet> getSampleSet (int pad) const { return liveSets[(size_t) pad]; }
+    // Grooves page: a MIDI file played on the kit (the editor owns the sequences, see GroovesView.h)
+    perc::GroovePlayer groovePlayer;
+    // the processor keeps every sequence handed to the player until the audio thread has let go of it
+    void playGroove (std::shared_ptr<perc::GrooveSeq> seq)
+    {
+        grooveKeep.push_back (seq);
+        groovePlayer.play (seq.get());
+    }
+    float getPadReduction (int pad) const { return engine.padReduction[(size_t) pad].load(); }
+    float getGlueReduction() const { return engine.glueReduction.load(); }
     void clearBucket (int pad, int bucket);
     juce::StringArray getBucketFileNames (int pad, int bucket) const;
     bool padHasSamples (int pad) const;
@@ -70,14 +125,45 @@ private:
     {
         juce::File file;
         std::shared_ptr<const perc::Sample> data;
+        int start = -1, end = -1;   // >= 0: one hit cut from a multi-hit take (samples in the file)
+        float vel = -1.0f, span = 0.0f;
+        juce::String micFiles;   // Full packs: "close=<path>;oh=<path>;room=<path>" (then 'file' is the first of them)
     };
     using PadSamples = std::array<std::vector<LoadedSample>, perc::kNumBuckets>;
 
     void timerCallback() override;
+
+    // the background job that downloads, unpacks and decodes a real kit; the result is put onto the pads
+    // by the timer, on the message thread
+    struct LoadedKit
+    {
+        struct Pad { int pad = 0; juce::String name; std::vector<LoadedSample> hits; bool restore = false; };
+        juce::String name;
+        std::vector<Pad> pads;
+    };
+    void startKitJob (std::function<void (juce::Thread&)> work);
+    bool installPack (juce::Thread& t, const juce::String& packId);
+    std::vector<std::shared_ptr<perc::GrooveSeq>> grooveKeep;   // message thread
+    realkits::KitChoice kitChoice;   // message thread
+    bool fullKit = false;
+    void loadKitInto (juce::Thread& t, const juce::File& dir);
+    void applyKit (LoadedKit& kit);
+    void setKitStatus (realkits::Stage stage, const juce::String& message);
+    void playSamplesAsRecorded (int pad);
+    std::unique_ptr<juce::Thread> kitJob;
+    std::atomic<realkits::Stage> kitStage { realkits::Stage::idle };
+    std::atomic<float> kitProgress { 0.0f };
+    juce::CriticalSection kitLock;
+    juce::String kitMessage;
+    std::unique_ptr<LoadedKit> pendingKit;   // guarded by kitLock
     void syncParams();
     void applyPad (int pad, const perc::PadParams& p, bool includeTriggerAndSample);
     void publishSamples (int pad);
     std::shared_ptr<const perc::Sample> loadFile (const juce::File& f, juce::String& error);
+    std::shared_ptr<perc::Sample> loadMono (const juce::File& f, double maxSeconds, juce::String& error);
+    // a Full-pack hit: one file per mic group ("close=...;oh=...;room=..." paths), kept apart
+    std::shared_ptr<perc::Sample> loadMics (const juce::String& micFiles, double maxSeconds, juce::String& error);
+    std::atomic<float>* micRaw[3] {};
 
     perc::Engine engine;
     std::atomic<float>* raw[perc::kNumPads][perc::kNumSpecs] {};
@@ -85,6 +171,8 @@ private:
     std::atomic<float>* spaceDarkRaw = nullptr;
     std::atomic<float>* spaceLevelRaw = nullptr;
     std::atomic<float>* masterRaw = nullptr;
+    std::atomic<float>* glueRaw = nullptr;
+    std::atomic<float>* busRaw[perc::kNumBuses][kNumBusSpecs] {};
     std::array<std::atomic<float>, perc::kNumPads> pendingAudition {};
     std::atomic<int> learnPad { -1 };
     std::atomic<int> learnedNote { -1 };

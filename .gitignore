@@ -21,3 +21,12 @@ MasterForge/tests/renders/
 Thumbs.db
 # personal Claude Code settings
 .claude/settings.local.json
+
+# drum samples never go into git: PercForge downloads its packs from the GitHub release (see PercForge/README.md)
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.aif
+*.aiff
+*.zip
