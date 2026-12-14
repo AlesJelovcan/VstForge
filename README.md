@@ -57,6 +57,7 @@ xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins
 |---|---|
 | [`PedalForge/`](PedalForge/README.md) | The pedalboard above |
 | [`VoxChain/`](VoxChain/README.md) | Vocal channel strip: low cut, autotune, compressor + leveler, warmth, EQ, de-esser, harmony, doubler, delay, reverb. Plug and play. |
+| [`MasterForge/`](MasterForge/README.md) | Mastering suite: EQ, 3-band dynamics and width, saturation, true-peak limiter, loudness meters |
 | [`PercForge/`](PercForge/README.md) | MIDI drum synth: generated acoustic (rock, jazz, metal), electronic and horror kits, plus your own samples |
 | [`SynthForge/`](SynthForge/README.md) | Everyday instruments, generated live: piano, organ, strings, choir (more packs coming) |
 | [`reaper/`](reaper) | REAPER extras: a live MIDI drum humanizer (JSFX), "keep odd / even notes" MIDI scripts (Lua) |
@@ -101,7 +102,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 ```
 The finished plugins are copied into `~/.vst3` and `~/.lv2`. To build only PedalForge, add
-`-DBUILD_VOXCHAIN=OFF -DBUILD_PERCFORGE=OFF` to the first cmake line.
+`-DBUILD_VOXCHAIN=OFF -DBUILD_PERCFORGE=OFF -DBUILD_MASTERFORGE=OFF` to the first cmake line.
 
 **Windows:** Visual Studio 2022 (Desktop C++), CMake and Git, then:
 ```
@@ -118,7 +119,7 @@ cmake --build build -j
 **Or let GitHub build it:** every push builds all three systems (Actions tab > latest run > Artifacts),
 and pushing a tag like `v1.4.0` publishes a release.
 
-The engine tests run with plain g++: `PedalForge/tests/run.sh`.
+The engine tests run with plain g++: `PedalForge/tests/run.sh`, `MasterForge/tests/run.sh`, `SynthForge/tests/run.sh`.
 
 </details>
 
