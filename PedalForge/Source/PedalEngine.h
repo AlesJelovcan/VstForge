@@ -2172,84 +2172,154 @@ private:
     std::atomic<float> ring[kRing] {};
 };
 
-// ---------------------------------------------------------------- 15. Bass (guitar to bass)
-// The lowest note of a chord, by ear: the energy at each semitone from B1 to G3 in the chord's low part, the lowest
-// one that clearly sounds wins. (A pitch tracker can't do this: G2 + B2 only repeat together every G0 period.)
-// Windows of 12 periods (about 1.5 semitones wide, Hann), on a 6 kHz copy; a new root must win twice in a row.
-class ChordRoot
+// A new pick attack: the pick's click, high up, jumps well above its recent level. One attack = one hit.
+struct PickDetector
 {
-public:
-    static constexpr int kLow = 35, kHigh = 55, kNotes = kHigh - kLow + 1;   // B1 .. G3
     void prepare (double sr)
     {
-        dec = std::max (1, (int) std::lround (sr / 6000.0));
-        rate = sr / dec;
-        for (int k = 0; k < kNotes; ++k)
-        {
-            const double hz = 440.0 * std::pow (2.0, (kLow + k - 69) / 12.0);
-            len[k] = std::min (kRing - 1, (int) std::lround (12.0 * rate / hz));
-            coef[k] = (float) (2.0 * std::cos (2.0 * kPi * hz / rate));
-            wcos[k] = (float) (2.0 * std::cos (2.0 * kPi / len[k]));
-        }
+        hpf.set (2500.0f, 0.7f, sr);
+        fastK = timeCoef (3.0f, sr); slowK = timeCoef (80.0f, sr);
+        gap = (int) (0.065 * sr);
         reset();
     }
-    void reset() { std::fill (std::begin (ring), std::end (ring), 0.0f); pos = cnt = hop = 0; root = pending = -1; }
-    // x: the chord, low-passed. Returns true when the root was looked at again (every ~10 ms).
+    void reset() { hpf.reset(); fast = slow = 0.0f; holdOff = 0; }
     bool push (float x)
     {
-        acc += x;
-        if (++cnt < dec) return false;
-        ring[pos] = acc / (float) dec; pos = (pos + 1) & (kRing - 1); acc = 0.0f; cnt = 0;
-        if (++hop < 64) return false;
-        hop = 0;
+        float lp, bp, hp;
+        hpf.process (x, lp, bp, hp);
+        fast += (hp * hp - fast) * fastK; slow += (hp * hp - slow) * slowK;
+        if (holdOff > 0) { --holdOff; return false; }
+        if (fast > 3.0f * slow && fast > 1e-7f) { holdOff = gap; return true; }
+        return false;
+    }
+    Svf hpf;
+    float fast = 0.0f, slow = 0.0f, fastK = 0.01f, slowK = 0.001f;
+    int gap = 3000, holdOff = 0;
+};
+
+// Lowest note of a chord (for the Bass pedal): a monophonic tracker finds a chord's common period, which is often
+// below every string played (E2 + B2 repeat at E1; G B D at G0, out of range). Instead this measures the energy at
+// every semitone from E1 up (Goertzel, on a 3 kHz copy, 65..120 ms window from the last strum, every ~10 ms) and takes the lowest
+// note that clearly sounds: a peak no more than ~24 dB under the strongest one (34 dB for the note already playing),
+// with its own octave above it (hum and leakage have none). A new note must win twice in a row, so a strum doesn't flicker between strings.
+class LowestNote
+{
+public:
+    void prepare (double sampleRate)
+    {
+        sr = sampleRate;
+        dec = std::max (1, (int) std::lround (sr / 3000.0));
+        dsr = sr / dec;
+        aa1.set (600.0f, 0.541f, sr); aa2.set (600.0f, 1.307f, sr);
+        win = std::min (kRing, (int) (0.12 * dsr));
+        minWin = (int) (0.065 * dsr);
+        hop = std::max (1, (int) (0.01 * dsr));
+        pick.prepare (sr);
+        for (int c = 0; c < kNotes; ++c)
+            coef[c] = 2.0f * std::cos (kTwoPi * (float) (440.0 * std::pow (2.0, (kLowest + c - 69) / 12.0) / dsr));
+        reset();
+    }
+    void reset()
+    {
+        std::fill (std::begin (ring), std::end (ring), 0.0f);
+        aa1.reset(); aa2.reset(); pick.reset();
+        pos = decCount = hopCount = filled = 0;
+        hz = 0.0f; voiced = false; pending = -1; current = -1;
+    }
+    // returns true when a new reading is ready
+    bool push (float x)
+    {
+        float lp, bp, hp, y;
+        // a new strum: judge it on its own audio only, or the old chord would hold the old bass note ~100 ms longer
+        if (pick.push (x)) { filled = 0; current = pending = -1; }
+        aa1.process (x, lp, bp, hp); aa2.process (lp, y, bp, hp);
+        if (++decCount < dec) return false;
+        decCount = 0;
+        ring[pos] = y; pos = (pos + 1) & (kRing - 1);
+        if (filled < win) ++filled;
+        if (++hopCount < hop) return false;
+        hopCount = 0;
         analyze();
         return true;
     }
-    int root = -1;   // MIDI note of the lowest string, -1 = none
+    float hz = 0.0f;          // the lowest note's frequency (0 = none yet)
+    bool voiced = false;      // a chord (or note) is sounding now
+
 private:
-    static constexpr int kRing = 2048;
+    static constexpr int kRing = 512, kLowest = 28, kTop = 62, kNotes = kTop - kLowest + 13;   // E1 .. D4, + octaves
+
     void analyze()
     {
-        float e[kNotes], mx = 0.0f;
-        for (int k = 0; k < kNotes; ++k)
+        if (filled < minWin) return;   // keep the last reading until the new strum has enough audio
+        const int W = std::min (filled, win);
+        // Hann window, by rotating a phasor (no cos per sample)
+        const float dw = kTwoPi / (float) W, cr = std::cos (dw), si = std::sin (dw);
+        float re = 1.0f, im = 0.0f;
+        for (int j = 0; j < W; ++j)
         {
-            // Goertzel with a Hann window made by a cosine recursion (no trig per sample)
-            const int N = len[k];
-            float s1 = 0.0f, s2 = 0.0f, c1 = 1.0f, c2 = 0.5f * wcos[k];   // cos(0), cos(-step)
-            const int start = (pos - N + kRing) & (kRing - 1);
-            for (int i = 0; i < N; ++i)
+            xw[j] = ring[(pos - W + j) & (kRing - 1)] * (0.5f - 0.5f * re);
+            const float r2 = re * cr - im * si; im = re * si + im * cr; re = r2;
+        }
+        float e[kNotes], mx = 0.0f;
+        for (int c = 0; c < kNotes; ++c)
+        {
+            float s1 = 0.0f, s2 = 0.0f;
+            const float k = coef[c];
+            for (int j = 0; j < W; ++j)
             {
-                const float w = 0.5f - 0.5f * c1;
-                const float c0 = wcos[k] * c1 - c2; c2 = c1; c1 = c0;
-                const float s0 = ring[(start + i) & (kRing - 1)] * w + coef[k] * s1 - s2;
+                const float s0 = xw[j] + k * s1 - s2;
                 s2 = s1; s1 = s0;
             }
-            e[k] = (s1 * s1 + s2 * s2 - coef[k] * s1 * s2) / ((float) N * (float) N);
-            mx = std::max (mx, e[k]);
+            e[c] = std::max (0.0f, s1 * s1 + s2 * s2 - k * s1 * s2);
+            if (c <= kTop - kLowest) mx = std::max (mx, e[c]);
         }
+        // about -60 dBFS (Hann window: sum of window/2 squared): silence
+        const float quiet = 1e-6f * 0.0625f * (float) W * (float) W;
+        if (mx < quiet) { voiced = false; return; }
         int found = -1;
-        if (mx > 1e-9f)   // about -90 dB: silence finds nothing
-            for (int k = 0; k < kNotes; ++k)
-                if (e[k] > mx * 0.04f && (k == 0 || e[k] >= e[k - 1]) && (k == kNotes - 1 || e[k] >= e[k + 1])) { found = kLow + k; break; }
-        if (found < 0) { root = pending = -1; return; }
-        if (found == root) { pending = -1; return; }
-        if (found == pending || root < 0) { root = found; pending = -1; } else pending = found;
+        for (int c = 0; c <= kTop - kLowest; ++c)
+        {
+            const float l = c > 0 ? e[c - 1] : 0.0f, r = e[c + 1];
+            const float t = (c == current ? 0.0004f : 0.004f) * mx;   // the note playing may fade further before it's dropped
+            if (e[c] >= t && e[c] >= l && e[c] >= r && e[c + 12] >= t) { found = c; break; }
+        }
+        if (found < 0) { voiced = false; return; }
+        voiced = true;
+        if (found != current)
+        {
+            if (found != pending) { pending = found; return; }   // wait for a second reading
+            current = found;
+        }
+        pending = -1;
+        // between semitones: parabola through the log energies around the peak
+        const int c = current;
+        float frac = 0.0f;
+        if (c > 0)
+        {
+            const float a = std::log (e[c - 1] + 1e-20f), b = std::log (e[c] + 1e-20f), d = std::log (e[c + 1] + 1e-20f);
+            const float den = a - 2.0f * b + d;
+            if (std::abs (den) > 1e-6f) frac = std::clamp (0.5f * (a - d) / den, -0.5f, 0.5f);
+        }
+        hz = (float) (440.0 * std::pow (2.0, (kLowest + c + frac - 69) / 12.0));
     }
-    float ring[kRing] {};
-    float coef[kNotes] {}, wcos[kNotes] {};
-    int len[kNotes] {};
-    int dec = 8, pos = 0, cnt = 0, hop = 0, pending = -1;
-    float acc = 0.0f;
-    double rate = 6000.0;
+
+    double sr = 48000.0, dsr = 3000.0;
+    int dec = 16, win = 360, minWin = 180, hop = 30;
+    Svf aa1, aa2;
+    PickDetector pick;
+    float ring[kRing] {}, xw[kRing] {}, coef[kNotes] {};
+    int pos = 0, decCount = 0, hopCount = 0, filled = 0, pending = -1, current = -1;
 };
 
-// An octave (or two) down, like a bass player doubling the line. Single notes: the tracker gives the note, the
-// shifter's grains follow its period. Chords: ChordRoot finds the lowest string, and only the part of the chord
-// up to just above it goes to the shifter, so it plays the root instead of turning the whole chord to mush; what
-// the filter takes away is made up so a strum is as loud as a single note. "Sub" adds the weight a bass has: the
-// shifted note's own fundamental, picked out and brought up to the playing's level (in phase with the shifted note,
-// so the two can't cancel the way a separate sine could). Mono out in the middle; the guitar ("Guitar") keeps its
-// stereo. Plain shifter on purpose: a bass should sound darker as it drops.
+// ---------------------------------------------------------------- 15. Bass (guitar to bass)
+// An octave (or two) down, like a bass player doubling the line. The tracker gives the note: the shifter's
+// grains follow its period (smooth on single notes), and a sine an octave below it adds the weight a bass has
+// ("Sub"). Before the shifter a low-pass follows the note and keeps mostly its fundamental: a guitar's second
+// harmonic is often louder than the note itself, and shifted down it lands on the note played, so the bass would
+// seem not to drop at all (high notes). The low-pass takes away energy, which is given back (every note about as
+// loud as the guitar). Chords: LowestNote finds the lowest string sounding and the low-pass lets only that note
+// into the shifter, so a strum gives one clean bass note instead of mush.
+// Mono out in the middle; the guitar ("Guitar") keeps its stereo.
 class Bass : public Module
 {
 public:
@@ -2257,102 +2327,115 @@ public:
     {
         sr = s;
         tracker.prepare (s);
+        pick.prepare (s);
+        lowest.prepare (s);
         shifter.prepare (s);
-        chordRoot.prepare (s);
-        detect1.set (180.0f, 0.54f, s); detect2.set (180.0f, 1.31f, s);
-        rumble.set (35.0f, 0.7f, s); refRumble = rumble;
+        ready = false;
         reset();
     }
     void reset() override
     {
-        tracker.reset(); shifter.reset(); chordRoot.reset();
-        for (auto* f : { &low1, &low2, &detect1, &detect2, &tone1, &tone2, &rumble, &subBp, &refRumble, &refTone1, &refTone2 }) f->reset();
-        period = 0.0f; subHz = 0.0f; subGate = 0.0f; env = 0.0f; sqEnv = 0.0f; bpEnv = 0.0f;
-        fullEnv = 0.0f; lowEnv = 0.0f; chordGain = 1.0f; lowCut = 0.0f; voiced = false;
+        tracker.reset(); pick.reset(); lowest.reset(); shifter.reset();
+        for (auto* f : { &dcBlock, &body1, &body2, &tone1, &tone2, &rumble }) f->reset();
+        period = 0.0f; subHz = 0.0f; subPhase = 0.0f; msOct = 0.0f; lockErr = 0.0f; subGate = 0.0f; sqEnv = 0.0f;
+        bodyHz = 0.0f; bodyCount = 0; voiced = false;
+        msIn = msBody = 0.0f; bodyGain = 1.0f; lastTwoDown = -1;
         lastTone = -1.0f;
     }
     void process (float* L, float* R, int n, const Context& c) override
     {
-        const float ratio = (int) std::lround (c.p[pBsOctave]) == 1 ? 0.25f : 0.5f;
+        const int twoDown = (int) std::lround (c.p[pBsOctave]);
+        const float ratio = twoDown == 1 ? 0.25f : 0.5f;
         const bool chords = (int) std::lround (c.p[pBsPlaying]) == 1;
         const float bassLvl = c.p[pBsBass], subLvl = c.p[pBsSub], dry = c.p[pBsDry];
         const float squash = c.p[pBsSquash];
-        const float level = std::pow (10.0f, c.p[pBsLevel] / 20.0f) * 0.89f;   // -1 dB: matched to the guitar
+        const float level = std::pow (10.0f, c.p[pBsLevel] / 20.0f);
         if (std::abs (c.p[pBsTone] - lastTone) > 0.5f)
         {
             lastTone = c.p[pBsTone];
             tone1.set (lastTone, 0.54f, sr); tone2.set (lastTone, 1.31f, sr);   // 4th-order low-pass: a bass amp's top end
-            refTone1 = tone1; refTone2 = tone2;
         }
-        if (chords)
-        {
-            // just above the lowest string (the next chord tone is a 3rd or more above), 180 Hz until it's found
-            const float want = period > 8.0f ? std::clamp ((float) sr / period * 1.22f, 70.0f, 240.0f) : 180.0f;
-            if (std::abs (want - lowCut) > 1.0f) { lowCut = want; low1.set (want, 0.54f, sr); low2.set (want, 1.31f, sr); }
-        }
-        if (subHz > 1.0f) subBp.set (subHz, 4.0f, sr);
-        const float envA = timeCoef (2.0f, sr), envR = timeCoef (90.0f, sr);
-        const float gateK = timeCoef (12.0f, sr), hzK = timeCoef (6.0f, sr);
+        if (! ready) { dcBlock.set (20.0f, 0.7f, sr); ready = true; }
+        if (twoDown != lastTwoDown) { lastTwoDown = twoDown; rumble.set (twoDown == 1 ? 18.0f : 28.0f, 0.7f, sr); }   // keeps the lowest notes (drop tunings)
+        const float gateK = timeCoef (12.0f, sr), hzK = timeCoef (6.0f, sr), bodyK = timeCoef (15.0f, sr / 32.0);
         const float sqA = timeCoef (8.0f, sr), sqR = timeCoef (150.0f, sr);
-        const float slowK = timeCoef (150.0f, sr), cgK = timeCoef (80.0f, sr);
+        const float msK = timeCoef (40.0f, sr), gainK = timeCoef (60.0f, sr), lockK = timeCoef (8.0f, sr);
         const float ratioSq = 1.0f + 7.0f * squash, thr = 0.06f;
-        const float makeup = std::pow (10.0f, squash * 4.5f / 20.0f);   // guitar levels sit near the threshold: small
+        const float makeup = std::pow (10.0f, squash * 9.0f / 20.0f);
         float lp, bp, hp;
         for (int i = 0; i < n; ++i)
         {
-            const float mid = 0.5f * (L[i] + R[i]);
-            float x = mid;
+            // no DC or rumble into the measuring: the low-pass below would keep it and the gain would boost it
+            float mid;
+            dcBlock.process (0.5f * (L[i] + R[i]), lp, bp, mid);
+            const float x = mid;
             if (chords)
             {
-                float d;
-                detect1.process (mid, lp, bp, hp); detect2.process (lp, d, bp, hp);
-                if (chordRoot.push (d))
+                if (lowest.push (x))
                 {
-                    voiced = chordRoot.root >= 0;
-                    if (voiced) period = (float) (sr / (440.0 * std::pow (2.0, (chordRoot.root - 69) / 12.0)));
+                    if (lowest.voiced && lowest.hz > 0.0f) period = (float) sr / lowest.hz;
+                    voiced = lowest.voiced && period > 8.0f;
                 }
-                low1.process (mid, lp, bp, hp); low2.process (lp, x, bp, hp);
-                fullEnv += (std::abs (mid) - fullEnv) * slowK;
             }
-            else if (tracker.push (x))
+            else
             {
-                if (tracker.voiced && tracker.period > 8.0f) period = tracker.period;
-                voiced = tracker.voiced && period > 8.0f;
+                if (pick.push (x)) tracker.restart();   // a new note: judge it fresh (old audio would hold the old one)
+                if (tracker.push (x))
+                {
+                    if (tracker.voiced && tracker.period > 8.0f) period = tracker.period;
+                    voiced = tracker.voiced && period > 8.0f;
+                }
             }
-            // grains of an even number of periods: the two taps sit half a grain apart, so with an odd count
-            // they'd be in opposite phase and cancel the octave
+
+            // the low-pass that keeps the note's fundamental (follows the note, glides between notes)
+            if (--bodyCount <= 0)
+            {
+                bodyCount = 32;
+                if (period > 8.0f)
+                {
+                    const float target = (float) sr / period * (chords ? 1.25f : 1.5f);
+                    bodyHz = bodyHz <= 0.0f ? target : bodyHz + (target - bodyHz) * bodyK;
+                }
+                const float fc = bodyHz > 0.0f ? std::clamp (bodyHz, 60.0f, 2000.0f) : 400.0f;   // no note yet: dark
+                body1.set (fc, 0.54f, sr); body2.set (fc, 1.31f, sr);
+            }
+            float xb;
+            body1.process (x, xb, bp, hp);
+            body2.process (xb, xb, bp, hp);
+            // the low-pass takes away most of a guitar's energy (more on low strings, which are rich in harmonics):
+            // give it back, so every note comes out about as loud as it went in. Both sides are measured without
+            // delay, so a pick attack doesn't make the gain jump.
+            msIn += (mid * mid - msIn) * msK;
+            msBody += (xb * xb - msBody) * msK;
+            if (msIn > 1e-9f)
+            {
+                const float want = std::clamp (std::sqrt (msIn / std::max (msBody, 1e-12f)), 1.0f, kMaxBoost);
+                bodyGain += (want - bodyGain) * gainK;
+            }
+            xb *= bodyGain;
+
+            // grains of an even number of periods: the two taps sit half a grain apart, so that half must be
+            // whole periods too, or they meet out of phase and cancel the shifted note. No note yet: a fixed size.
             const float grain = period > 8.0f
                                     ? period * 2.0f * std::max (1.0f, std::round (0.0225f * (float) sr / period))
                                     : 0.05f * (float) sr;
-            shifter.push (x);
+            shifter.push (xb);
             const float oct = shifter.read (ratio, grain);
 
-            // sub: the shifted note's fundamental, as loud as the playing
-            const float a = std::abs (x);
-            env += (a - env) * (a > env ? envA : envR);
+            // sub: a sine on the note, an octave (or two) down, as loud as the playing (full Sub = the guitar's level)
             subGate += ((voiced ? 1.0f : 0.0f) - subGate) * gateK;
             if (period > 8.0f) subHz += ((float) sr / period * ratio - subHz) * hzK;
-            float sbl, sbb, sbh;
-            subBp.process (oct, sbl, sbb, sbh);
-            const float ab = std::abs (sbb);
-            bpEnv += (ab - bpEnv) * (ab > bpEnv ? envA : envR);
-            const float sub = sbb * std::min (24.0f, env * 1.6f / std::max (bpEnv, 1e-6f)) * subGate;
+            // locked in phase to the shifted note: two sines on (almost) the same pitch would otherwise beat,
+            // a slow swell and dip in level that comes and goes with the tuning
+            msOct += (oct * oct - msOct) * msK;
+            const float e = oct * std::cos (kTwoPi * subPhase) / std::sqrt (2.0f * msOct + 1e-12f);
+            lockErr += (e - lockErr) * lockK;
+            subPhase += (subHz + kLockHz * lockErr) / (float) sr; subPhase -= std::floor (subPhase);
+            const float sub = std::sin (kTwoPi * subPhase) * std::sqrt (2.0f * msIn) * subGate;
 
-            float y = bassLvl * oct * 1.4f + subLvl * sub;
+            float y = (bassLvl * oct * 0.92f + subLvl * sub) * 0.75f;   // unity with the guitar at the default settings
             rumble.process (y, lp, bp, hp); y = hp;
             tone1.process (y, lp, bp, hp); tone2.process (lp, y, bp, hp);
-            if (chords)
-            {
-                // make up what the chord filter took: a copy at the default Bass/Sub mix as loud as the strum
-                // (the knobs then still turn it up and down; slow, so it doesn't pump)
-                float r = 0.8f * oct * 1.4f + 0.3f * sub;
-                refRumble.process (r, lp, bp, hp); r = hp;
-                refTone1.process (r, lp, bp, hp); refTone2.process (lp, r, bp, hp);
-                lowEnv += (std::abs (r) - lowEnv) * slowK;
-                const float want = lowEnv > 1e-6f && fullEnv > 1e-4f ? std::clamp (0.9f * fullEnv / lowEnv, 0.5f, 12.0f) : chordGain;
-                chordGain += (want - chordGain) * cgK;
-                y *= chordGain;
-            }
 
             // squash: a bass compressor, evens out the notes
             const float ay = std::abs (y);
@@ -2366,14 +2449,18 @@ public:
         }
     }
 private:
+    static constexpr float kMaxBoost = 16.0f, kLockHz = 8.0f;
     double sr = 48000.0;
     PitchTracker tracker;
-    ChordRoot chordRoot;
+    PickDetector pick;
+    LowestNote lowest;
     Shifter shifter;
-    Svf low1, low2, detect1, detect2, tone1, tone2, rumble, subBp, refRumble, refTone1, refTone2;
-    bool voiced = false;
-    float period = 0.0f, subHz = 0.0f, subGate = 0.0f, env = 0.0f, sqEnv = 0.0f, bpEnv = 0.0f, lastTone = -1.0f;
-    float fullEnv = 0.0f, lowEnv = 0.0f, chordGain = 1.0f, lowCut = 0.0f;
+    Svf dcBlock, body1, body2, tone1, tone2, rumble;
+    int bodyCount = 0;
+    bool ready = false, voiced = false;
+    float period = 0.0f, subHz = 0.0f, subPhase = 0.0f, subGate = 0.0f, sqEnv = 0.0f, lastTone = -1.0f;
+    int lastTwoDown = -1;
+    float msOct = 0.0f, lockErr = 0.0f, bodyHz = 0.0f, msIn = 0.0f, msBody = 0.0f, bodyGain = 1.0f;
 };
 
 // ---------------------------------------------------------------- the board

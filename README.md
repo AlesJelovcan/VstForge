@@ -6,8 +6,8 @@ Free audio plugins for **Windows, macOS and Linux** (VST3, AU, LV2 and standalon
 
 ## PedalForge: guitar pedalboard
 
-The pedals a NAM capture or an IR can't do: 18 pedals (modulation, delay, reverb, wah, harmonizer, slicer, step
-filter, arpeggiator, ...) in any order,
+The pedals a NAM capture or an IR can't do: 18 pedals (modulation, delay, reverb, wah, harmonizer, bass, slicer,
+step filter, arpeggiator, ...) in any order,
 parallel paths, 8 snapshot footswitches, a strum tuner and an FX Loop that hosts your amp plugin (e.g. TONE3000).
 No latency of its own. [More](PedalForge/README.md)
 
