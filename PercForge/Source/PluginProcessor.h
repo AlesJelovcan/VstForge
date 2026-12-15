@@ -8,6 +8,7 @@
 #include "RealKits.h"
 #include "Grooves.h"
 #include "Humanizer.h"
+#include "Presets.h"
 #include <map>
 
 class PercForgeProcessor : public juce::AudioProcessor, private juce::Timer
@@ -57,6 +58,21 @@ public:
     static juce::String busParamId (int bus, const char* id) { return "bus" + juce::String (bus) + "_" + id; }
     float getBusReduction (int b) const { return engine.busReduction[(size_t) b].load(); }
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+    // ---- presets and resets (Presets.h), message thread ----
+    // "id=value ..." ("*" = the parameter's default). pad >= 0: pad field ids go to that pad. Host undo/automation see it.
+    void applyValues (const juce::String& values, int pad = -1);
+    void resetBus (int bus);   // all its controls back to their defaults
+    void applySection (const presets::Section& section, int preset, int pad = -1)   // preset < 0 = just reset
+    {
+        applyValues (juce::String (section.reset) + (preset >= 0 ? juce::String (" ") + section.list[(size_t) preset].values : juce::String()), pad);
+    }
+    // double-click a knob: back to its default
+    void resetOnDoubleClick (juce::Slider& s, const juce::String& paramId)
+    {
+        if (auto* p = apvts.getParameter (paramId))
+            s.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
+    }
 
     // ---- editor actions (message thread) ----
     void auditionPad (int pad, float velocity = 0.9f) { pendingAudition[(size_t) pad].store (velocity); }
@@ -238,3 +254,17 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PercForgeProcessor)
 };
+
+// A "Presets" menu: Reset first, then the section's presets. onPick (-1 = reset, else the preset's index)
+inline void showPresetMenu (juce::Component& target, const presets::Section& section, std::function<void (int)> onPick)
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Reset");
+    m.addSeparator();
+    for (size_t i = 0; i < section.list.size(); ++i)
+        m.addItem ((int) i + 2, section.list[i].name);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [onPick] (int r)
+    {
+        if (r > 0) onPick (r - 2);
+    });
+}

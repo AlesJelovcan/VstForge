@@ -214,10 +214,14 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     float* L = scratch.getWritePointer (0);
     float* R = scratch.getWritePointer (1);
 
+    bool songPlaying = false;
     if (auto* ph = getPlayHead())
         if (const auto pos = ph->getPosition())
+        {
             if (const auto bpm = pos->getBpm())
                 hostBpm.store (*bpm);
+            songPlaying = pos->getIsPlaying();
+        }
 
     // this block's hits: the host's MIDI and a groove previewed from the Grooves page, in time order
     using Ev = perc::Humanizer::Event;
@@ -253,6 +257,10 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         float* f[] { &hp.timingMs, &hp.feelMs, &hp.snareMs, &hp.hatsMs, &hp.kickTight, &hp.velPct, &hp.driftPct,
                      &hp.strengthPct, &hp.repeatPct, &hp.lookMs };
         for (size_t i = 0; i < kHumanSpecs.size(); ++i) *f[i] = humRaw[i]->load();
+        // Song stopped = someone playing live: no delay (only the song's MIDI is sent early by the lookahead), so only
+        // the velocity is humanized. Hits still queued from the song come out at once.
+        if (! songPlaying)
+            hp.timingMs = hp.feelMs = hp.snareMs = hp.hatsMs = hp.lookMs = 0.0f;
         for (int i = 0; i < ne; ++i)
             humanizer.add (evs[(size_t) i], humanRole (evs[(size_t) i]), hp);
         ne = humanizer.collect (numSamples, evs.data(), (int) evs.size());
@@ -1191,6 +1199,42 @@ bool PercForgeProcessor::padHasSamples (int pad) const
     for (const auto& b : sampleModel[(size_t) pad])
         if (! b.empty()) return true;
     return false;
+}
+
+void PercForgeProcessor::applyValues (const juce::String& values, int pad)
+{
+    static const char* busNames[perc::kNumBuses] { "kick", "snare", "toms", "hats", "cymbals", "perc" };
+    for (const auto& tok : juce::StringArray::fromTokens (values, " ", ""))
+    {
+        const auto key = tok.upToFirstOccurrenceOf ("=", false, false);
+        const auto val = tok.fromFirstOccurrenceOf ("=", false, false);
+        if (key.isEmpty() || val.isEmpty()) continue;
+        juce::String id = key;
+        if (key.contains ("."))
+        {
+            const auto bus = key.upToFirstOccurrenceOf (".", false, false);
+            for (int b = 0; b < perc::kNumBuses; ++b)
+                if (bus == busNames[b]) id = busParamId (b, key.fromFirstOccurrenceOf (".", false, false).toRawUTF8());
+        }
+        else if (pad >= 0 && perc::fieldIndex (key.toRawUTF8()) >= 0)
+            id = paramId (pad, perc::fieldIndex (key.toRawUTF8()));
+        auto* p = apvts.getParameter (id);
+        jassert (p != nullptr);   // a typo in Presets.h
+        if (p == nullptr) continue;
+        const float norm = val == "*" ? p->getDefaultValue() : p->convertTo0to1 (val.getFloatValue());
+        if (std::abs (norm - p->getValue()) < 1.0e-6f) continue;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (norm);
+        p->endChangeGesture();
+    }
+}
+
+void PercForgeProcessor::resetBus (int bus)
+{
+    juce::String v;
+    for (const auto& bs : kBusSpecs)
+        v << busParamId (bus, bs.id) << "=* ";
+    applyValues (v);
 }
 
 // Frees replaced sample sets as soon as no voice can still play them, and gives the memory back to the system

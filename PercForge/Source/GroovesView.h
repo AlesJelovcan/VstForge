@@ -140,7 +140,8 @@ public:
         humButton.setClickingTogglesState (true);
         humButton.setTooltip ("Live timing and velocity variation of the drum MIDI. Your MIDI items are never changed: "
                               "switch it off and you hear them exactly as written. Notes can land early too: PercForge "
-                              "asks the DAW to send the MIDI 'Lookahead' earlier while this is on.");
+                              "asks the DAW to send the MIDI 'Lookahead' earlier while this is on. With the song stopped "
+                              "only the velocity varies, so playing live has no delay.");
         addAndMakeVisible (humButton);
         humOnAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "humOn", humButton);
         const char* names[] { "Timing", "Feel", "Snare", "Hats", "Kick tight", "Velocity", "Drift", "Strength", "Repeats", "Lookahead" };
@@ -154,7 +155,8 @@ public:
             "Slow ups and downs in energy, like a real player (%)",
             "Every hit harder or softer (%)",
             "Quick repeats of the same drum come out softer (%)",
-            "How early the DAW sends the MIDI, so notes can also land early. Bigger than your biggest push; adds this much delay when playing live" };
+            "How early the DAW sends the MIDI, so notes can also land early. Bigger than your biggest push. While the song "
+            "plays, live playing is this much late (0 = no delay, hits then only land late); with the song stopped there is no delay" };
         for (size_t i = 0; i < humKnobs.size(); ++i)
         {
             auto& k = humKnobs[i];
@@ -171,7 +173,19 @@ public:
             addAndMakeVisible (k.label);
             k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
                 proc.apvts, PercForgeProcessor::kHumanSpecs[i].id, k.slider);
+            proc.resetOnDoubleClick (k.slider, PercForgeProcessor::kHumanSpecs[i].id);
         }
+        humPresets.getProperties().set ("noLed", true);
+        humPresets.setTooltip ("Reset the Humanize knobs, or pick a feel (switches Humanize on)");
+        humPresets.onClick = [this]
+        {
+            showPresetMenu (humPresets, presets::humanize(), [this] (int i)
+            {
+                proc.applySection (presets::humanize(), i);
+                if (i >= 0) proc.applyValues ("humOn=1");
+            });
+        };
+        addAndMakeVisible (humPresets);
 
         filter.setTextToShowWhenEmpty ("filter: e.g. jazz, fill, 7-8", Colours::dimText);
         filter.onTextChange = [this] { applyFilter(); };
@@ -238,7 +252,9 @@ public:
         humRect = r.removeFromTop (78);
         {
             auto h = humRect.reduced (4, 4);
-            humButton.setBounds (h.removeFromLeft (110).withSizeKeepingCentre (110, 28));
+            auto left = h.removeFromLeft (110);
+            humButton.setBounds (left.removeFromTop (left.getHeight() / 2).withSizeKeepingCentre (110, 26));
+            humPresets.setBounds (left.withSizeKeepingCentre (110, 22));
             h.removeFromLeft (8);
             const int w = h.getWidth() / (int) humKnobs.size();
             for (auto& k : humKnobs)
@@ -797,7 +813,7 @@ private:
     bool genMode = false;
     juce::Rectangle<int> genRect, genInfoRect;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> genLabels;
-    juce::TextButton humButton { "HUMANIZE" };
+    juce::TextButton humButton { "HUMANIZE" }, humPresets { "Presets" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> humOnAttachment;
     struct HumKnob
     {

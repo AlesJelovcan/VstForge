@@ -38,7 +38,27 @@ public:
                 addAndMakeVisible (c.label);
                 c.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
                     proc.apvts, PercForgeProcessor::busParamId (b, spec.id), c.slider);
+                proc.resetOnDoubleClick (c.slider, PercForgeProcessor::busParamId (b, spec.id));
             }
+        for (int b = 0; b < perc::kNumBuses; ++b)
+        {
+            auto& r = resetButtons[(size_t) b];
+            r.getProperties().set ("noLed", true);
+            r.setTooltip (juce::String ("Everything on the ") + perc::busName (b) + " bus back to flat (no EQ, no compression, centre)");
+            r.onClick = [this, b] { proc.resetBus (b); };
+            addAndMakeVisible (r);
+        }
+        presetButton.getProperties().set ("noLed", true);
+        presetButton.setTooltip ("Reset the whole mixer, or start from a mix (all six busses and Glue)");
+        presetButton.onClick = [this]
+        {
+            showPresetMenu (presetButton, presets::mixer(), [this] (int i)
+            {
+                for (int b = 0; b < perc::kNumBuses; ++b) proc.resetBus (b);
+                proc.applySection (presets::mixer(), i);
+            });
+        };
+        addAndMakeVisible (presetButton);
     }
 
     // meters and the list of pads on each bus
@@ -74,7 +94,8 @@ public:
             g.drawRoundedRectangle (r.toFloat(), 6.0f, 1.0f);
             g.setColour (busColour (b));
             g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-            g.drawText (juce::String (perc::busName (b)).toUpperCase(), r.getX(), r.getY() + 4, r.getWidth(), 18, juce::Justification::centred);
+            g.drawFittedText (juce::String (perc::busName (b)).toUpperCase(), r.getX() + 6, r.getY() + 3, r.getWidth() - 60, 18,
+                              juce::Justification::centredLeft, 1, 0.7f);   // the Reset button sits on the right
             g.setColour (Colours::dimText);
             g.setFont (juce::FontOptions (9.5f));
             g.drawFittedText (padLists[(size_t) b].isEmpty() ? juce::String ("no pads") : padLists[(size_t) b],
@@ -107,6 +128,8 @@ public:
     void resized() override
     {
         auto area = getLocalBounds().reduced (4);
+        presetButton.setBounds (area.removeFromTop (26).removeFromLeft (170).reduced (0, 2));
+        area.removeFromTop (4);
         const int colW = area.getWidth() / perc::kNumBuses;
         // knob layout per column: EQ 2x2, compressor 3+2, then room / pan / level
         const int top = area.getY() + 62;
@@ -120,6 +143,7 @@ public:
         {
             auto col = area.removeFromLeft (colW).reduced (3, 0);
             columns[(size_t) b] = col;
+            resetButtons[(size_t) b].setBounds (col.getRight() - 50, col.getY() + 3, 46, 16);
             auto inner = col.reduced (4, 0);
             auto place = [&] (int k, int x, int y, int w, int h)
             {
@@ -166,6 +190,9 @@ private:
     };
 
     PercForgeProcessor& proc;
+    juce::TextButton presetButton { "Mixer presets" };
+    std::array<juce::TextButton, perc::kNumBuses> resetButtons { juce::TextButton ("Reset"), juce::TextButton ("Reset"), juce::TextButton ("Reset"),
+                                                                 juce::TextButton ("Reset"), juce::TextButton ("Reset"), juce::TextButton ("Reset") };
     std::array<std::array<Cell, PercForgeProcessor::kNumBusSpecs>, perc::kNumBuses> cells;
     std::array<juce::Rectangle<int>, perc::kNumBuses> columns;
     std::array<float, perc::kNumBuses> shownGr {};

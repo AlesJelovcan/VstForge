@@ -172,7 +172,19 @@ playing, the groove preview).
 - **Kick tight:** 1 keeps the kick on the grid. **Velocity:** random. **Drift:** slow ups and downs in energy.
 - **Strength:** every hit harder or softer. **Repeats:** quick repeats of the same drum come out softer.
 - **Lookahead:** notes can land early too: while Humanize is on, PercForge asks the DAW to send the MIDI this much
-  earlier (reported as latency). Make it bigger than your biggest push. Playing live, it is that much delay.
+  earlier (reported as latency). Make it bigger than your biggest push. Playing live while the song plays, it is that
+  much delay (set it to 0 for none: hits then only land late). With the song stopped only the velocity is humanized,
+  so playing live has no delay.
+
+## Presets and resets
+- **Double-click any knob** to put it back to its default.
+- **Drum page:** every section (Shape, Tone, Compressor, Out, Mics) has a **Presets** button: Reset (back to the drum
+  as recorded: cuts off, EQ flat, no compression) or a starting point (Kick: deep, Snare: crack, Punchy, Gated...).
+  It changes the selected drum only.
+- **Mixer:** **Mixer presets** resets the whole mixer or starts from a mix (Rock punch, Metal tight, Jazz natural,
+  Vintage warm, Big room, Lo-fi crushed; they also set Glue). Each bus has its own **Reset**.
+- **Humanize:** **Presets** under the HUMANIZE switch (Subtle studio, Live rock, Laid back, Pushing, Jazz, Sloppy...).
+All of these go through the DAW like knob moves, so undo and automation see them.
 
 ## Mixer: group busses
 The **Mixer** page has six busses like a drummer's desk: Kick, Snare, Toms, Hats, Cymbals, Perc. Every pad goes to one

@@ -225,6 +225,7 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
         addAndMakeVisible (gk.slider);
         addAndMakeVisible (gk.label);
         gk.attachment = std::make_unique<SliderAttachment> (proc.apvts, globalIds[i], gk.slider);
+        proc.resetOnDoubleClick (gk.slider, globalIds[i]);
     }
 
     // --- kit selector ---
@@ -421,7 +422,10 @@ void PercForgeEditor::selectPad (int pad)
         if (k.isToggle)
             k.buttonAttachment = std::make_unique<ButtonAttachment> (proc.apvts, id, k.toggle);
         else
+        {
             k.sliderAttachment = std::make_unique<SliderAttachment> (proc.apvts, id, k.slider);
+            proc.resetOnDoubleClick (k.slider, id);
+        }
     }
     for (auto& b : buckets)
         b->setPad (pad);

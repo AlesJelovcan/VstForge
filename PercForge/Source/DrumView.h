@@ -81,6 +81,18 @@ public:
         velSlider.setColour (juce::Slider::trackColourId, Colours::accent2);
         velSlider.onValueChange = [this] { dirty = true; };
         addAndMakeVisible (velSlider);
+        for (int sec = 0; sec < 5; ++sec)
+        {
+            auto& b = presetButtons[(size_t) sec];
+            b.getProperties().set ("noLed", true);
+            b.setTooltip ("Reset this section of the selected drum, or start from a preset");
+            b.onClick = [this, sec]
+            {
+                showPresetMenu (presetButtons[(size_t) sec], presets::drumSection (sec),
+                                [this, sec] (int i) { proc.applySection (presets::drumSection (sec), i, pad); dirty = true; });
+            };
+            addAndMakeVisible (b);
+        }
         setPad (0);
     }
 
@@ -94,6 +106,7 @@ public:
                 proc.apvts, PercForgeProcessor::paramId (pad, c->field), c->slider);
             c->slider.textFromValueFunction = c->textFn;   // after the attachment, which installs its own
             c->slider.updateText();
+            proc.resetOnDoubleClick (c->slider, PercForgeProcessor::paramId (pad, c->field));
         }
         dirty = true;
     }
@@ -219,6 +232,11 @@ public:
                     c->label.setBounds (cell.removeFromTop (14));
                     c->slider.setBounds (cell);
                 }
+        }
+        for (int sec = 0; sec < 5; ++sec)
+        {
+            const auto r = sectionRects[(size_t) sec];
+            presetButtons[(size_t) sec].setBounds (r.getRight() - 84, r.getY() + 2, 78, 17);
         }
         dirty = true;
     }
@@ -497,6 +515,8 @@ private:
 
     PercForgeProcessor& proc;
     std::vector<std::unique_ptr<Ctl>> ctls;
+    std::array<juce::TextButton, 5> presetButtons { juce::TextButton ("Presets"), juce::TextButton ("Presets"), juce::TextButton ("Presets"),
+                                                    juce::TextButton ("Presets"), juce::TextButton ("Presets") };
     juce::TextButton playButton { "Play" }, attackView { "Attack" }, wholeView { "Whole hit" };
     juce::Slider velSlider;
     juce::Rectangle<int> graphRect, eqRect, transferRect;
