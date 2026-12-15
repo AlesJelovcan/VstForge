@@ -237,6 +237,8 @@ class Voice
 {
 public:
     bool active = false;
+    uint32_t sampleGen = 0;   // which published sample set of its pad the sample came from (see Engine::setGen)
+    bool playsSample() const { return sample != nullptr; }
 
     void trigger (const PadParams& p, float velocity, double sampleRate, uint32_t seed, const Sample* smp = nullptr, float pedalClosed = 0.0f,
                   float sampleGainIn = 1.0f, const float* kitMicDb = nullptr)
@@ -1073,6 +1075,24 @@ public:
     std::array<std::atomic<int>, kNumPads> hitCounter {};
     // Published by the plugin (message thread); read on the audio thread
     std::array<std::atomic<const SampleSet*>, kNumPads> sampleSets {};
+    // Freeing replaced sample sets safely (message thread): each published set gets a generation number (setGen, stored
+    // after the set). At the end of each block the audio thread publishes, per pad, the oldest generation a playing voice
+    // still uses (oldestGenInUse, UINT32_MAX = none), then counts the block (blocksDone). A replaced set can go once two
+    // blocks have passed since the swap and every voice of its pad plays a newer one.
+    std::array<std::atomic<uint32_t>, kNumPads> setGen {};
+    std::array<std::atomic<uint32_t>, kNumPads> oldestGenInUse {};
+    std::atomic<uint32_t> blocksDone { 0 };
+    void publishSampleUse()
+    {
+        for (int p = 0; p < kNumPads; ++p)
+        {
+            uint32_t oldest = UINT32_MAX;
+            for (const auto& v : voices[(size_t) p])
+                if (v.active && v.playsSample()) oldest = std::min (oldest, v.sampleGen);
+            oldestGenInUse[(size_t) p].store (oldest);
+        }
+        blocksDone.fetch_add (1);
+    }
     float spaceSize = 0.5f, spaceDark = 0.5f, spaceLevel = 0.5f;
     float glue = 0.0f;       // master bus compressor amount, 0 = off
     std::array<BusParams, kNumBuses> buses {};
@@ -1126,8 +1146,10 @@ public:
                 if (v.active) v.choke();   // electronic: fade the previous hit
         }
         float sampleGain = 1.0f;
+        const uint32_t gen = setGen[(size_t) p].load();   // before the set: a newer generation means the set is new too
         const Sample* smp = pickSample (p, velocity, sampleGain);
         pv[(size_t) slot].trigger (prm, velocity, sr, seed += 0x9E3779B9u, smp, hatPedal, sampleGain, micLevelDb);
+        pv[(size_t) slot].sampleGen = gen;
         slot = (slot + 1) % kVoicesPerPad;
         hitCounter[(size_t) p].fetch_add (1);
     }

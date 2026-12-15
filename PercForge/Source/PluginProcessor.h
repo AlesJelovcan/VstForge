@@ -221,7 +221,12 @@ private:
     juce::AudioFormatManager formatManager;
     std::array<PadSamples, perc::kNumPads> sampleModel;
     std::array<std::shared_ptr<perc::SampleSet>, perc::kNumPads> liveSets;
-    std::vector<std::pair<std::shared_ptr<perc::SampleSet>, juce::uint32>> graveyard; // kept alive while voices may still play them
+    // replaced sample sets, kept until no voice can still play them (see perc::Engine::setGen)
+    struct OldSet { std::shared_ptr<perc::SampleSet> set; int pad; juce::uint32 gen, block; };
+    std::vector<OldSet> graveyard;
+    std::array<juce::uint32, perc::kNumPads> liveGen {};
+    juce::uint32 nextGen = 0;
+    void freeOldSets();
 
     struct Clipboard
     {

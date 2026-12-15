@@ -1,4 +1,7 @@
 #include "PluginProcessor.h"
+#if JUCE_LINUX
+ #include <malloc.h>   // malloc_trim
+#endif
 #include <set>
 #include "PluginEditor.h"
 
@@ -140,6 +143,12 @@ PercForgeProcessor::~PercForgeProcessor()
         kitJob->stopThread (10000);
     for (auto& s : engine.sampleSets)
         s.store (nullptr);
+    graveyard.clear();
+    for (auto& l : liveSets) l.reset();
+    for (auto& pad : sampleModel) for (auto& b : pad) b.clear();
+   #if JUCE_LINUX && defined (__GLIBC__)
+    malloc_trim (0);   // give the kit's memory back to the host now, not when it exits
+   #endif
 }
 
 bool PercForgeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -273,6 +282,8 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     if (pos < numSamples)
         engine.render (L + pos, R + pos, numSamples - pos);
 
+    engine.publishSampleUse();
+
     masterGain.setTargetValue (juce::Decibels::decibelsToGain (masterRaw->load()));
     const bool stereo = buffer.getNumChannels() > 1;
     float* outL = buffer.getWritePointer (0);
@@ -337,11 +348,7 @@ void PercForgeProcessor::timerCallback()
     if (kit != nullptr)
         applyKit (*kit);
 
-    // free replaced sample sets once no voice can still be playing them
-    const auto now = juce::Time::getMillisecondCounter();
-    graveyard.erase (std::remove_if (graveyard.begin(), graveyard.end(),
-                                     [now] (const auto& e) { return now - e.second > 150000; }),
-                     graveyard.end());
+    freeOldSets();
 }
 
 // ------------------------------------------------------------------ pads, kits, crafting
@@ -1186,6 +1193,25 @@ bool PercForgeProcessor::padHasSamples (int pad) const
     return false;
 }
 
+// Frees replaced sample sets as soon as no voice can still play them, and gives the memory back to the system
+// (glibc keeps freed memory of the kit-loading thread otherwise: switching kits looked like a leak).
+void PercForgeProcessor::freeOldSets()
+{
+    const auto blocks = engine.blocksDone.load();
+    const auto before = graveyard.size();
+    graveyard.erase (std::remove_if (graveyard.begin(), graveyard.end(), [&] (const OldSet& o)
+                     {
+                         return blocks - o.block >= 2 && engine.oldestGenInUse[(size_t) o.pad].load() > o.gen;
+                     }),
+                     graveyard.end());
+    if (graveyard.size() != before)
+    {
+       #if JUCE_LINUX && defined (__GLIBC__)
+        malloc_trim (0);
+       #endif
+    }
+}
+
 void PercForgeProcessor::publishSamples (int pad)
 {
     auto set = std::make_shared<perc::SampleSet>();
@@ -1193,10 +1219,13 @@ void PercForgeProcessor::publishSamples (int pad)
         for (const auto& s : sampleModel[(size_t) pad][(size_t) b])
             set->buckets[(size_t) b].push_back (s.data);
 
+    const auto gen = ++nextGen;
     engine.sampleSets[(size_t) pad].store (set->empty() ? nullptr : set.get());
+    engine.setGen[(size_t) pad].store (gen);   // after the set (see Engine::setGen)
     if (liveSets[(size_t) pad] != nullptr)
-        graveyard.push_back ({ liveSets[(size_t) pad], juce::Time::getMillisecondCounter() });
+        graveyard.push_back ({ liveSets[(size_t) pad], pad, liveGen[(size_t) pad], engine.blocksDone.load() });
     liveSets[(size_t) pad] = set;
+    liveGen[(size_t) pad] = gen;
 }
 
 // ------------------------------------------------------------------ state
