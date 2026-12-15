@@ -13,6 +13,7 @@ your TONE3000 / NAM / IR plugins.
 | Envelope Filter | auto-wah, low-pass or band-pass, sweeps up or down | before the amp |
 | **FX Loop** | hosts your amp plugin (TONE3000 etc.) inside the chain; send, return, mix, phase | where the amp goes |
 | **Harmonizer** | tracks the note you play and adds 2 voices that stay in key, each with its own level and pan | either side (clean signal tracks best) |
+| **Bass** | turns your guitar into a bass: an octave (or two) down, with a sub for weight, a bass-amp tone and a compressor; plays single lines or follows the lowest string of a chord | first, right after the tuner (clean signal tracks best) |
 | Uni-Vibe | lamp + photocells driving 4 staggered phase stages; chorus or vibrato | before a driven amp |
 | Phaser | 4/6/8/12 stages, feedback, stereo spread | before the amp |
 | Flanger | manual, through-to-jet feedback (+/-), stereo | either side |
@@ -35,6 +36,15 @@ each pattern is 16 steps.
 - **Arpeggiator:** the whole sound is pitch-shifted to the next note of the chord each step, so single notes and
   chords both work. With **In key: triad / 7th** it follows the note you play and picks the 3rd, 5th (and 7th)
   of that note in the Key and Scale, like the Harmonizer. Dry sets how much of your guitar stays underneath.
+
+### Bass
+- **Octave**: -1 Oct (bass guitar range) or -2 Oct (synth-bass depth).
+- **Bass** = the octave-down guitar, **Sub** = a pure low tone under it (always in step with it, so it adds weight
+  and never thins it out), **Guitar** = how much of your own guitar stays on top.
+- **Tone** = the bass amp's top end, **Squash** = a bass compressor that evens out the notes.
+- **Playing**: **Single notes** follows lines and riffs; **Chords** listens for the lowest string of what you strum
+  (open chords, barre chords, power chords) and plays only that as the bass note, as loud as the strum.
+- Levels match the guitar: switching it on doesn't jump in volume.
 
 ### Wah with an expression pedal
 The Wah's **Pedal** knob is a normal plugin parameter. In REAPER, click the Pedal knob, then in the FX window

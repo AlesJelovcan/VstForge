@@ -11,7 +11,7 @@ struct Pluck
     float hp = 0, hpc = 0;
     void pluck (double hz, uint32_t seed, float weakFund = 0.0f)
     {
-        const double total = SR / hz - 0.5;              // averaging filter adds half a sample
+        const double total = SR / hz + 0.5;              // the average of this and the newer sample takes half a sample off
         len = (size_t) std::floor (total - 0.1); const double frac = total - (double) len;   // allpass covers 0.1..1.1
         c = (float) ((1.0 - frac) / (1.0 + frac));
         buf.assign (len, 0.0f); pos = 0; rng = seed | 1u; apx = apy = 0;
@@ -78,6 +78,49 @@ static double rmsDb (const std::vector<float>& x)
     return 10 * std::log10 (s / (double) (x.size() - x.size() / 4) + 1e-30);
 }
 
+// two parts in a row (a chord or note change after 1 s); knob = Bass knob value
+static std::vector<float> render2 (const std::vector<int>& a, const std::vector<int>& b, int playing, float bassKnob = 0.8f, float subKnob = 0.3f)
+{
+    auto e = std::make_unique<pedal::Engine>();
+    for (int m = 0; m < pedal::kNumModules; ++m) e->params[pedal::kOnParam[m]] = 0;
+    e->params[pedal::pBsOn] = 1; e->params[pedal::pBsPlaying] = (float) playing; e->params[pedal::pBsBass] = bassKnob; e->params[pedal::pBsSub] = subKnob;
+    e->prepare (SR, 256);
+    std::vector<Pluck> strings;
+    auto strum = [&] (const std::vector<int>& notes)
+    {
+        strings.assign (notes.size(), {});
+        for (size_t k = 0; k < notes.size(); ++k) { strings[k].pluck (midiHz (notes[k]), 77 + (uint32_t) k); strings[k].damp = 0.9997f; }
+    };
+    strum (a);
+    std::vector<float> out;
+    for (int i = 0; i < SR * 2; i += 256)
+    {
+        if (i == SR - SR % 256) strum (b);
+        float L[256], R[256];
+        for (int j = 0; j < 256; ++j)
+        {
+            float x = 0; for (auto& s : strings) x += s.tick();
+            L[j] = R[j] = x * 0.3f / std::sqrt ((float) strings.size());
+        }
+        e->process (L, R, 256, 120);
+        for (int j = 0; j < 256; ++j) out.push_back (0.5f * (L[j] + R[j]));
+    }
+    return out;
+}
+// the first time after 'from' (s) that 'hz' is the strongest of the candidates, over 50 ms windows
+static double switchTime (const std::vector<float>& x, double from, double hz, std::vector<double> others)
+{
+    const int W = SR / 20;
+    for (int s0 = (int) (from * SR); s0 + W < (int) x.size(); s0 += SR / 200)
+    {
+        auto e = [&] (double f) { double re = 0, im = 0; for (int i = 0; i < W; ++i) { re += x[s0 + i] * std::cos (2 * M_PI * f * i / SR); im += x[s0 + i] * std::sin (2 * M_PI * f * i / SR); } return re * re + im * im; };
+        const double mine = e (hz); bool best = true;
+        for (double o : others) best &= mine > e (o);
+        if (best) return (s0 + W / 2) / (double) SR - from;
+    }
+    return 9;
+}
+
 int main()
 {
     for (int note : { 40, 45, 50, 57 })   // E2, A2, D3, A3
@@ -106,6 +149,40 @@ int main()
         const double hz = peakHz (out, 30, 140);
         check (std::abs (hz - 41.2) < 1.5, "chords: E major strum -> bass on E1 (Hz)", hz);
         check (std::abs (rmsDb (out) - rmsDb (in)) < 3.0, "chords: level vs the guitar (dB)", rmsDb (out) - rmsDb (in));
+    }
+    {
+        // more shapes: the bass follows the lowest string, an octave down
+        struct { const char* name; std::vector<int> notes; int root; } shapes[] {
+            { "open A",       { 45, 52, 57, 61, 64 },     45 },
+            { "open G",       { 43, 47, 50, 55, 59, 67 }, 43 },
+            { "open D",       { 50, 57, 62, 66 },         50 },
+            { "A5 power",     { 45, 52, 57 },             45 },
+            { "E5 power low", { 40, 47, 52 },             40 },
+        };
+        for (auto& sh : shapes)
+        {
+            std::vector<float> in;
+            const auto out = render (sh.notes, 0, 1, &in);
+            const double want = midiHz (sh.root) / 2;
+            const double hz = peakHz (out, 30, 140);
+            char what[96]; std::snprintf (what, sizeof what, "chords: %s -> bass on %.1f Hz", sh.name, want);
+            check (std::abs (hz - want) < want * 0.02, what, hz);
+            std::snprintf (what, sizeof what, "chords: %s level vs the guitar (dB)", sh.name);
+            check (std::abs (rmsDb (out) - rmsDb (in)) < 3.0, what, rmsDb (out) - rmsDb (in));
+        }
+    }
+    {
+        const auto out = render2 ({ 40, 47, 52, 56, 59, 64 }, { 45, 52, 57, 61, 64 }, 1);   // E chord, then A chord
+        const double t = switchTime (out, 1.0, 55.0, { 41.2 });
+        check (t < 0.25, "chords: E -> A change, bass on A1 after (s)", t);
+        const auto line = render2 ({ 40 }, { 45 }, 0);                                          // E2, then A2
+        const double t2 = switchTime (line, 1.0, 55.0, { 41.2 });
+        check (t2 < 0.1, "notes: E2 -> A2, bass on A1 after (s)", t2);
+        std::vector<float> in;
+        const auto full = render ({ 40, 47, 52, 56, 59, 64 }, 0, 1, &in);
+        const auto quiet = render2 ({ 40, 47, 52, 56, 59, 64 }, { 40, 47, 52, 56, 59, 64 }, 1, 0.2f, 0.075f);
+        std::vector<float> tail (quiet.begin() + SR, quiet.end());
+        check (rmsDb (tail) < rmsDb (full) - 9.0, "chords: Bass + Sub at a quarter: quieter (dB)", rmsDb (tail) - rmsDb (full));
     }
     std::printf (fails ? "bass FAILED\n" : "bass ok\n");
     return fails ? 1 : 0;

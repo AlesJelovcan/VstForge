@@ -2173,11 +2173,83 @@ private:
 };
 
 // ---------------------------------------------------------------- 15. Bass (guitar to bass)
-// An octave (or two) down, like a bass player doubling the line. The tracker gives the note: the shifter's
-// grains follow its period (smooth on single notes), and a sine an octave below it adds the weight a bass has
-// ("Sub"). Chords: only the low part goes to the shifter and the tracker, so it follows the lowest notes
-// instead of turning the whole chord to mush. Mono out in the middle; the guitar ("Guitar") keeps its stereo.
-// Plain shifter on purpose: a bass should sound darker as it drops, not like a guitar with a low voice.
+// The lowest note of a chord, by ear: the energy at each semitone from B1 to G3 in the chord's low part, the lowest
+// one that clearly sounds wins. (A pitch tracker can't do this: G2 + B2 only repeat together every G0 period.)
+// Windows of 12 periods (about 1.5 semitones wide, Hann), on a 6 kHz copy; a new root must win twice in a row.
+class ChordRoot
+{
+public:
+    static constexpr int kLow = 35, kHigh = 55, kNotes = kHigh - kLow + 1;   // B1 .. G3
+    void prepare (double sr)
+    {
+        dec = std::max (1, (int) std::lround (sr / 6000.0));
+        rate = sr / dec;
+        for (int k = 0; k < kNotes; ++k)
+        {
+            const double hz = 440.0 * std::pow (2.0, (kLow + k - 69) / 12.0);
+            len[k] = std::min (kRing - 1, (int) std::lround (12.0 * rate / hz));
+            coef[k] = (float) (2.0 * std::cos (2.0 * kPi * hz / rate));
+            wcos[k] = (float) (2.0 * std::cos (2.0 * kPi / len[k]));
+        }
+        reset();
+    }
+    void reset() { std::fill (std::begin (ring), std::end (ring), 0.0f); pos = cnt = hop = 0; root = pending = -1; }
+    // x: the chord, low-passed. Returns true when the root was looked at again (every ~10 ms).
+    bool push (float x)
+    {
+        acc += x;
+        if (++cnt < dec) return false;
+        ring[pos] = acc / (float) dec; pos = (pos + 1) & (kRing - 1); acc = 0.0f; cnt = 0;
+        if (++hop < 64) return false;
+        hop = 0;
+        analyze();
+        return true;
+    }
+    int root = -1;   // MIDI note of the lowest string, -1 = none
+private:
+    static constexpr int kRing = 2048;
+    void analyze()
+    {
+        float e[kNotes], mx = 0.0f;
+        for (int k = 0; k < kNotes; ++k)
+        {
+            // Goertzel with a Hann window made by a cosine recursion (no trig per sample)
+            const int N = len[k];
+            float s1 = 0.0f, s2 = 0.0f, c1 = 1.0f, c2 = 0.5f * wcos[k];   // cos(0), cos(-step)
+            const int start = (pos - N + kRing) & (kRing - 1);
+            for (int i = 0; i < N; ++i)
+            {
+                const float w = 0.5f - 0.5f * c1;
+                const float c0 = wcos[k] * c1 - c2; c2 = c1; c1 = c0;
+                const float s0 = ring[(start + i) & (kRing - 1)] * w + coef[k] * s1 - s2;
+                s2 = s1; s1 = s0;
+            }
+            e[k] = (s1 * s1 + s2 * s2 - coef[k] * s1 * s2) / ((float) N * (float) N);
+            mx = std::max (mx, e[k]);
+        }
+        int found = -1;
+        if (mx > 1e-9f)   // about -90 dB: silence finds nothing
+            for (int k = 0; k < kNotes; ++k)
+                if (e[k] > mx * 0.04f && (k == 0 || e[k] >= e[k - 1]) && (k == kNotes - 1 || e[k] >= e[k + 1])) { found = kLow + k; break; }
+        if (found < 0) { root = pending = -1; return; }
+        if (found == root) { pending = -1; return; }
+        if (found == pending || root < 0) { root = found; pending = -1; } else pending = found;
+    }
+    float ring[kRing] {};
+    float coef[kNotes] {}, wcos[kNotes] {};
+    int len[kNotes] {};
+    int dec = 8, pos = 0, cnt = 0, hop = 0, pending = -1;
+    float acc = 0.0f;
+    double rate = 6000.0;
+};
+
+// An octave (or two) down, like a bass player doubling the line. Single notes: the tracker gives the note, the
+// shifter's grains follow its period. Chords: ChordRoot finds the lowest string, and only the part of the chord
+// up to just above it goes to the shifter, so it plays the root instead of turning the whole chord to mush; what
+// the filter takes away is made up so a strum is as loud as a single note. "Sub" adds the weight a bass has: the
+// shifted note's own fundamental, picked out and brought up to the playing's level (in phase with the shifted note,
+// so the two can't cancel the way a separate sine could). Mono out in the middle; the guitar ("Guitar") keeps its
+// stereo. Plain shifter on purpose: a bass should sound darker as it drops.
 class Bass : public Module
 {
 public:
@@ -2186,14 +2258,17 @@ public:
         sr = s;
         tracker.prepare (s);
         shifter.prepare (s);
-        ready = false;
+        chordRoot.prepare (s);
+        detect1.set (180.0f, 0.54f, s); detect2.set (180.0f, 1.31f, s);
+        rumble.set (35.0f, 0.7f, s); refRumble = rumble;
         reset();
     }
     void reset() override
     {
-        tracker.reset(); shifter.reset();
-        for (auto* f : { &low1, &low2, &tone1, &tone2, &rumble }) f->reset();
-        period = 0.0f; subHz = 0.0f; subPhase = 0.0f; subGate = 0.0f; env = 0.0f; sqEnv = 0.0f;
+        tracker.reset(); shifter.reset(); chordRoot.reset();
+        for (auto* f : { &low1, &low2, &detect1, &detect2, &tone1, &tone2, &rumble, &subBp, &refRumble, &refTone1, &refTone2 }) f->reset();
+        period = 0.0f; subHz = 0.0f; subGate = 0.0f; env = 0.0f; sqEnv = 0.0f; bpEnv = 0.0f;
+        fullEnv = 0.0f; lowEnv = 0.0f; chordGain = 1.0f; lowCut = 0.0f; voiced = false;
         lastTone = -1.0f;
     }
     void process (float* L, float* R, int n, const Context& c) override
@@ -2202,47 +2277,82 @@ public:
         const bool chords = (int) std::lround (c.p[pBsPlaying]) == 1;
         const float bassLvl = c.p[pBsBass], subLvl = c.p[pBsSub], dry = c.p[pBsDry];
         const float squash = c.p[pBsSquash];
-        const float level = std::pow (10.0f, c.p[pBsLevel] / 20.0f);
+        const float level = std::pow (10.0f, c.p[pBsLevel] / 20.0f) * 0.89f;   // -1 dB: matched to the guitar
         if (std::abs (c.p[pBsTone] - lastTone) > 0.5f)
         {
             lastTone = c.p[pBsTone];
             tone1.set (lastTone, 0.54f, sr); tone2.set (lastTone, 1.31f, sr);   // 4th-order low-pass: a bass amp's top end
+            refTone1 = tone1; refTone2 = tone2;
         }
-        if (! ready) { low1.set (260.0f, 0.54f, sr); low2.set (260.0f, 1.31f, sr); rumble.set (35.0f, 0.7f, sr); ready = true; }
+        if (chords)
+        {
+            // just above the lowest string (the next chord tone is a 3rd or more above), 180 Hz until it's found
+            const float want = period > 8.0f ? std::clamp ((float) sr / period * 1.22f, 70.0f, 240.0f) : 180.0f;
+            if (std::abs (want - lowCut) > 1.0f) { lowCut = want; low1.set (want, 0.54f, sr); low2.set (want, 1.31f, sr); }
+        }
+        if (subHz > 1.0f) subBp.set (subHz, 4.0f, sr);
         const float envA = timeCoef (2.0f, sr), envR = timeCoef (90.0f, sr);
         const float gateK = timeCoef (12.0f, sr), hzK = timeCoef (6.0f, sr);
         const float sqA = timeCoef (8.0f, sr), sqR = timeCoef (150.0f, sr);
+        const float slowK = timeCoef (150.0f, sr), cgK = timeCoef (80.0f, sr);
         const float ratioSq = 1.0f + 7.0f * squash, thr = 0.06f;
-        const float makeup = std::pow (10.0f, squash * 9.0f / 20.0f);
+        const float makeup = std::pow (10.0f, squash * 4.5f / 20.0f);   // guitar levels sit near the threshold: small
         float lp, bp, hp;
         for (int i = 0; i < n; ++i)
         {
             const float mid = 0.5f * (L[i] + R[i]);
             float x = mid;
-            if (chords) { low1.process (mid, lp, bp, hp); low2.process (lp, x, bp, hp); }
-            if (tracker.push (x))
+            if (chords)
+            {
+                float d;
+                detect1.process (mid, lp, bp, hp); detect2.process (lp, d, bp, hp);
+                if (chordRoot.push (d))
+                {
+                    voiced = chordRoot.root >= 0;
+                    if (voiced) period = (float) (sr / (440.0 * std::pow (2.0, (chordRoot.root - 69) / 12.0)));
+                }
+                low1.process (mid, lp, bp, hp); low2.process (lp, x, bp, hp);
+                fullEnv += (std::abs (mid) - fullEnv) * slowK;
+            }
+            else if (tracker.push (x))
             {
                 if (tracker.voiced && tracker.period > 8.0f) period = tracker.period;
                 voiced = tracker.voiced && period > 8.0f;
             }
-            // grains of whole periods on a note (no warble), a fixed size on chords
-            const float grain = (! chords && period > 8.0f)
-                                    ? period * std::max (2.0f, std::round (0.045f * (float) sr / period))
+            // grains of an even number of periods: the two taps sit half a grain apart, so with an odd count
+            // they'd be in opposite phase and cancel the octave
+            const float grain = period > 8.0f
+                                    ? period * 2.0f * std::max (1.0f, std::round (0.0225f * (float) sr / period))
                                     : 0.05f * (float) sr;
             shifter.push (x);
             const float oct = shifter.read (ratio, grain);
 
-            // sub: a sine on the note, an octave (or two) down, as loud as the playing
+            // sub: the shifted note's fundamental, as loud as the playing
             const float a = std::abs (x);
             env += (a - env) * (a > env ? envA : envR);
             subGate += ((voiced ? 1.0f : 0.0f) - subGate) * gateK;
             if (period > 8.0f) subHz += ((float) sr / period * ratio - subHz) * hzK;
-            subPhase += subHz / (float) sr; subPhase -= std::floor (subPhase);
-            const float sub = std::sin (kTwoPi * subPhase) * env * subGate * 1.6f;
+            float sbl, sbb, sbh;
+            subBp.process (oct, sbl, sbb, sbh);
+            const float ab = std::abs (sbb);
+            bpEnv += (ab - bpEnv) * (ab > bpEnv ? envA : envR);
+            const float sub = sbb * std::min (24.0f, env * 1.6f / std::max (bpEnv, 1e-6f)) * subGate;
 
             float y = bassLvl * oct * 1.4f + subLvl * sub;
             rumble.process (y, lp, bp, hp); y = hp;
             tone1.process (y, lp, bp, hp); tone2.process (lp, y, bp, hp);
+            if (chords)
+            {
+                // make up what the chord filter took: a copy at the default Bass/Sub mix as loud as the strum
+                // (the knobs then still turn it up and down; slow, so it doesn't pump)
+                float r = 0.8f * oct * 1.4f + 0.3f * sub;
+                refRumble.process (r, lp, bp, hp); r = hp;
+                refTone1.process (r, lp, bp, hp); refTone2.process (lp, r, bp, hp);
+                lowEnv += (std::abs (r) - lowEnv) * slowK;
+                const float want = lowEnv > 1e-6f && fullEnv > 1e-4f ? std::clamp (0.9f * fullEnv / lowEnv, 0.5f, 12.0f) : chordGain;
+                chordGain += (want - chordGain) * cgK;
+                y *= chordGain;
+            }
 
             // squash: a bass compressor, evens out the notes
             const float ay = std::abs (y);
@@ -2258,10 +2368,12 @@ public:
 private:
     double sr = 48000.0;
     PitchTracker tracker;
+    ChordRoot chordRoot;
     Shifter shifter;
-    Svf low1, low2, tone1, tone2, rumble;
-    bool ready = false, voiced = false;
-    float period = 0.0f, subHz = 0.0f, subPhase = 0.0f, subGate = 0.0f, env = 0.0f, sqEnv = 0.0f, lastTone = -1.0f;
+    Svf low1, low2, detect1, detect2, tone1, tone2, rumble, subBp, refRumble, refTone1, refTone2;
+    bool voiced = false;
+    float period = 0.0f, subHz = 0.0f, subGate = 0.0f, env = 0.0f, sqEnv = 0.0f, bpEnv = 0.0f, lastTone = -1.0f;
+    float fullEnv = 0.0f, lowEnv = 0.0f, chordGain = 1.0f, lowCut = 0.0f;
 };
 
 // ---------------------------------------------------------------- the board

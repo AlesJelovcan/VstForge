@@ -44,7 +44,7 @@ build looptest.cpp -o bin/looptest  && run looptest
 build chain.cpp    -o bin/chain     && run chain
 build pantest.cpp  -o bin/pantest   && run pantest
 build snaptest.cpp -o bin/snaptest  && run snaptest
-# basstest.cpp: Bass pedal, work in progress (high notes and chords not right yet); run it by hand
+build basstest.cpp -o bin/basstest && run basstest
 build facetest.cpp -o bin/facetest  && run facetest
 build unity.cpp    -o bin/unity     && (cd renders && ../bin/unity >/dev/null && echo "== unity (levels per effect) ok") || fail=1
 
