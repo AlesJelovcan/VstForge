@@ -7,6 +7,8 @@
 #include "MultiHit.h"
 #include "RealKits.h"
 #include "Grooves.h"
+#include "Humanizer.h"
+#include "Presets.h"
 #include <map>
 
 class PercForgeProcessor : public juce::AudioProcessor, private juce::Timer
@@ -57,6 +59,21 @@ public:
     float getBusReduction (int b) const { return engine.busReduction[(size_t) b].load(); }
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
+    // ---- presets and resets (Presets.h), message thread ----
+    // "id=value ..." ("*" = the parameter's default). pad >= 0: pad field ids go to that pad. Host undo/automation see it.
+    void applyValues (const juce::String& values, int pad = -1);
+    void resetBus (int bus);   // all its controls back to their defaults
+    void applySection (const presets::Section& section, int preset, int pad = -1)   // preset < 0 = just reset
+    {
+        applyValues (juce::String (section.reset) + (preset >= 0 ? juce::String (" ") + section.list[(size_t) preset].values : juce::String()), pad);
+    }
+    // double-click a knob: back to its default
+    void resetOnDoubleClick (juce::Slider& s, const juce::String& paramId)
+    {
+        if (auto* p = apvts.getParameter (paramId))
+            s.setDoubleClickReturnValue (true, p->convertFrom0to1 (p->getDefaultValue()));
+    }
+
     // ---- editor actions (message thread) ----
     void auditionPad (int pad, float velocity = 0.9f) { pendingAudition[(size_t) pad].store (velocity); }
     void loadSoundIntoPad (int pad, int templateIndex);
@@ -72,6 +89,11 @@ public:
 
     // MIDI learn: the next note received sets this pad's trigger note
     void startLearn (int pad) { learnPad.store (pad); }
+    // ---- MIDI map (e-drums): incoming note -> pad note, before the pads. Saved with the project.
+    // Learn adds to it ("this note plays that pad"), so a pad can answer several zones (head and rim).
+    void setMidiMap (const juce::String& pairs, const juce::String& name);
+    juce::String getMidiMapName() const { return apvts.state.getProperty ("midiMapName", "General MIDI").toString(); }
+    juce::String getMidiMapPairs() const { return apvts.state.getProperty ("midiMap", "").toString(); }
     int  getLearningPad() const { return learnPad.load(); }
 
     // ---- your own samples ----
@@ -93,6 +115,14 @@ public:
     realkits::Stage getKitStage() const { return kitStage.load(); }
     float getKitProgress() const { return kitProgress.load(); }
     juce::String getKitMessage() const { const juce::ScopedLock sl (kitLock); return kitMessage; }
+    // ---- pack downloads, shown on the Build kit page (message thread)
+    struct DownloadInfo { juce::String packId; juce::int64 got = 0, total = 0; double bytesPerSec = 0.0; };
+    DownloadInfo getDownloadInfo() const;                    // packId empty = nothing downloading
+    juce::String getPackError (const juce::String& packId) const;   // why the last try failed, empty = no failure
+    void downloadPack (const juce::String& packId);         // folder id ("bigrusty", "bigrusty-full")
+    bool removePack (const juce::String& packId);
+    void installPacksFromZips (const juce::Array<juce::File>& zips);   // PercForge-<pack>.zip files from anywhere (offline install)
+    void cancelKitJob();
 
     // for the Drum page's picture (message thread)
     perc::PadParams getPadParams (int pad) const
@@ -105,6 +135,7 @@ public:
     std::shared_ptr<perc::SampleSet> getSampleSet (int pad) const { return liveSets[(size_t) pad]; }
     // Grooves page: a MIDI file played on the kit (the editor owns the sequences, see GroovesView.h)
     perc::GroovePlayer groovePlayer;
+    std::atomic<double> hostBpm { 0.0 };   // the song's tempo (0 = the host has none), for the beat generator
     // the processor keeps every sequence handed to the player until the audio thread has let go of it
     void playGroove (std::shared_ptr<perc::GrooveSeq> seq)
     {
@@ -119,6 +150,21 @@ public:
     juce::AudioFormatManager& getFormatManager() { return formatManager; }
 
     juce::AudioProcessorValueTreeState apvts;
+
+    // Humanize knobs (ids are stored in sessions: append only). The order matches perc::HumanizeParams.
+    struct HumanSpec { const char* id; const char* name; float lo, hi, def; const char* unit; };
+    static constexpr std::array<HumanSpec, 10> kHumanSpecs {{
+        { "humTiming",   "Humanize Timing",       0.0f, 30.0f,   6.0f, "ms" },
+        { "humFeel",     "Humanize Feel",       -20.0f, 20.0f,   0.0f, "ms" },
+        { "humSnare",    "Humanize Snare",      -20.0f, 20.0f,   3.0f, "ms" },
+        { "humHats",     "Humanize Hats",       -20.0f, 20.0f,   0.0f, "ms" },
+        { "humKick",     "Humanize Kick Tight",   0.0f,  1.0f,   0.6f, "" },
+        { "humVel",      "Humanize Velocity",     0.0f, 40.0f,   8.0f, "%" },
+        { "humDrift",    "Humanize Drift",        0.0f, 30.0f,   5.0f, "%" },
+        { "humStrength", "Humanize Strength",    50.0f, 150.0f, 100.0f, "%" },
+        { "humRepeat",   "Humanize Repeats",      0.0f, 25.0f,   6.0f, "%" },
+        { "humLook",     "Humanize Lookahead",    0.0f, 40.0f,  25.0f, "ms" },
+    }};
 
 private:
     struct LoadedSample
@@ -143,6 +189,12 @@ private:
     };
     void startKitJob (std::function<void (juce::Thread&)> work);
     bool installPack (juce::Thread& t, const juce::String& packId);
+    bool unpackPack (const juce::String& packId, const juce::String& name, const juce::File& zip);
+    void packFailed (const juce::String& packId, const juce::String& message);
+    juce::String dlPack;                              // guarded by kitLock
+    std::map<juce::String, juce::String> packErrors;  // guarded by kitLock
+    std::atomic<juce::int64> dlGot { 0 }, dlTotal { 0 };
+    std::atomic<double> dlRate { 0.0 };
     std::vector<std::shared_ptr<perc::GrooveSeq>> grooveKeep;   // message thread
     realkits::KitChoice kitChoice;   // message thread
     bool fullKit = false;
@@ -164,6 +216,11 @@ private:
     // a Full-pack hit: one file per mic group ("close=...;oh=...;room=..." paths), kept apart
     std::shared_ptr<perc::Sample> loadMics (const juce::String& micFiles, double maxSeconds, juce::String& error);
     std::atomic<float>* micRaw[3] {};
+    std::atomic<float>* humOnRaw = nullptr;
+    std::array<std::atomic<float>*, 10> humRaw {};
+    perc::Humanizer humanizer;
+    perc::HumanRole humanRole (const perc::Humanizer::Event& e) const;
+    void updateLatency();
 
     perc::Engine engine;
     std::atomic<float>* raw[perc::kNumPads][perc::kNumSpecs] {};
@@ -175,6 +232,8 @@ private:
     std::atomic<float>* busRaw[perc::kNumBuses][kNumBusSpecs] {};
     std::array<std::atomic<float>, perc::kNumPads> pendingAudition {};
     std::atomic<int> learnPad { -1 };
+    std::array<std::atomic<int>, 128> noteMap {};   // -1 = the note as it comes
+    void loadMidiMap();
     std::atomic<int> learnedNote { -1 };
     juce::AudioBuffer<float> scratch;
     juce::SmoothedValue<float> masterGain;
@@ -185,7 +244,12 @@ private:
     juce::AudioFormatManager formatManager;
     std::array<PadSamples, perc::kNumPads> sampleModel;
     std::array<std::shared_ptr<perc::SampleSet>, perc::kNumPads> liveSets;
-    std::vector<std::pair<std::shared_ptr<perc::SampleSet>, juce::uint32>> graveyard; // kept alive while voices may still play them
+    // replaced sample sets, kept until no voice can still play them (see perc::Engine::setGen)
+    struct OldSet { std::shared_ptr<perc::SampleSet> set; int pad; juce::uint32 gen, block; };
+    std::vector<OldSet> graveyard;
+    std::array<juce::uint32, perc::kNumPads> liveGen {};
+    juce::uint32 nextGen = 0;
+    void freeOldSets();
 
     struct Clipboard
     {
@@ -197,3 +261,17 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PercForgeProcessor)
 };
+
+// A "Presets" menu: Reset first, then the section's presets. onPick (-1 = reset, else the preset's index)
+inline void showPresetMenu (juce::Component& target, const presets::Section& section, std::function<void (int)> onPick)
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Reset");
+    m.addSeparator();
+    for (size_t i = 0; i < section.list.size(); ++i)
+        m.addItem ((int) i + 2, section.list[i].name);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [onPick] (int r)
+    {
+        if (r > 0) onPick (r - 2);
+    });
+}

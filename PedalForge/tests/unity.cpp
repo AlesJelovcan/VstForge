@@ -201,7 +201,8 @@ int main()
         {"Rev spring", "reverbOn=1 rvMode=0"}, {"Rev plate", "reverbOn=1 rvMode=1"}, {"Rev room", "reverbOn=1 rvMode=2"},
         {"Rev chamber", "reverbOn=1 rvMode=3"}, {"Rev hall", "reverbOn=1 rvMode=4"}, {"Rev cathedral", "reverbOn=1 rvMode=5"},
         {"Rev shimmer", "reverbOn=1 rvMode=6"}, {"Rev gated", "reverbOn=1 rvMode=7"}, {"Rev reverse", "reverbOn=1 rvMode=8"},
-        {"Rev bloom", "reverbOn=1 rvMode=9"} };
+        {"Rev bloom", "reverbOn=1 rvMode=9"},
+        {"Bass -1 oct", "bsOn=1"}, {"Bass -1 oct + guitar", "bsOn=1 bsDry=1"}, {"Bass chords", "bsOn=1 bsPlaying=1"} };
     for (auto& t : tests)
     {
         auto L = strum, R = strum; Rig r; r.preset (t[1]); r.run (L, R);

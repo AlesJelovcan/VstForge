@@ -1,4 +1,7 @@
 #include "PluginProcessor.h"
+#if JUCE_LINUX
+ #include <malloc.h>   // malloc_trim
+#endif
 #include <set>
 #include "PluginEditor.h"
 
@@ -96,6 +99,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout PercForgeProcessor::createLa
     global ("micOH",    "Kit Overheads",  -40.0f, 6.0f, 0.0f, "dB", 2);
     global ("micRoom",  "Kit Room Mics",  -40.0f, 6.0f, 0.0f, "dB", 2);
 
+    // Humanize (live timing / velocity variation of incoming MIDI). Off by default: old sessions play as before.
+    params.push_back (std::make_unique<AudioParameterBool> (ParameterID { "humOn", 2 }, "Humanize", false));
+    for (const auto& h : kHumanSpecs)
+        global (h.id, h.name, h.lo, h.hi, h.def, h.unit, 2);
+
     return { params.begin(), params.end() };
 }
 
@@ -114,6 +122,9 @@ PercForgeProcessor::PercForgeProcessor()
     micRaw[0] = apvts.getRawParameterValue ("micClose");
     micRaw[1] = apvts.getRawParameterValue ("micOH");
     micRaw[2] = apvts.getRawParameterValue ("micRoom");
+    humOnRaw = apvts.getRawParameterValue ("humOn");
+    for (size_t i = 0; i < kHumanSpecs.size(); ++i)
+        humRaw[i] = apvts.getRawParameterValue (kHumanSpecs[i].id);
     for (int b = 0; b < perc::kNumBuses; ++b)
         for (int k = 0; k < kNumBusSpecs; ++k)
             busRaw[b][k] = apvts.getRawParameterValue (busParamId (b, kBusSpecs[k].id));
@@ -122,6 +133,7 @@ PercForgeProcessor::PercForgeProcessor()
         setPadName (pad, perc::kitPadName (0, pad));
 
     formatManager.registerBasicFormats();
+    loadMidiMap();
     startTimerHz (20);
 }
 
@@ -132,6 +144,12 @@ PercForgeProcessor::~PercForgeProcessor()
         kitJob->stopThread (10000);
     for (auto& s : engine.sampleSets)
         s.store (nullptr);
+    graveyard.clear();
+    for (auto& l : liveSets) l.reset();
+    for (auto& pad : sampleModel) for (auto& b : pad) b.clear();
+   #if JUCE_LINUX && defined (__GLIBC__)
+    malloc_trim (0);   // give the kit's memory back to the host now, not when it exits
+   #endif
 }
 
 bool PercForgeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -146,6 +164,16 @@ void PercForgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scratch.setSize (2, juce::jmax (1, samplesPerBlock));
     masterGain.reset (sampleRate, 0.05);
     masterGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (masterRaw->load()));
+    humanizer.prepare (sampleRate);
+    updateLatency();
+}
+
+// the humanizer's lookahead is latency only while it is on
+void PercForgeProcessor::updateLatency()
+{
+    const int want = humOnRaw->load() > 0.5f ? (int) std::floor (humRaw[9]->load() * getSampleRate() / 1000.0) : 0;
+    if (want != getLatencySamples())
+        setLatencySamples (want);
 }
 
 void PercForgeProcessor::syncParams()
@@ -187,47 +215,91 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     float* L = scratch.getWritePointer (0);
     float* R = scratch.getWritePointer (1);
 
-    // a groove previewed from the Grooves page: its notes merged in time with the host's
-    std::array<perc::GroovePlayer::Hit, 512> grooveHits;
-    const int numGrooveHits = groovePlayer.collect (getSampleRate(), numSamples, grooveHits.data(), (int) grooveHits.size());
-    int g = 0;
-    int pos = 0;
-    auto playGrooveUntil = [&] (int until)
-    {
-        for (; g < numGrooveHits && grooveHits[(size_t) g].offset < until; ++g)
+    bool songPlaying = false;
+    if (auto* ph = getPlayHead())
+        if (const auto pos = ph->getPosition())
         {
-            const auto& h = grooveHits[(size_t) g];
-            if (h.offset > pos)
-            {
-                engine.render (L + pos, R + pos, h.offset - pos);
-                pos = h.offset;
-            }
-            engine.noteOn (h.note, h.velocity);
+            if (const auto bpm = pos->getBpm())
+                hostBpm.store (*bpm);
+            songPlaying = pos->getIsPlaying();
         }
-    };
+
+    // this block's hits: the host's MIDI and a groove previewed from the Grooves page, in time order
+    using Ev = perc::Humanizer::Event;
+    std::array<Ev, 1024> evs;
+    int ne = 0;
     for (const auto meta : midi)
     {
         const auto msg = meta.getMessage();
-        const int when = juce::jlimit (0, numSamples, meta.samplePosition);
-        playGrooveUntil (when + 1);
-        if (when > pos)
-        {
-            engine.render (L + pos, R + pos, when - pos);
-            pos = when;
-        }
-        if (msg.isController() && msg.getControllerNumber() == 4)   // hi-hat pedal
-            engine.hatPedal = (float) msg.getControllerValue() / 127.0f;
+        const int when = juce::jlimit (0, numSamples - 1, meta.samplePosition);
+        if (msg.isController() && msg.getControllerNumber() == 4 && ne < (int) evs.size())   // hi-hat pedal
+            evs[(size_t) ne++] = { when, 1, 0, (float) msg.getControllerValue() / 127.0f };
         if (msg.isNoteOn())
         {
             int lp = learnPad.load();
             if (lp >= 0 && learnPad.compare_exchange_strong (lp, -1))
                 learnedNote.store ((lp << 8) | msg.getNoteNumber());
-            engine.noteOn (msg.getNoteNumber(), msg.getFloatVelocity());
+            const int mapped = noteMap[(size_t) msg.getNoteNumber()].load (std::memory_order_relaxed);
+            if (ne < (int) evs.size())
+                evs[(size_t) ne++] = { when, 0, mapped >= 0 ? mapped : msg.getNoteNumber(), msg.getFloatVelocity() };
+        }
+        else if (msg.isAftertouch() && msg.getAfterTouchValue() >= 64 && ne < (int) evs.size())
+        {
+            // e-drum cymbal grabbed (polyphonic aftertouch): choke it
+            const int mapped = noteMap[(size_t) msg.getNoteNumber()].load (std::memory_order_relaxed);
+            evs[(size_t) ne++] = { when, 2, mapped >= 0 ? mapped : msg.getNoteNumber(), 0.0f };
         }
     }
-    playGrooveUntil (numSamples);
+    {
+        std::array<perc::GroovePlayer::Hit, 512> grooveHits;
+        const int numGrooveHits = groovePlayer.collect (getSampleRate(), numSamples, grooveHits.data(), (int) grooveHits.size());
+        for (int i = 0; i < numGrooveHits && ne < (int) evs.size(); ++i)
+            evs[(size_t) ne++] = { grooveHits[(size_t) i].offset, 0, grooveHits[(size_t) i].note, grooveHits[(size_t) i].velocity };
+        std::stable_sort (evs.begin(), evs.begin() + ne, [] (const Ev& x, const Ev& y) { return x.offset < y.offset; });
+    }
+
+    // Humanize: every hit goes through the queue (lookahead +/- its variation); switched off, what is queued plays now
+    if (humOnRaw->load() > 0.5f)
+    {
+        perc::HumanizeParams hp;
+        float* f[] { &hp.timingMs, &hp.feelMs, &hp.snareMs, &hp.hatsMs, &hp.kickTight, &hp.velPct, &hp.driftPct,
+                     &hp.strengthPct, &hp.repeatPct, &hp.lookMs };
+        for (size_t i = 0; i < kHumanSpecs.size(); ++i) *f[i] = humRaw[i]->load();
+        // Song stopped = someone playing live: no delay (only the song's MIDI is sent early by the lookahead), so only
+        // the velocity is humanized. Hits still queued from the song come out at once.
+        if (! songPlaying)
+            hp.timingMs = hp.feelMs = hp.snareMs = hp.hatsMs = hp.lookMs = 0.0f;
+        for (int i = 0; i < ne; ++i)
+            humanizer.add (evs[(size_t) i], humanRole (evs[(size_t) i]), hp);
+        ne = humanizer.collect (numSamples, evs.data(), (int) evs.size());
+    }
+    else if (humanizer.hasPending())
+    {
+        std::array<Ev, 1024> queued;
+        const int nq = humanizer.collect (1, queued.data(), (int) queued.size());   // everything still waiting
+        for (int i = 0; i < nq && ne < (int) evs.size(); ++i)
+            evs[(size_t) ne++] = { 0, queued[(size_t) i].type, queued[(size_t) i].note, queued[(size_t) i].value };
+        std::stable_sort (evs.begin(), evs.begin() + ne, [] (const Ev& x, const Ev& y) { return x.offset < y.offset; });
+        humanizer.reset();
+    }
+
+    int pos = 0;
+    for (int i = 0; i < ne; ++i)
+    {
+        const auto& e = evs[(size_t) i];
+        if (e.offset > pos)
+        {
+            engine.render (L + pos, R + pos, e.offset - pos);
+            pos = e.offset;
+        }
+        if (e.type == 1)      engine.hatPedal = e.value;
+        else if (e.type == 2) engine.chokeNote (e.note);
+        else                  engine.noteOn (e.note, e.value);
+    }
     if (pos < numSamples)
         engine.render (L + pos, R + pos, numSamples - pos);
+
+    engine.publishSampleUse();
 
     masterGain.setTargetValue (juce::Decibels::decibelsToGain (masterRaw->load()));
     const bool stereo = buffer.getNumChannels() > 1;
@@ -243,17 +315,41 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     }
 }
 
+// which humanize group a note belongs to: the group bus of the first pad it plays (General MIDI ride notes count as hats,
+// like the old REAPER script)
+perc::HumanRole PercForgeProcessor::humanRole (const perc::Humanizer::Event& e) const
+{
+    if (e.type != 0) return perc::HumanRole::other;
+    if (e.note == 51 || e.note == 53 || e.note == 59) return perc::HumanRole::hats;
+    for (int p = 0; p < perc::kNumPads; ++p)
+        if (engine.pads[(size_t) p].note == e.note)
+            switch (engine.pads[(size_t) p].bus)
+            {
+                case 0:  return perc::HumanRole::kick;
+                case 1:  return perc::HumanRole::snare;
+                case 3:  return perc::HumanRole::hats;
+                default: return perc::HumanRole::other;
+            }
+    return perc::HumanRole::other;
+}
+
 // ------------------------------------------------------------------ message-thread housekeeping
 
 void PercForgeProcessor::timerCallback()
 {
+    updateLatency();
     // finish MIDI learn
+    // finish MIDI learn: the note heard now plays that pad (a MIDI map entry; the pad keeps its own note too)
     const int learned = learnedNote.exchange (-1);
     if (learned >= 0)
     {
         const int pad = learned >> 8, note = learned & 0x7f;
-        if (auto* p = apvts.getParameter (paramId (pad, perc::fieldIndex ("note"))))
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) note));
+        const int padNote = (int) raw[pad][perc::fieldIndex ("note")]->load();
+        juce::StringArray pairs;
+        for (const auto& t : juce::StringArray::fromTokens (getMidiMapPairs(), " ", ""))
+            if (t.upToFirstOccurrenceOf (">", false, false).getIntValue() != note) pairs.add (t);
+        if (note != padNote) pairs.add (juce::String (note) + ">" + juce::String (padNote));
+        setMidiMap (pairs.joinIntoString (" "), "Custom");
     }
 
     // grooves the audio thread no longer plays (or is about to) can go
@@ -274,11 +370,7 @@ void PercForgeProcessor::timerCallback()
     if (kit != nullptr)
         applyKit (*kit);
 
-    // free replaced sample sets once no voice can still be playing them
-    const auto now = juce::Time::getMillisecondCounter();
-    graveyard.erase (std::remove_if (graveyard.begin(), graveyard.end(),
-                                     [now] (const auto& e) { return now - e.second > 150000; }),
-                     graveyard.end());
+    freeOldSets();
 }
 
 // ------------------------------------------------------------------ pads, kits, crafting
@@ -593,80 +685,238 @@ void PercForgeProcessor::startKitJob (std::function<void (juce::Thread&)> work)
     kitJob->startThread();
 }
 
+void PercForgeProcessor::packFailed (const juce::String& packId, const juce::String& message)
+{
+    {
+        const juce::ScopedLock sl (kitLock);
+        packErrors[packId] = message;
+        dlPack.clear();
+    }
+    setKitStatus (realkits::Stage::failed, message);
+}
+
+PercForgeProcessor::DownloadInfo PercForgeProcessor::getDownloadInfo() const
+{
+    DownloadInfo d;
+    {
+        const juce::ScopedLock sl (kitLock);
+        d.packId = dlPack;
+    }
+    d.got = dlGot.load();
+    d.total = dlTotal.load();
+    d.bytesPerSec = dlRate.load();
+    return d;
+}
+
+juce::String PercForgeProcessor::getPackError (const juce::String& packId) const
+{
+    const juce::ScopedLock sl (kitLock);
+    const auto it = packErrors.find (packId);
+    return it != packErrors.end() ? it->second : juce::String();
+}
+
+namespace
+{
+    juce::String packDisplayName (const juce::String& packId)
+    {
+        const bool full = packId.endsWith ("-full");
+        const auto* info = realkits::findPack (full ? packId.dropLastCharacters (5) : packId);
+        return (info != nullptr ? juce::String (info->name) : packId) + (full ? " Full" : "");
+    }
+}
+
 // Downloads and unpacks one pack (worker thread). True when it is installed.
 bool PercForgeProcessor::installPack (juce::Thread& t, const juce::String& packId)
 {
     if (realkits::isInstalled (packId))
         return true;
-    const auto* info = realkits::findPack (packId);
-    const juce::String name = info != nullptr ? info->name : packId;
+    const juce::String name = packDisplayName (packId);
     const auto base = realkits::kitsFolder();
-    base.createDirectory();
+    if (! base.createDirectory())
+    {
+        packFailed (packId, "Could not make the kits folder " + base.getFullPathName());
+        return false;
+    }
     const auto zip = base.getChildFile (packId + ".zip.part");
     zip.deleteFile();
-    setKitStatus (realkits::Stage::downloading, "Downloading " + name + "...");
+    {
+        const juce::ScopedLock sl (kitLock);
+        dlPack = packId;
+        packErrors.erase (packId);
+    }
+    dlGot.store (0);
+    dlTotal.store (0);
+    dlRate.store (0.0);
+    setKitStatus (realkits::Stage::downloading, "Connecting to GitHub for " + name + "...");
     kitProgress.store (0.0f);
     {
+        int status = 0;
         auto in = juce::URL (realkits::urlFor (packId)).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
                                                                                .withConnectionTimeoutMs (20000)
-                                                                               .withNumRedirectsToFollow (10));
-        if (in == nullptr)
+                                                                               .withNumRedirectsToFollow (10)
+                                                                               .withStatusCode (&status));
+        if (in == nullptr || status >= 400)
         {
-            setKitStatus (realkits::Stage::failed, "Could not reach GitHub to download " + name + ". Check the internet connection.");
+            packFailed (packId, status == 404 ? name + " is not on the download server yet. If you have its zip, use \"Install from zip\"."
+                              : status >= 400 ? "GitHub answered " + juce::String (status) + " for " + name + ". Try again later."
+                                              : "Could not reach GitHub to download " + name + ". Check the internet connection.");
             return false;
         }
         juce::FileOutputStream out (zip);
         if (! out.openedOk())
         {
-            setKitStatus (realkits::Stage::failed, "Could not write to " + base.getFullPathName());
+            packFailed (packId, "Could not write to " + base.getFullPathName());
             return false;
         }
         const auto total = in->getTotalLength();
+        dlTotal.store (juce::jmax ((juce::int64) 0, total));
+        setKitStatus (realkits::Stage::downloading, "Downloading " + name);
         juce::HeapBlock<char> buf (1 << 16);
-        juce::int64 got = 0;
+        juce::int64 got = 0, rateFrom = 0;
+        auto rateTime = juce::Time::getMillisecondCounterHiRes();
         while (! in->isExhausted())
         {
-            if (t.threadShouldExit()) { out.flush(); zip.deleteFile(); return false; }
+            if (t.threadShouldExit())
+            {
+                out.flush();
+                zip.deleteFile();
+                packFailed (packId, "Download of " + name + " cancelled.");
+                return false;
+            }
             const int n = in->read (buf.get(), 1 << 16);
             if (n <= 0) break;
-            out.write (buf.get(), (size_t) n);
+            if (! out.write (buf.get(), (size_t) n))
+            {
+                zip.deleteFile();
+                packFailed (packId, "The disk is full or not writable: " + base.getFullPathName());
+                return false;
+            }
             got += n;
+            dlGot.store (got);
             kitProgress.store (total > 0 ? (float) got / (float) total : 0.0f);
+            const auto now = juce::Time::getMillisecondCounterHiRes();
+            if (now - rateTime > 1000.0)
+            {
+                const double r = (double) (got - rateFrom) * 1000.0 / (now - rateTime);
+                dlRate.store (dlRate.load() > 0.0 ? 0.6 * dlRate.load() + 0.4 * r : r);
+                rateFrom = got;
+                rateTime = now;
+            }
         }
         out.flush();
         if (got == 0 || (total > 0 && got < total))
         {
             zip.deleteFile();
-            setKitStatus (realkits::Stage::failed, "The download of " + name + " stopped early. Try again.");
+            packFailed (packId, "The download of " + name + " stopped at " + juce::String ((double) got / 1.0e6, 1)
+                                    + " MB. Check the connection and try again.");
             return false;
         }
     }
+    const bool ok = unpackPack (packId, name, zip);
+    zip.deleteFile();
+    return ok;
+}
+
+// Unpacks a pack's zip into its folder (worker thread).
+bool PercForgeProcessor::unpackPack (const juce::String& packId, const juce::String& name, const juce::File& zip)
+{
     setKitStatus (realkits::Stage::unpacking, "Unpacking " + name + "...");
+    const auto base = realkits::kitsFolder();
+    base.createDirectory();
     const auto tmp = base.getChildFile (packId + ".unpack");
     tmp.deleteRecursively();
     {
         juce::ZipFile z (zip);
         if (z.getNumEntries() == 0 || z.uncompressTo (tmp).failed())
         {
-            zip.deleteFile();
-            setKitStatus (realkits::Stage::failed, "The download of " + name + " was damaged. Try again.");
+            tmp.deleteRecursively();
+            packFailed (packId, "The zip of " + name + " is damaged (or the disk is full). Try again.");
             return false;
         }
     }
-    zip.deleteFile();
     auto root = tmp;   // the zip may hold one top folder
     if (! root.getChildFile ("pack.json").existsAsFile())
         for (const auto& f : tmp.findChildFiles (juce::File::findDirectories, false))
             if (f.getChildFile ("pack.json").existsAsFile()) { root = f; break; }
+    if (! root.getChildFile ("pack.json").existsAsFile())
+    {
+        tmp.deleteRecursively();
+        packFailed (packId, "That zip is not a PercForge pack (no pack.json inside).");
+        return false;
+    }
     const auto dir = realkits::folderFor (packId);
     dir.deleteRecursively();
     if (! root.moveFileTo (dir))
     {
-        setKitStatus (realkits::Stage::failed, "Could not install " + name + " into " + dir.getFullPathName());
+        tmp.deleteRecursively();
+        packFailed (packId, "Could not install " + name + " into " + dir.getFullPathName());
         return false;
     }
     tmp.deleteRecursively();
+    {
+        const juce::ScopedLock sl (kitLock);
+        packErrors.erase (packId);
+        dlPack.clear();
+    }
     return true;
+}
+
+void PercForgeProcessor::downloadPack (const juce::String& packId)
+{
+    startKitJob ([this, packId] (juce::Thread& t)
+    {
+        if (installPack (t, packId))
+            setKitStatus (realkits::Stage::done, packDisplayName (packId) + " is installed.");
+    });
+}
+
+bool PercForgeProcessor::removePack (const juce::String& packId)
+{
+    if (isKitBusy())
+        return false;
+    const auto dir = realkits::folderFor (packId);
+    const bool ok = ! dir.exists() || dir.deleteRecursively();
+    setKitStatus (realkits::Stage::done, ok ? packDisplayName (packId) + " removed. Pads already loaded keep playing until you change the kit."
+                                            : "Could not remove " + dir.getFullPathName());
+    return ok;
+}
+
+void PercForgeProcessor::installPacksFromZips (const juce::Array<juce::File>& zips)
+{
+    // PercForge-<pack>.zip, as on the release; the name says which pack (and edition) it is
+    juce::StringArray ids;
+    juce::Array<juce::File> files;
+    for (const auto& zip : zips)
+    {
+        auto id = zip.getFileNameWithoutExtension();
+        if (id.startsWithIgnoreCase ("PercForge-"))
+            id = id.substring (10);
+        id = id.toLowerCase();
+        const auto plain = id.endsWith ("-full") ? id.dropLastCharacters (5) : id;
+        if (realkits::findPack (plain) == nullptr)
+        {
+            setKitStatus (realkits::Stage::failed, zip.getFileName() + " is not one of PercForge's packs (expected a name like PercForge-bigrusty.zip).");
+            return;
+        }
+        ids.add (id);
+        files.add (zip);
+    }
+    startKitJob ([this, ids, files] (juce::Thread& t)
+    {
+        int done = 0;
+        for (int i = 0; i < ids.size() && ! t.threadShouldExit(); ++i)
+            if (unpackPack (ids[i], packDisplayName (ids[i]), files[i]))
+                ++done;
+        if (done == ids.size())
+            setKitStatus (realkits::Stage::done, (done == 1 ? packDisplayName (ids[0]) + " is" : juce::String (done) + " packs are")
+                                                     + " installed. Pick a starting kit or any piece above.");
+    });
+}
+
+void PercForgeProcessor::cancelKitJob()
+{
+    if (kitJob != nullptr)
+        kitJob->signalThreadShouldExit();
 }
 
 namespace
@@ -773,7 +1023,10 @@ void PercForgeProcessor::buildKit (const realkits::KitChoice& choice, juce::uint
             for (int i = 0; i < j.keep; ++i)
             {
                 if (t.threadShouldExit())
+                {
+                    setKitStatus (realkits::Stage::failed, "Loading cancelled.");
                     return;
+                }
                 // spread the kept hits over the whole velocity range (pack.json lists them soft to hard)
                 const auto& h = j.hits->getReference (j.keep > 1 ? juce::roundToInt ((double) i * (n - 1) / (j.keep - 1)) : n - 1);
                 const float vel = (float) (int) h["vel"];
@@ -889,7 +1142,10 @@ void PercForgeProcessor::loadKitInto (juce::Thread& t, const juce::File& dir)
             for (const auto& h : *hits)
             {
                 if (t.threadShouldExit())
+                {
+                    setKitStatus (realkits::Stage::failed, "Loading cancelled.");
                     return;
+                }
                 const auto file = dir.getChildFile (h["file"].toString());
                 auto& s = cache[file.getFullPathName()];
                 if (s == nullptr)
@@ -959,6 +1215,81 @@ bool PercForgeProcessor::padHasSamples (int pad) const
     return false;
 }
 
+void PercForgeProcessor::setMidiMap (const juce::String& pairs, const juce::String& name)
+{
+    apvts.state.setProperty ("midiMap", pairs, nullptr);
+    apvts.state.setProperty ("midiMapName", name, nullptr);
+    loadMidiMap();
+}
+
+void PercForgeProcessor::loadMidiMap()
+{
+    std::array<int, 128> m;
+    m.fill (-1);
+    for (const auto& t : juce::StringArray::fromTokens (getMidiMapPairs(), " ", ""))
+    {
+        const int in = t.upToFirstOccurrenceOf (">", false, false).getIntValue();
+        const int out = t.fromFirstOccurrenceOf (">", false, false).getIntValue();
+        if (juce::isPositiveAndBelow (in, 128) && juce::isPositiveAndBelow (out, 128)) m[(size_t) in] = out;
+    }
+    for (size_t i = 0; i < 128; ++i) noteMap[i].store (m[i]);
+}
+
+void PercForgeProcessor::applyValues (const juce::String& values, int pad)
+{
+    static const char* busNames[perc::kNumBuses] { "kick", "snare", "toms", "hats", "cymbals", "perc" };
+    for (const auto& tok : juce::StringArray::fromTokens (values, " ", ""))
+    {
+        const auto key = tok.upToFirstOccurrenceOf ("=", false, false);
+        const auto val = tok.fromFirstOccurrenceOf ("=", false, false);
+        if (key.isEmpty() || val.isEmpty()) continue;
+        juce::String id = key;
+        if (key.contains ("."))
+        {
+            const auto bus = key.upToFirstOccurrenceOf (".", false, false);
+            for (int b = 0; b < perc::kNumBuses; ++b)
+                if (bus == busNames[b]) id = busParamId (b, key.fromFirstOccurrenceOf (".", false, false).toRawUTF8());
+        }
+        else if (pad >= 0 && perc::fieldIndex (key.toRawUTF8()) >= 0)
+            id = paramId (pad, perc::fieldIndex (key.toRawUTF8()));
+        auto* p = apvts.getParameter (id);
+        jassert (p != nullptr);   // a typo in Presets.h
+        if (p == nullptr) continue;
+        const float norm = val == "*" ? p->getDefaultValue() : p->convertTo0to1 (val.getFloatValue());
+        if (std::abs (norm - p->getValue()) < 1.0e-6f) continue;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost (norm);
+        p->endChangeGesture();
+    }
+}
+
+void PercForgeProcessor::resetBus (int bus)
+{
+    juce::String v;
+    for (const auto& bs : kBusSpecs)
+        v << busParamId (bus, bs.id) << "=* ";
+    applyValues (v);
+}
+
+// Frees replaced sample sets as soon as no voice can still play them, and gives the memory back to the system
+// (glibc keeps freed memory of the kit-loading thread otherwise: switching kits looked like a leak).
+void PercForgeProcessor::freeOldSets()
+{
+    const auto blocks = engine.blocksDone.load();
+    const auto before = graveyard.size();
+    graveyard.erase (std::remove_if (graveyard.begin(), graveyard.end(), [&] (const OldSet& o)
+                     {
+                         return blocks - o.block >= 2 && engine.oldestGenInUse[(size_t) o.pad].load() > o.gen;
+                     }),
+                     graveyard.end());
+    if (graveyard.size() != before)
+    {
+       #if JUCE_LINUX && defined (__GLIBC__)
+        malloc_trim (0);
+       #endif
+    }
+}
+
 void PercForgeProcessor::publishSamples (int pad)
 {
     auto set = std::make_shared<perc::SampleSet>();
@@ -966,10 +1297,13 @@ void PercForgeProcessor::publishSamples (int pad)
         for (const auto& s : sampleModel[(size_t) pad][(size_t) b])
             set->buckets[(size_t) b].push_back (s.data);
 
+    const auto gen = ++nextGen;
     engine.sampleSets[(size_t) pad].store (set->empty() ? nullptr : set.get());
+    engine.setGen[(size_t) pad].store (gen);   // after the set (see Engine::setGen)
     if (liveSets[(size_t) pad] != nullptr)
-        graveyard.push_back ({ liveSets[(size_t) pad], juce::Time::getMillisecondCounter() });
+        graveyard.push_back ({ liveSets[(size_t) pad], pad, liveGen[(size_t) pad], engine.blocksDone.load() });
     liveSets[(size_t) pad] = set;
+    liveGen[(size_t) pad] = gen;
 }
 
 // ------------------------------------------------------------------ state
@@ -1031,6 +1365,7 @@ void PercForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
         kitChoice[(size_t) s] = kitTree.getProperty ("s" + juce::String (s)).toString();
     fullKit = (bool) kitTree.getProperty ("full", false);
     apvts.replaceState (tree);
+    loadMidiMap();
 
     for (auto& pad : sampleModel)
         for (auto& b : pad)

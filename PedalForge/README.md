@@ -13,7 +13,7 @@ your TONE3000 / NAM / IR plugins.
 | Envelope Filter | auto-wah, low-pass or band-pass, sweeps up or down | before the amp |
 | **FX Loop** | hosts your amp plugin (TONE3000 etc.) inside the chain; send, return, mix, phase | where the amp goes |
 | **Harmonizer** | tracks the note you play and adds 2 voices that stay in key, each with its own level and pan | either side (clean signal tracks best) |
-| **Bass** | your guitar as a bass, an octave or two down, with a sine Sub, Tone, Squash (compressor) and the guitar blended in; single notes or the lowest string of a strum | first, before the amp (clean signal tracks best) |
+| **Bass** | turns your guitar into a bass: an octave (or two) down, with a sub for weight, a bass-amp tone and a compressor; plays single lines or follows the lowest string of a chord | first, right after the tuner (clean signal tracks best) |
 | Uni-Vibe | lamp + photocells driving 4 staggered phase stages; chorus or vibrato | before a driven amp |
 | Phaser | 4/6/8/12 stages, feedback, stereo spread | before the amp |
 | Flanger | manual, through-to-jet feedback (+/-), stereo | either side |
@@ -37,17 +37,18 @@ each pattern is 16 steps.
   chords both work. With **In key: triad / 7th** it follows the note you play and picks the 3rd, 5th (and 7th)
   of that note in the Key and Scale, like the Harmonizer. Dry sets how much of your guitar stays underneath.
 
+### Bass
+- **Octave**: -1 Oct (bass guitar range) or -2 Oct (synth-bass depth).
+- **Bass** = the octave-down guitar, **Sub** = a pure low tone under it (always in step with it, so it adds weight
+  and never thins it out), **Guitar** = how much of your own guitar stays on top.
+- **Tone** = the bass amp's top end, **Squash** = a bass compressor that evens out the notes.
+- **Playing**: **Single notes** follows lines and riffs; **Chords** listens for the lowest string of what you strum
+  (open chords, barre chords, power chords) and plays only that as the bass note, as loud as the strum.
+- Levels match the guitar: switching it on doesn't jump in volume.
+
 ### Wah with an expression pedal
 The Wah's **Pedal** knob is a normal plugin parameter. In REAPER, click the Pedal knob, then in the FX window
 choose **Param > Learn** and move your expression pedal (or any MIDI controller). You can also draw automation for it.
-
-### Bass
-- **Octave**: -1 Oct (a bass doubling your line) or -2 Oct (synth-bass depth). **Bass** is the shifted guitar, **Sub** a
-  pure sine on the same note, locked to it. **Guitar** blends your dry guitar back in (0 = bass only).
-- **Tone** is the bass amp's top end, **Squash** a bass compressor that evens the notes out. Every note comes out about
-  as loud as the guitar went in.
-- **Playing: Single notes** follows single notes and bass lines. **Playing: Chords** plays the lowest string of each
-  strum as the bass note (about 70-110 ms after the strum), so you can strum and get a bass line under it.
 
 ### Harmonizer
 - **Key** and **Scale**: Major, Dorian, Phrygian, Lydian, Mixolydian, Minor, Locrian, Harmonic Minor, Melodic Minor,

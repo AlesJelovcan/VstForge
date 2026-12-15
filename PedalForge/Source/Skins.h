@@ -11,6 +11,8 @@
 //        delay.title = #ffe36e          colour of the printed name
 // PNG or JPG, any size: the picture is scaled to cover the face and centred (portrait, about 1 : 2.2 fits best).
 // The "Faces" skin is built into the plugin (SkinData); a Faces folder in the skins folder takes its place.
+// A pedal a folder skin has no picture for (and no pedal.png) takes its look from the built-in skin, so an older
+// copy of a skin still shows the pedals added since.
 // UI thread only.
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "PedalFace.h"
@@ -82,6 +84,17 @@ public:
         if (name.isEmpty()) return;
         const auto dir = root().getChildFile (name);
         const bool embedded = name == builtIn && ! dir.isDirectory();
+        loadFrom (dir, embedded);
+        if (embedded || looks[(size_t) pedal::kNumModules].picture.isValid()) return;
+        Skin base;
+        base.loadFrom ({}, true);
+        for (int k = 0; k < pedal::kNumModules; ++k)
+            if (! looks[(size_t) k].picture.isValid()) looks[(size_t) k] = base.looks[(size_t) k];
+    }
+
+private:
+    void loadFrom (const juce::File& dir, bool embedded)
+    {
         // a file of the skin (relative path), from its folder or from the built-in data
         auto fileData = [&dir, embedded] (const juce::String& path, juce::MemoryBlock& out)
         {
@@ -150,6 +163,7 @@ public:
         }
     }
 
+public:
     // the enclosure colour for a pedal type: the skin's, else its usual one
     juce::Colour colour (int type) const
     {

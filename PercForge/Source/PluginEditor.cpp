@@ -225,6 +225,7 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
         addAndMakeVisible (gk.slider);
         addAndMakeVisible (gk.label);
         gk.attachment = std::make_unique<SliderAttachment> (proc.apvts, globalIds[i], gk.slider);
+        proc.resetOnDoubleClick (gk.slider, globalIds[i]);
     }
 
     // --- kit selector ---
@@ -299,7 +300,7 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
         for (auto& b : buckets) b->refresh();
         proc.auditionPad (selectedPad);
     };
-    learnButton.onClick  = [this] { proc.startLearn (selectedPad); showMessage ("Hit a drum or key to set the trigger note"); };
+    learnButton.onClick  = [this] { proc.startLearn (selectedPad); showMessage ("Hit the e-drum zone or key that should play this drum (added to the MIDI map on the Build kit page)"); };
     importButton.onClick = [this]
     {
         takeChooser = std::make_unique<juce::FileChooser> ("One recording of many hits of one drum",
@@ -421,7 +422,10 @@ void PercForgeEditor::selectPad (int pad)
         if (k.isToggle)
             k.buttonAttachment = std::make_unique<ButtonAttachment> (proc.apvts, id, k.toggle);
         else
+        {
             k.sliderAttachment = std::make_unique<SliderAttachment> (proc.apvts, id, k.slider);
+            proc.resetOnDoubleClick (k.slider, id);
+        }
     }
     for (auto& b : buckets)
         b->setPad (pad);
@@ -455,6 +459,9 @@ void PercForgeEditor::timerCallback()
         padTitle.setText (title, juce::dontSendNotification);
 
     learnButton.setToggleState (learning >= 0, juce::dontSendNotification);
+    if (learning < 0 && wasLearning)
+        builder.showMidiMap();   // a learned zone shows up on the Build kit page
+    wasLearning = learning >= 0;
     if (kitBox.getSelectedId() != proc.getCurrentProgram() + 1)
         kitBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
 
@@ -492,6 +499,8 @@ void PercForgeEditor::timerCallback()
         mixer.tick();
     drumView.tick();
     grooves.tick();
+    if (page == pageBuilder)
+        builder.tick();
 
     // compressor meters
     const float padGr = proc.getPadReduction (selectedPad), glueGr = proc.getGlueReduction();
@@ -588,7 +597,7 @@ void PercForgeEditor::paint (juce::Graphics& g)
     if (page == pageBuilder)
         drawPanel (g, pageRect, "BUILD A KIT FROM REAL DRUMS", Colours::accent2);
     else if (page == pageGrooves)
-        drawPanel (g, pageRect, "GROOVES: your MIDI files, played on this kit", Colours::accent2);
+        drawPanel (g, pageRect, "GROOVES: humanize, beat generator and your MIDI files, played on this kit", Colours::accent2);
     else if (page == pageDrum)
         drawPanel (g, pageRect, "DRUM: " + proc.getPadName (selectedPad) + "  (pad " + juce::String (selectedPad + 1) + ")", Colours::accent2);
     else if (page == pageMixer)

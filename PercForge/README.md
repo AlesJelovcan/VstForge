@@ -145,8 +145,53 @@ reduction, dashed = threshold, markers where Attack / Hold / Decay act. **Attack
 ## Grooves: your MIDI files
 Open **Grooves**, press **Open MIDI folder...** and pick a folder of drum grooves (.mid). Every MIDI file in it and its
 subfolders is listed (type in the filter to narrow it: "jazz fill"). Click one to hear it on the current kit (Loop on
-or off, Play / Stop), see its notes per drum, and drag the picture into your DAW to use the file. General MIDI drum
-notes play the matching pads. The folder is remembered for next time (it is a PercForge setting, not part of a project).
+or off, Play / Stop), see its notes per drum, and grab **Drag to track** (or the picture) and drop it on a track to use
+the file. **Save MIDI...** writes it anywhere instead (then in REAPER: Insert > Media file). General MIDI drum notes play
+the matching pads. The folder is remembered for next time (it is a PercForge setting, not part of a project).
+
+## Beat generator
+On the Grooves page press **Beat generator** (next to "My MIDI files"). Pick a **Style** (rock, pop / dance, funk, shuffle /
+jazz, latin / reggae, hip hop, punk, metal: double kick, gallop, thrash, breakdown and the blast beats: traditional,
+hammer, bomb, euro), then:
+- **Length:** 1 to 32 bars. **Fills:** a fill at the end of every bar / 2 / 4 / 8 bars, then a crash. **Fill length:**
+  1 beat, 2 beats or the whole bar.
+- **Cymbal:** what plays the time (hi-hat, open hat, ride, bell, crash, china; or the style's own).
+- **Variation:** 0 = the plain pattern every bar; more = extra kicks, ghost notes, open hats, hat rolls, jazz comping,
+  so every bar is a little different. **Swing:** the off sixteenths (100 % = triplet feel).
+- **New variation (dice):** same settings, new variation and fills. **Surprise me:** a new style from the same family,
+  length, fills and variation.
+It plays at the song's tempo. **Drag to track** puts exactly what you hear on a track (General MIDI notes, so it also
+works with other drum plugins); **Save MIDI...** writes it to a file.
+
+## Humanize
+The **HUMANIZE** row on top of the Grooves page makes programmed drums feel played, live: your MIDI items are never
+changed, switch it off and they play exactly as written. It works on everything that plays the kit (MIDI items, live
+playing, the groove preview).
+- **Timing:** random spread (ms). **Feel:** the whole kit rushes (-) or lays back (+).
+- **Snare / Hats:** drag (+) or push (-) just those (hats include the ride). Groups follow each pad's mixer bus.
+- **Kick tight:** 1 keeps the kick on the grid. **Velocity:** random. **Drift:** slow ups and downs in energy.
+- **Strength:** every hit harder or softer. **Repeats:** quick repeats of the same drum come out softer.
+- **Lookahead:** notes can land early too: while Humanize is on, PercForge asks the DAW to send the MIDI this much
+  earlier (reported as latency). Make it bigger than your biggest push. Playing live while the song plays, it is that
+  much delay (set it to 0 for none: hits then only land late). With the song stopped only the velocity is humanized,
+  so playing live has no delay.
+
+## E-drums (MIDI map)
+On the **Build kit** page, **E-DRUMS** picks your kit's note layout: General MIDI (default), Roland V-Drums (TD),
+Alesis (Nitro, Surge, Strike), Yamaha DTX, EFNOTE. Rims, hi-hat and cymbal edges and bells then play the right drums,
+and grabbing a cymbal chokes it (polyphonic aftertouch, as Roland and Alesis send). The map is saved with the project.
+If one zone plays the wrong drum: select that drum on the **Sound design** page, press **Learn** and hit the zone. It is
+added to the map ("Custom"); the drum keeps its own note, so grooves and the beat generator still play it.
+
+## Presets and resets
+- **Double-click any knob** to put it back to its default.
+- **Drum page:** every section (Shape, Tone, Compressor, Out, Mics) has a **Presets** button: Reset (back to the drum
+  as recorded: cuts off, EQ flat, no compression) or a starting point (Kick: deep, Snare: crack, Punchy, Gated...).
+  It changes the selected drum only.
+- **Mixer:** **Mixer presets** resets the whole mixer or starts from a mix (Rock punch, Metal tight, Jazz natural,
+  Vintage warm, Big room, Lo-fi crushed; they also set Glue). Each bus has its own **Reset**.
+- **Humanize:** **Presets** under the HUMANIZE switch (Subtle studio, Live rock, Laid back, Pushing, Jazz, Sloppy...).
+All of these go through the DAW like knob moves, so undo and automation see them.
 
 ## Mixer: group busses
 The **Mixer** page has six busses like a drummer's desk: Kick, Snare, Toms, Hats, Cymbals, Perc. Every pad goes to one

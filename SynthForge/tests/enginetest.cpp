@@ -55,6 +55,19 @@ int main()
         CHECK (held.peak < 0.99f, "%s: hitting the clipper (peak %.2f)", name, held.peak);
         std::printf ("  chord rms %.1f dB, peak %.2f\n", db (held.rms), held.peak);
 
+        // let go during a slow attack (sliding across the on-screen keys): the note must still stop
+        {
+            Engine a;
+            a.model = m; a.space = 0.0f; a.release = 0.3f; a.attack = 0.6f;   // ~0.9 s fade-in
+            a.prepare (sr);
+            a.noteOn (60, 0.8f);
+            run (a, 480);   // 10 ms in
+            a.noteOff (60);
+            run (a, (int) (sr * 4));
+            const auto after = run (a, (int) sr);
+            CHECK (a.activeVoices() == 0 && after.rms < 1.0e-5f, "%s: note released during its attack keeps sounding (%.1f dB)", name, db (after.rms));
+        }
+
         // release -> silence and voices freed
         for (int n : { 48, 60, 64, 67 }) e.noteOff (n);
         run (e, (int) (sr * 3));

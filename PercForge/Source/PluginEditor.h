@@ -101,6 +101,7 @@ private:
                                                           juce::TextButton ("Grooves") };
     int page = pageSound;
     void setPage (int newPage);
+    bool wasLearning = false;
     KitBuilderView builder;
     MixerView mixer;
     DrumView drumView;
