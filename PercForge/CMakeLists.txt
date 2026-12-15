@@ -19,6 +19,16 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+# Linux: the kit downloads need libcurl. Without it the build used to fail deep inside JUCE, and the
+# previously installed (old) PercForge stayed in ~/.vst3 without anyone noticing.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(PERCFORGE_CURL QUIET libcurl)
+    if(NOT PERCFORGE_CURL_FOUND)
+        message(FATAL_ERROR "PercForge needs libcurl: sudo apt install libcurl4-openssl-dev  (then run cmake again)")
+    endif()
+endif()
+
 juce_add_plugin(PercForge
     COMPANY_NAME                "PercForge"
     PLUGIN_MANUFACTURER_CODE    Prcf
