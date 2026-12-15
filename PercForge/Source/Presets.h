@@ -103,4 +103,25 @@ inline const Section& humanize()
           { "Sloppy",               "humTiming=15 humKick=0.2 humVel=20 humDrift=15" } } };
     return h;
 }
+// MIDI maps for e-drum kits: "in>pad" pairs (incoming note -> the PercForge pad note that plays it). Notes not listed
+// play the pad with that note. PercForge's pads follow General MIDI plus Roland's rim / edge notes (tom rims 50 47 58,
+// ride edge 59, bell 53), so most kits only need their edge and extra-tom notes moved.
+struct MidiMap { const char* name; const char* pairs; const char* about; };
+inline const std::vector<MidiMap>& midiMaps()
+{
+    static const std::vector<MidiMap> m {
+        { "General MIDI", "", "Notes as they come: kick 36, snare 38 / rim 40 / cross-stick 37, hats 42 / 46 / pedal 44, "
+                              "toms 48 45 43 41, crash 49 57, ride 51 / bell 53, china 52, splash 55" },
+        { "Roland V-Drums (TD)", "26>46 22>42 55>49 52>57 39>33",
+          "Hi-hat edges, crash edges and tom 4 rim moved onto their drums; snare rim 40, tom rims 50 47 58, ride edge 59 "
+          "and bell 53 as PercForge has them. Grab a cymbal to choke it." },
+        { "Alesis (Nitro, Surge, Strike)", "26>46 22>42 55>49 52>57 39>33",
+          "Like Roland: General MIDI heads, edges moved onto their cymbals. Grab a cymbal to choke it." },
+        { "Yamaha DTX", "47>45 26>46 22>42 55>49 52>57",
+          "General MIDI style with tom 2 on 47; edges moved onto their cymbals" },
+        { "EFNOTE", "26>46 22>42 55>49 52>57 39>33",
+          "EFNOTE's default notes follow Roland's; edges moved onto their cymbals" },
+    };
+    return m;
+}
 } // namespace presets

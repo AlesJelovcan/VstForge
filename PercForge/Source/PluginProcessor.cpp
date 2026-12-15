@@ -133,6 +133,7 @@ PercForgeProcessor::PercForgeProcessor()
         setPadName (pad, perc::kitPadName (0, pad));
 
     formatManager.registerBasicFormats();
+    loadMidiMap();
     startTimerHz (20);
 }
 
@@ -238,8 +239,15 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             int lp = learnPad.load();
             if (lp >= 0 && learnPad.compare_exchange_strong (lp, -1))
                 learnedNote.store ((lp << 8) | msg.getNoteNumber());
+            const int mapped = noteMap[(size_t) msg.getNoteNumber()].load (std::memory_order_relaxed);
             if (ne < (int) evs.size())
-                evs[(size_t) ne++] = { when, 0, msg.getNoteNumber(), msg.getFloatVelocity() };
+                evs[(size_t) ne++] = { when, 0, mapped >= 0 ? mapped : msg.getNoteNumber(), msg.getFloatVelocity() };
+        }
+        else if (msg.isAftertouch() && msg.getAfterTouchValue() >= 64 && ne < (int) evs.size())
+        {
+            // e-drum cymbal grabbed (polyphonic aftertouch): choke it
+            const int mapped = noteMap[(size_t) msg.getNoteNumber()].load (std::memory_order_relaxed);
+            evs[(size_t) ne++] = { when, 2, mapped >= 0 ? mapped : msg.getNoteNumber(), 0.0f };
         }
     }
     {
@@ -284,8 +292,9 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             engine.render (L + pos, R + pos, e.offset - pos);
             pos = e.offset;
         }
-        if (e.type == 1) engine.hatPedal = e.value;
-        else             engine.noteOn (e.note, e.value);
+        if (e.type == 1)      engine.hatPedal = e.value;
+        else if (e.type == 2) engine.chokeNote (e.note);
+        else                  engine.noteOn (e.note, e.value);
     }
     if (pos < numSamples)
         engine.render (L + pos, R + pos, numSamples - pos);
@@ -330,12 +339,17 @@ void PercForgeProcessor::timerCallback()
 {
     updateLatency();
     // finish MIDI learn
+    // finish MIDI learn: the note heard now plays that pad (a MIDI map entry; the pad keeps its own note too)
     const int learned = learnedNote.exchange (-1);
     if (learned >= 0)
     {
         const int pad = learned >> 8, note = learned & 0x7f;
-        if (auto* p = apvts.getParameter (paramId (pad, perc::fieldIndex ("note"))))
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) note));
+        const int padNote = (int) raw[pad][perc::fieldIndex ("note")]->load();
+        juce::StringArray pairs;
+        for (const auto& t : juce::StringArray::fromTokens (getMidiMapPairs(), " ", ""))
+            if (t.upToFirstOccurrenceOf (">", false, false).getIntValue() != note) pairs.add (t);
+        if (note != padNote) pairs.add (juce::String (note) + ">" + juce::String (padNote));
+        setMidiMap (pairs.joinIntoString (" "), "Custom");
     }
 
     // grooves the audio thread no longer plays (or is about to) can go
@@ -1201,6 +1215,26 @@ bool PercForgeProcessor::padHasSamples (int pad) const
     return false;
 }
 
+void PercForgeProcessor::setMidiMap (const juce::String& pairs, const juce::String& name)
+{
+    apvts.state.setProperty ("midiMap", pairs, nullptr);
+    apvts.state.setProperty ("midiMapName", name, nullptr);
+    loadMidiMap();
+}
+
+void PercForgeProcessor::loadMidiMap()
+{
+    std::array<int, 128> m;
+    m.fill (-1);
+    for (const auto& t : juce::StringArray::fromTokens (getMidiMapPairs(), " ", ""))
+    {
+        const int in = t.upToFirstOccurrenceOf (">", false, false).getIntValue();
+        const int out = t.fromFirstOccurrenceOf (">", false, false).getIntValue();
+        if (juce::isPositiveAndBelow (in, 128) && juce::isPositiveAndBelow (out, 128)) m[(size_t) in] = out;
+    }
+    for (size_t i = 0; i < 128; ++i) noteMap[i].store (m[i]);
+}
+
 void PercForgeProcessor::applyValues (const juce::String& values, int pad)
 {
     static const char* busNames[perc::kNumBuses] { "kick", "snare", "toms", "hats", "cymbals", "perc" };
@@ -1331,6 +1365,7 @@ void PercForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
         kitChoice[(size_t) s] = kitTree.getProperty ("s" + juce::String (s)).toString();
     fullKit = (bool) kitTree.getProperty ("full", false);
     apvts.replaceState (tree);
+    loadMidiMap();
 
     for (auto& pad : sampleModel)
         for (auto& b : pad)

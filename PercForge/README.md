@@ -176,6 +176,13 @@ playing, the groove preview).
   much delay (set it to 0 for none: hits then only land late). With the song stopped only the velocity is humanized,
   so playing live has no delay.
 
+## E-drums (MIDI map)
+On the **Build kit** page, **E-DRUMS** picks your kit's note layout: General MIDI (default), Roland V-Drums (TD),
+Alesis (Nitro, Surge, Strike), Yamaha DTX, EFNOTE. Rims, hi-hat and cymbal edges and bells then play the right drums,
+and grabbing a cymbal chokes it (polyphonic aftertouch, as Roland and Alesis send). The map is saved with the project.
+If one zone plays the wrong drum: select that drum on the **Sound design** page, press **Learn** and hit the zone. It is
+added to the map ("Custom"); the drum keeps its own note, so grooves and the beat generator still play it.
+
 ## Presets and resets
 - **Double-click any knob** to put it back to its default.
 - **Drum page:** every section (Shape, Tone, Compressor, Out, Mics) has a **Presets** button: Reset (back to the drum

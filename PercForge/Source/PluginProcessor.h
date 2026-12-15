@@ -89,6 +89,11 @@ public:
 
     // MIDI learn: the next note received sets this pad's trigger note
     void startLearn (int pad) { learnPad.store (pad); }
+    // ---- MIDI map (e-drums): incoming note -> pad note, before the pads. Saved with the project.
+    // Learn adds to it ("this note plays that pad"), so a pad can answer several zones (head and rim).
+    void setMidiMap (const juce::String& pairs, const juce::String& name);
+    juce::String getMidiMapName() const { return apvts.state.getProperty ("midiMapName", "General MIDI").toString(); }
+    juce::String getMidiMapPairs() const { return apvts.state.getProperty ("midiMap", "").toString(); }
     int  getLearningPad() const { return learnPad.load(); }
 
     // ---- your own samples ----
@@ -227,6 +232,8 @@ private:
     std::atomic<float>* busRaw[perc::kNumBuses][kNumBusSpecs] {};
     std::array<std::atomic<float>, perc::kNumPads> pendingAudition {};
     std::atomic<int> learnPad { -1 };
+    std::array<std::atomic<int>, 128> noteMap {};   // -1 = the note as it comes
+    void loadMidiMap();
     std::atomic<int> learnedNote { -1 };
     juce::AudioBuffer<float> scratch;
     juce::SmoothedValue<float> masterGain;

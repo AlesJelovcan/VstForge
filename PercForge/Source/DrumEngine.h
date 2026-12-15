@@ -1123,6 +1123,15 @@ public:
                 triggerPad (p, velocity);
     }
 
+    // an e-drum cymbal grabbed: stop the pads on this note
+    void chokeNote (int note)
+    {
+        for (int p = 0; p < kNumPads; ++p)
+            if (pads[(size_t) p].note == note)
+                for (auto& v : voices[(size_t) p])
+                    if (v.active) v.choke();
+    }
+
     void triggerPad (int p, float velocity)
     {
         const auto& prm = pads[(size_t) p];

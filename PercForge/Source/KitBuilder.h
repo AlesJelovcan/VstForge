@@ -86,6 +86,24 @@ public:
             realkits::kitsFolder().startAsProcess();
         };
         cancelButton.onClick = [this] { proc.cancelKitJob(); };
+
+        // e-drums: which kit's notes come in
+        const auto& maps = presets::midiMaps();
+        for (size_t i = 0; i < maps.size(); ++i) mapBox.addItem (maps[i].name, (int) i + 1);
+        mapBox.addItem ("Custom (learned)", 100);
+        mapBox.setTooltip ("Your e-drum kit's notes: rims, edges and bells go to the right drums. To change one zone, select "
+                           "its pad on the Sound design page, press Learn and hit that zone.");
+        mapBox.onChange = [this]
+        {
+            const int id = mapBox.getSelectedId();
+            if (id >= 1 && id <= (int) presets::midiMaps().size())
+            {
+                const auto& m = presets::midiMaps()[(size_t) id - 1];
+                proc.setMidiMap (m.pairs, m.name);
+            }
+            repaint();
+        };
+        addAndMakeVisible (mapBox);
         refresh();
     }
 
@@ -133,7 +151,18 @@ public:
                                                    : juce::String(), juce::dontSendNotification);
         }
         updatePackButtons();
+        showMidiMap();
         repaint (packsRow);
+    }
+
+    void showMidiMap()
+    {
+        const auto name = proc.getMidiMapName();
+        int id = 100;
+        for (size_t i = 0; i < presets::midiMaps().size(); ++i)
+            if (name == presets::midiMaps()[i].name) id = (int) i + 1;
+        mapBox.setSelectedId (id, juce::dontSendNotification);
+        repaint (mapRow);
     }
 
     void paint (juce::Graphics& g) override
@@ -142,6 +171,17 @@ public:
         g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
         g.drawText ("START FROM", recipeRow.withWidth (100), juce::Justification::centredLeft);
         g.drawText ("SOUND", editionRow, juce::Justification::centredLeft);
+        g.drawText ("E-DRUMS", mapRow.withWidth (100), juce::Justification::centredLeft);
+        {
+            g.setColour (Colours::dimText);
+            g.setFont (juce::FontOptions (11.0f));
+            const int id = mapBox.getSelectedId();
+            const juce::String about = id >= 1 && id <= (int) presets::midiMaps().size() ? juce::String (presets::midiMaps()[(size_t) id - 1].about)
+                                     : "Learned zones: " + proc.getMidiMapPairs().replace (">", " -> ");
+            g.drawFittedText (about, mapRow.withTrimmedLeft (100 + 260 + 10), juce::Justification::centredLeft, 2);
+            g.setColour (Colours::text);
+            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        }
         g.setColour (Colours::dimText);
         g.setFont (juce::FontOptions (11.5f));
         g.drawFittedText ("Then swap any piece. Real recorded drums, free to use (CC0 / public domain). A pack is downloaded "
@@ -170,6 +210,9 @@ public:
             liteButton.setBounds (row.removeFromLeft (200).reduced (2, 2));
             fullButton.setBounds (row.removeFromLeft (250).reduced (2, 2));
         }
+        r.removeFromTop (4);
+        mapRow = r.removeFromTop (28);
+        mapBox.setBounds (mapRow.withTrimmedLeft (100).withWidth (260).reduced (2, 2));
         r.removeFromTop (4);
         helpRow = r.removeFromTop (46);
         packsRow = r.removeFromBottom (26 + 20 * realkits::kNumPacks + 20);
@@ -406,7 +449,8 @@ private:
     std::vector<std::unique_ptr<juce::TextButton>> recipeButtons;
     juce::TextButton clearButton { "All generated" };
     std::array<Row, realkits::kNumSlots> rows;
-    juce::Rectangle<int> recipeRow, helpRow, packsRow, editionRow;
+    juce::Rectangle<int> recipeRow, helpRow, packsRow, editionRow, mapRow;
+    juce::ComboBox mapBox;
     juce::TextButton liteButton { "Lite: premixed, small" }, fullButton { "Full: separate mics (close / OH / room)" };
     bool shownFull = false;
     std::array<juce::TextButton, (size_t) realkits::kNumPacks> packButtons;

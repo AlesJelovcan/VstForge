@@ -22,7 +22,8 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
   `KitBuilder.h` / `MixerView.h` / `DrumView.h` / `GroovesView.h` (editor pages: Drum, Sound design, Build kit, Mixer, Grooves;
   `Grooves.h` = `GroovePlayer`, MIDI file preview on the audio thread, sequences owned by the processor's `grooveKeep`; `BeatGen.h` = beat generator (styles as step strings, fills, variation; deterministic
   per seed; GM notes), `Presets.h` = Drum page section / Mixer / Humanize presets as
-  "id=value" strings (applied over the section's reset by `applyValues`), `Humanizer.h` = live
+  "id=value" strings (applied over the section's reset by `applyValues`) and e-drum `midiMaps()` (incoming note -> pad note,
+  processor `noteMap`, state props `midiMap`/`midiMapName`; Learn adds an entry instead of changing the pad's note; poly aftertouch chokes), `Humanizer.h` = live
   timing/velocity humanize of all incoming MIDI + previews (params `humOn`, `kHumanSpecs`; its lookahead is reported as latency only while on); DrumView draws
   `perc::HitPreview`, an offline render of one hit). Packs come as Lite (premixed stereo) and Full (`make_packs.py --full`:
   per-mic-group files close/oh/room -> `Sample::mics`, mixed by the pad's `micClose/micOH/micRoom` + global `micClose/...`). Packs are built

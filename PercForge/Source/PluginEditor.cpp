@@ -300,7 +300,7 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
         for (auto& b : buckets) b->refresh();
         proc.auditionPad (selectedPad);
     };
-    learnButton.onClick  = [this] { proc.startLearn (selectedPad); showMessage ("Hit a drum or key to set the trigger note"); };
+    learnButton.onClick  = [this] { proc.startLearn (selectedPad); showMessage ("Hit the e-drum zone or key that should play this drum (added to the MIDI map on the Build kit page)"); };
     importButton.onClick = [this]
     {
         takeChooser = std::make_unique<juce::FileChooser> ("One recording of many hits of one drum",
@@ -459,6 +459,9 @@ void PercForgeEditor::timerCallback()
         padTitle.setText (title, juce::dontSendNotification);
 
     learnButton.setToggleState (learning >= 0, juce::dontSendNotification);
+    if (learning < 0 && wasLearning)
+        builder.showMidiMap();   // a learned zone shows up on the Build kit page
+    wasLearning = learning >= 0;
     if (kitBox.getSelectedId() != proc.getCurrentProgram() + 1)
         kitBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
 
