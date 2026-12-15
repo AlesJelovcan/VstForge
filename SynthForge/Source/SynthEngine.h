@@ -58,6 +58,7 @@ struct Voice
     void release (float releaseSec, float sr)
     {
         released = true; sustained = false;
+        attacking = false;   // let go during the attack: fade from here (still attacking, the two balanced out and the note hung on)
         releaseCoef = t60Coef (releaseSec, sr);
     }
 
