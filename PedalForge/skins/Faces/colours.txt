@@ -16,6 +16,7 @@ slice = #b3262e
 step = #1e8a7a
 arp = #4d7f9a
 wah = #6331a5
+bass = #1f3a5f
 
 // printed names: font (in fonts/), text, colour
 pedal.font = Creepster-Regular.ttf
@@ -55,3 +56,6 @@ step.title = #b8fff2
 arp.font = Creepster-Regular.ttf
 arp.label = ARPEGGIO
 arp.title = #e6f6ff
+bass.font = MetalMania-Regular.ttf
+bass.label = BASS
+bass.title = #cfe3ff
