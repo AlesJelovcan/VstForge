@@ -40,7 +40,7 @@ Piano, organ, strings and choir, generated live (more packs coming). [More](Synt
 
 ## PercForge: drums
 
-Drums drawn as a real kit (32 pads with rimshots, chokes and more cymbals): generated kits, your own samples and
+Drums drawn as a real 3D kit with a drummer who plays along (32 pads with rimshots, chokes and more cymbals): generated kits, your own samples and
 multi-hit recordings, a Drum page with attack / hold / decay, punch, EQ and compressor (with a picture of what they
 do), a 6-bus mixer, and a Grooves page for your MIDI files. [More](PercForge/README.md)
 

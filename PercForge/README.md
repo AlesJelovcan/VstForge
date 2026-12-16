@@ -69,7 +69,11 @@ right-click a crash to choke it. Pads the model has no part for (splashes, china
 tambourine, floor tom 2, the hi-hat pedal, foot splash and Kick 2) are the buttons under the kit.
 Drag on empty space (or with the right or middle button) to turn the kit, use the wheel to zoom, and double-click
 empty space to go back to the starting view. Pieces light up when
-MIDI hits them. Hover over a piece to see its sound and note. The picture behind the panels comes from
+MIDI hits them. Hover over a piece to see its sound and note.
+A drummer sits at the kit and plays every hit: MIDI from your track, the Grooves page and the beat generator, and your
+clicks. Sticks land on the piece that sounds, the hand that is free takes the toms, the right foot works the kick
+pedal, and the left foot holds the hi-hat closed (lets it open for open hats) or moves over to a second pedal for
+Kick 2. Hide them with the **Drummer** button (top right of the kit); clicks pass through them to the drums. The picture behind the panels comes from
 `PercForge/art/` (first picture, built in).
 
 The kit is a model you can replace: export your own as `PercForge/model/drumkit.obj` + `drumkit.mtl` (from Blender:
