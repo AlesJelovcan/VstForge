@@ -354,10 +354,12 @@ void PercForgeProcessor::timerCallback()
 
     // grooves the audio thread no longer plays (or is about to) can go
     {
+        // the queued one first: the audio thread may move it to "playing" between the two reads
+        const auto* queued = groovePlayer.queued();
         const auto* playing = groovePlayer.nowPlaying();
         const auto* wanted = groovePlayer.requested();
         grooveKeep.erase (std::remove_if (grooveKeep.begin(), grooveKeep.end(),
-                                          [&] (const auto& sq) { return sq.get() != playing && sq.get() != wanted; }),
+                                          [&] (const auto& sq) { return sq.get() != playing && sq.get() != wanted && sq.get() != queued; }),
                           grooveKeep.end());
     }
 

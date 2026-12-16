@@ -25,8 +25,12 @@ public:
     struct Hit { int offset; int note; float velocity; };
 
     // message thread
-    void play (const GrooveSeq* seq) { pending.store (seq); startRequest.store (true); }
-    void stop()                      { stopRequest.store (true); }
+    void play (const GrooveSeq* seq, double from = 0.0) { next.store (nullptr); startAt.store (from); pending.store (seq); startRequest.store (true); }
+    void seek (double seconds)        { seekTo.store (std::max (0.0, seconds)); }   // jump there in what plays now
+    void stop()                      { next.store (nullptr); stopRequest.store (true); }
+    // what plays from the next loop on (the same length or not): the switch happens exactly at the loop point
+    void queue (const GrooveSeq* seq) { next.store (seq); }
+    const GrooveSeq* queued() const   { return next.load(); }
     void setLoop (bool on)           { loop.store (on); }
     const GrooveSeq* nowPlaying() const { return acked.load(); }   // what the audio thread uses (nullptr = stopped)
     double position() const          { return shownPos.load(); }
@@ -36,7 +40,8 @@ public:
     int collect (double sr, int n, Hit* out, int maxHits)
     {
         if (stopRequest.exchange (false)) { cur = nullptr; acked.store (nullptr); }
-        if (startRequest.exchange (false)) { cur = pending.load(); t = 0.0; idx = 0; acked.store (cur); }
+        if (startRequest.exchange (false)) { cur = pending.load(); jump (startAt.load()); acked.store (cur); }
+        if (const double s = seekTo.exchange (-1.0); s >= 0.0) jump (s);
         if (cur == nullptr || cur->length <= 0.0)
             return 0;
         int count = 0;
@@ -60,6 +65,7 @@ public:
             }
             // reached the end of the groove inside this block
             if (! loop.load()) { cur = nullptr; acked.store (nullptr); break; }
+            if (auto* nx = next.exchange (nullptr)) { cur = nx; acked.store (cur); }
             offset = used;
             start = 0.0;
             idx = 0;
@@ -70,7 +76,17 @@ public:
     }
 
 private:
-    std::atomic<const GrooveSeq*> pending { nullptr }, acked { nullptr };
+    void jump (double seconds)
+    {
+        t = 0.0;
+        idx = 0;
+        if (cur == nullptr || seconds >= cur->length) return;
+        t = seconds;
+        while (idx < cur->events.size() && cur->events[idx].time < t) ++idx;
+    }
+
+    std::atomic<double> startAt { 0.0 }, seekTo { -1.0 };
+    std::atomic<const GrooveSeq*> pending { nullptr }, acked { nullptr }, next { nullptr };
     std::atomic<bool> startRequest { false }, stopRequest { false }, loop { true };
     std::atomic<double> shownPos { 0.0 };
     const GrooveSeq* cur = nullptr;

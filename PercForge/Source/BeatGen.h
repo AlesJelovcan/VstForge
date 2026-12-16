@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -18,12 +19,13 @@ enum Note { kKick = 36, kSide = 37, kSnare = 38, kRim = 40, kFloorLow = 41, kHat
             kOpenHat = 46, kTomHi = 48, kCrash = 49, kRide = 51, kChina = 52, kBell = 53, kCowbell = 56, kCrash2 = 57 };
 constexpr int kCym = -1;   // a line played on "the cymbal": the style's own, or the one chosen in the settings
 
-struct Line { int note; const char* steps; };   // one char per step: X accent, x normal, o soft, g ghost, . rest
+// one char per step: X accent, x normal, o soft, g ghost, . rest. A line shorter than a bar repeats ("x." = every other step).
+struct Line { int note; const char* steps; };
 struct Style
 {
     const char* name;
     const char* group;
-    int steps;          // per bar: 16 = sixteenths, 12 = eighth-note triplets
+    int steps;          // per bar: 16 = sixteenths, 12 = eighth-note triplets, 32 = 32nds (double time), 24 = 16th triplets
     int bpm;            // a typical tempo (used when the song has none)
     int cymbal;         // the style's own cymbal note for kCym lines
     std::vector<Line> lines;   // a line may hold several bars (its length / steps)
@@ -94,35 +96,118 @@ inline const std::vector<Style>& styles()
         { "Skank / polka", "Punk", 16, 200, kRide,
           { { kKick, "x...x...x...x..." }, { kSnare, "..X...X...X...X." }, { kCym, "x...x...x...x..." } } },
         // ---- Metal
-        { "Metal: double kick", "Metal", 16, 160, kCrash,
+        { "Metal: double kick", "Metal: grooves", 16, 160, kCrash,
           { { kKick, "xoxoxoxoxoxoxoxo" }, { kSnare, "....X.......X..." }, { kCym, "x...x...x...x..." } },
           0.0f, false, false, false, true, true },
-        { "Metal: gallop", "Metal", 16, 170, kRide,
+        { "Metal: gallop", "Metal: grooves", 16, 170, kRide,
           { { kKick, "x.xxx.xxx.xxx.xx" }, { kSnare, "....X.......X..." }, { kCym, "x.x.x.x.x.x.x.x." } },
           0.0f, false, false, false, true, true },
-        { "Thrash", "Metal", 16, 200, kCrash,
+        { "Thrash", "Metal: grooves", 16, 200, kCrash,
           { { kKick, "x.x.x.x.x.x.x.x." }, { kSnare, "....X.......X..." }, { kCym, "x...x...x...x..." } },
           0.0f, false, false, false, true, true },
-        { "Blast beat: traditional", "Metal", 16, 190, kRide,
+        { "Blast beat: traditional", "Metal: blasts", 16, 190, kRide,
           { { kKick, "x.x.x.x.x.x.x.x." }, { kSnare, ".x.x.x.x.x.x.x.x" }, { kCym, "x.x.x.x.x.x.x.x." } },
           0.0f, false, false, false, true, true },
-        { "Blast beat: hammer", "Metal", 16, 190, kRide,
+        { "Blast beat: hammer", "Metal: blasts", 16, 190, kRide,
           { { kKick, "x.x.x.x.x.x.x.x." }, { kSnare, "x.x.x.x.x.x.x.x." }, { kCym, "x.x.x.x.x.x.x.x." } },
           0.0f, false, false, false, true, true },
-        { "Blast beat: bomb", "Metal", 16, 180, kCrash,
+        { "Blast beat: bomb", "Metal: blasts", 16, 180, kCrash,
           { { kKick, "xxxxxxxxxxxxxxxx" }, { kSnare, "x.x.x.x.x.x.x.x." }, { kCym, "x.x.x.x.x.x.x.x." } },
           0.0f, false, false, false, true, true },
-        { "Blast beat: euro (cymbal with snare)", "Metal", 16, 190, kRide,
+        { "Blast beat: euro (cymbal with snare)", "Metal: blasts", 16, 190, kRide,
           { { kKick, "x.x.x.x.x.x.x.x." }, { kSnare, ".x.x.x.x.x.x.x.x" }, { kCym, ".x.x.x.x.x.x.x.x" } },
           0.0f, false, false, false, true, true },
-        { "Metal: breakdown", "Metal", 16, 130, kChina,
+        { "Metal: breakdown", "Metal: grooves", 16, 130, kChina,
           { { kKick, "x..x..x...x.x..." }, { kSnare, "........X......." }, { kCym, "x...x...x...x..." } },
           0.0f, false, false, false, true, true },
-        { "Djent: syncopated", "Metal", 16, 120, kChina,
+        { "Djent: syncopated", "Metal: grooves", 16, 120, kChina,
           { { kKick, "x..x..x..x...x.." }, { kSnare, "........X......." }, { kCym, "x...x...x...x..." } },
+          0.0f, false, false, false, true, true },
+        // ---- Metal, added later (appended: the style number is remembered)
+        { "Blast: kick + hi-hat, then snare", "Metal: blasts", 16, 200, kHat,
+          { { kKick, "x." }, { kSnare, ".x" }, { kCym, "x." } },
+          0.0f, false, false, false, true, true },
+        { "Blast: snare + ride, then kick", "Metal: blasts", 16, 200, kRide,
+          { { kSnare, "x." }, { kCym, "x." }, { kKick, ".x" } },
+          0.0f, false, false, false, true, true },
+        { "Blast: snare + hi-hat, then kick", "Metal: blasts", 16, 200, kHat,
+          { { kSnare, "x." }, { kCym, "x." }, { kKick, ".x" } },
+          0.0f, false, false, false, true, true },
+        { "Blast: double time, kick leads", "Metal: blasts", 32, 120, kRide,
+          { { kKick, "x." }, { kSnare, ".x" }, { kCym, "x." } },
+          0.0f, false, false, false, true, true },
+        { "Blast: double time, snare leads", "Metal: blasts", 32, 120, kRide,
+          { { kSnare, "x." }, { kCym, "x." }, { kKick, ".x" } },
+          0.0f, false, false, false, true, true },
+        { "Blast: double time hammer", "Metal: blasts", 32, 120, kRide,
+          { { kKick, "x." }, { kSnare, "x." }, { kCym, "x." } },
+          0.0f, false, false, false, true, true },
+        { "Blast: double time, crash on the beat", "Metal: blasts", 32, 120, kCrash,
+          { { kKick, "x." }, { kSnare, ".x" }, { kCym, "x......." } },
+          0.0f, false, false, false, true, true },
+        { "Blast: one bar blast, one bar double kick", "Metal: blasts", 16, 190, kRide,
+          { { kKick, "x.x.x.x.x.x.x.x.xxxxxxxxxxxxxxxx" }, { kSnare, ".x.x.x.x.x.x.x.x....X.......X..." }, { kCym, "x.x.x.x.x.x.x.x.x...x...x...x..." } },
+          0.0f, false, false, false, true, true },
+        { "Snare, kick kick kick", "Metal: kick and snare cells", 16, 160, kRide,
+          { { kSnare, "X..." }, { kKick, ".xxx" }, { kCym, "x..." } },
+          0.0f, false, false, false, true, true },
+        { "Snare, kick kick kick (double time)", "Metal: kick and snare cells", 32, 110, kRide,
+          { { kSnare, "X..." }, { kKick, ".xxx" }, { kCym, "x..." } },
+          0.0f, false, false, false, true, true },
+        { "Kick kick kick, snare", "Metal: kick and snare cells", 16, 160, kRide,
+          { { kKick, "xxx." }, { kSnare, "...X" }, { kCym, "x..." } },
+          0.0f, false, false, false, true, true },
+        { "Kick, snare, kick kick", "Metal: kick and snare cells", 16, 160, kRide,
+          { { kKick, "x.xx" }, { kSnare, ".X.." }, { kCym, "x..." } },
+          0.0f, false, false, false, true, true },
+        { "Snare kick kick (triplets)", "Metal: kick and snare cells", 12, 170, kRide,
+          { { kSnare, "X.." }, { kKick, ".xx" }, { kCym, "x.." } },
+          0.0f, false, false, false, true, true },
+        { "Snare kick kick (16th triplets)", "Metal: kick and snare cells", 24, 130, kRide,
+          { { kSnare, "X.." }, { kKick, ".xx" }, { kCym, "x....." } },
+          0.0f, false, false, false, true, true },
+        { "Kick kick snare (triplets)", "Metal: kick and snare cells", 12, 170, kRide,
+          { { kKick, "xx." }, { kSnare, "..X" }, { kCym, "x.." } },
+          0.0f, false, false, false, true, true },
+        { "Triplet blast: kick snare kick", "Metal: triplets", 12, 180, kRide,
+          { { kKick, "x.x" }, { kSnare, ".X." }, { kCym, "x.." } },
+          0.0f, false, false, false, true, true },
+        { "Triplet double kick", "Metal: triplets", 12, 140, kCrash,
+          { { kKick, "x" }, { kSnare, "...X.....X.." }, { kCym, "x.." } },
+          0.0f, false, false, false, true, true },
+        { "Triplet double kick (16th triplets)", "Metal: triplets", 24, 120, kRide,
+          { { kKick, "x" }, { kSnare, "......X...........X....." }, { kCym, "x.." } },
+          0.0f, false, false, false, true, true },
+        { "Triplet gallop", "Metal: triplets", 12, 150, kRide,
+          { { kKick, "xx." }, { kSnare, "...X.....X.." }, { kCym, "x.." } },
+          0.0f, false, false, false, true, true },
+        { "Triplet crawl, snare on 3", "Metal: triplets", 12, 80, kChina,
+          { { kKick, "x.x" }, { kSnare, "......X....." }, { kCym, "x.." } },
+          0.0f, false, false, false, true, true },
+        { "Double kick 32nds", "Metal: double kick", 32, 110, kCrash,
+          { { kKick, "x" }, { kSnare, "........X...............X......." }, { kCym, "x......." } },
+          0.0f, false, false, false, true, true },
+        { "Double kick, half-time snare", "Metal: double kick", 16, 150, kChina,
+          { { kKick, "x" }, { kSnare, "........X......." }, { kCym, "x..." } },
+          0.0f, false, false, false, true, true },
+        { "Double kick with ride bell", "Metal: double kick", 16, 160, kBell,
+          { { kKick, "x" }, { kSnare, "....X.......X..." }, { kCym, "x.x." } },
+          0.0f, false, false, false, true, true },
+        { "Thrash beat (skank)", "Metal: grooves", 16, 220, kCrash,
+          { { kKick, "x..." }, { kSnare, "..X." }, { kCym, "x..." } },
+          0.0f, false, false, false, true, true },
+        { "Thrash beat, double time", "Metal: grooves", 32, 150, kCrash,
+          { { kKick, "x..." }, { kSnare, "..X." }, { kCym, "x..." } },
           0.0f, false, false, false, true, true },
     };
     return s;
+}
+
+// a style's family: the group up to ':' ("Metal: blasts" -> "Metal"), so "Surprise me" keeps metal metal
+inline std::string familyOf (const Style& st)
+{
+    const std::string g (st.group);
+    return g.substr (0, g.find (':'));
 }
 
 // the cymbal choice in the settings (0 = the style's own)
@@ -206,11 +291,12 @@ inline std::vector<Hit> generate (const Settings& set)
         for (const auto& ln : st.lines)
         {
             const int len = (int) std::strlen (ln.steps);
+            if (len == 0) continue;
             const int lineBars = std::max (1, len / steps);
             const int b = bar % lineBars;
             for (int s = 0; s < steps; ++s)
             {
-                const int i = b * steps + s;
+                const int i = len < steps ? s % len : b * steps + s;
                 const float v = i < len ? velocityOf (ln.steps[i]) : 0.0f;
                 if (v > 0.0f) h.push_back ({ s, ln.note == kCym ? cym : ln.note, v, 0.0 });
             }
@@ -234,7 +320,7 @@ inline std::vector<Hit> generate (const Settings& set)
                         h.push_back ({ s, kSnare, (30.0f + 14.0f * rng.uniform()) / 127.0f, 0.0 });
             if (cymIsHat && rng.chance (var * 0.45f))
             {
-                const int at = steps == 12 ? steps - 1 : steps - 2;   // the bar's last offbeat opens
+                const int at = steps % 3 == 0 ? steps - steps / 12 : steps - steps / 8;   // the bar's last offbeat opens
                 if (has (at, kHat)) { remove (at, kHat); h.push_back ({ at, kOpenHat, 90.0f / 127.0f, 0.0 }); }
             }
             if (st.rolls)
@@ -265,21 +351,23 @@ inline std::vector<Hit> generate (const Settings& set)
             h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.step >= from && (x.note != kKick || ! st.metal); }), h.end());
             const int kind = rng.below (st.metal ? 4 : 5);
             const int toms[] { kSnare, kTomHi, kTomMid, kFloor };
-            for (int i = 0; i < len; ++i)
+            const int stride = steps >= 32 ? 2 : 1;   // double-time styles fill in 16ths, not 32nds
+            const int n = len / stride, fbeat = beat / stride;
+            for (int i = 0; i < n; ++i)
             {
-                const int s = from + i;
-                const float ramp = (float) i / (float) std::max (1, len - 1);
+                const int s = from + i * stride;
+                const float ramp = (float) i / (float) std::max (1, n - 1);
                 const float v = (78.0f + 40.0f * ramp) / 127.0f;
                 switch (kind)
                 {
                     case 0:   // down the toms
-                        h.push_back ({ s, toms[std::min (3, i * 4 / len)], v, 0.0 });
+                        h.push_back ({ s, toms[std::min (3, i * 4 / n)], v, 0.0 });
                         break;
                     case 1:   // snare roll, a tom at the end
-                        h.push_back ({ s, i >= len - 2 ? kFloor : kSnare, (52.0f + 66.0f * ramp) / 127.0f, 0.0 });
+                        h.push_back ({ s, i >= n - 2 ? kFloor : kSnare, (52.0f + 66.0f * ramp) / 127.0f, 0.0 });
                         break;
-                    case 2:   // eighths, toms high to low (triplets in 12)
-                        if (steps == 12 || i % 2 == 0) h.push_back ({ s, toms[1 + std::min (2, i * 3 / len)], v, 0.0 });
+                    case 2:   // eighths, toms high to low (triplets in triplet styles)
+                        if (steps % 3 == 0 || i % 2 == 0) h.push_back ({ s, toms[1 + std::min (2, i * 3 / n)], v, 0.0 });
                         break;
                     case 3:   // accents: kick + crash / snare hits on dotted eighths (snare in between)
                         if (i % 3 == 0) { h.push_back ({ s, kKick, v, 0.0 }); h.push_back ({ s, i == 0 ? kSnare : kCrash, v, 0.0 }); }
@@ -290,7 +378,7 @@ inline std::vector<Hit> generate (const Settings& set)
                         break;
                 }
                 if (st.metal && ! has (s, kKick)) h.push_back ({ s, kKick, 0.7f, 0.0 });                 // double kick under it
-                else if (! st.metal && kind != 3 && i % beat == 0 && rng.chance (0.6f)) h.push_back ({ s, kKick, 0.7f, 0.0 });
+                else if (! st.metal && kind != 3 && i % fbeat == 0 && rng.chance (0.6f)) h.push_back ({ s, kKick, 0.7f, 0.0 });
             }
         }
         // 4. a crash on the first beat (song start, after a fill)
@@ -312,6 +400,68 @@ inline std::vector<Hit> generate (const Settings& set)
         }
     }
     std::stable_sort (out.begin(), out.end(), [] (const Hit& a, const Hit& b) { return a.beat < b.beat; });
+    return out;
+}
+
+// A song: sections (each its own style, length, fills...) one after the other
+inline std::vector<Hit> generateSong (const std::vector<Settings>& sections)
+{
+    std::vector<Hit> out;
+    double at = 0.0;
+    for (const auto& sec : sections)
+    {
+        for (auto h : generate (sec))
+        {
+            h.beat += at;
+            out.push_back (h);
+        }
+        at += 4.0 * std::clamp (sec.bars, 1, 256);
+    }
+    return out;
+}
+
+inline int songBars (const std::vector<Settings>& sections)
+{
+    int n = 0;
+    for (const auto& sec : sections) n += std::clamp (sec.bars, 1, 256);
+    return n;
+}
+
+// text form of a song, for saving: one section per ';', "style bars fillEvery fillLength variation swing cymbal crash seed"
+inline std::string songToText (const std::vector<Settings>& sections)
+{
+    std::string t;
+    char buf[160];
+    for (const auto& x : sections)
+    {
+        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u;", x.style, x.bars, x.fillEvery, x.fillLength,
+                       (double) x.variation, (double) x.swing, x.cymbal, x.crashStart ? 1 : 0, (unsigned) x.seed);
+        t += buf;
+    }
+    return t;
+}
+
+inline std::vector<Settings> songFromText (const std::string& t)
+{
+    std::vector<Settings> out;
+    size_t pos = 0;
+    while (pos < t.size() && out.size() < 64)
+    {
+        const size_t end = std::min (t.find (';', pos), t.size());
+        Settings x;
+        int crash = 1;
+        unsigned seed = 1;
+        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u", &x.style, &x.bars, &x.fillEvery,
+                         &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed) == 9)
+        {
+            x.style = std::clamp (x.style, 0, (int) styles().size() - 1);
+            x.bars = std::clamp (x.bars, 1, 256);
+            x.crashStart = crash != 0;
+            x.seed = seed;
+            out.push_back (x);
+        }
+        pos = end + 1;
+    }
     return out;
 }
 

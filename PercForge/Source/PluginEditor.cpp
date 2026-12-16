@@ -367,7 +367,7 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
     setResizeLimits (1250, 900, 2000, 1400);
     setSize (1500, 1040);
     selectPad (0);
-    setPage (pageDrum);
+    setPage (proc.editorPage >= 0 ? proc.editorPage : (int) pageDrum);   // back where you were
     showMessage ("Click a pad to hear it. Drop your own sounds into the buckets, or import a multi-hit take.");
     addAndMakeVisible (zoom.button);
     zoom.start();
@@ -513,6 +513,7 @@ void PercForgeEditor::timerCallback()
 void PercForgeEditor::setPage (int newPage)
 {
     page = newPage;
+    proc.editorPage = page;
     for (int i = 0; i < kNumPages; ++i)
         pageButtons[(size_t) i].setToggleState (i == page, juce::dontSendNotification);
     const bool sound = page == pageSound;

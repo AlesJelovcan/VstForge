@@ -467,6 +467,40 @@ static void testGroovePlayer()
     int count = 0;
     for (int b = 0; b < 200; ++b) count += pl.collect (sr, block, hits, 64);
     check (count == 8 && pl.nowPlaying() == nullptr, "groove without loop plays once and stops", count);
+
+    // a queued groove takes over exactly at the loop point
+    GrooveSeq other;
+    for (int i = 0; i < 4; ++i) other.events.push_back ({ i * 0.5, 60 + i, 0.8f });
+    other.length = 2.0;
+    pl.setLoop (true);
+    pl.play (&seq);
+    times.clear(); notes.clear();
+    pos = 0;
+    while (pos < (long) (sr * 4.0))
+    {
+        const int n = pl.collect (sr, block, hits, 64);
+        for (int i = 0; i < n; ++i) { times.push_back (pos + hits[i].offset); notes.push_back (hits[i].note); }
+        pos += block;
+        if (pos == block * 10) pl.queue (&other);
+    }
+    ok = times.size() == 12 && pl.nowPlaying() == &other && pl.queued() == nullptr;
+    for (size_t i = 8; ok && i < 12; ++i)
+        ok = std::abs (times[i] - (long) std::lround ((2.0 + (double) (i - 8) * 0.5) * sr)) <= 1 && notes[i] == 60 + (int) (i - 8);
+    check (ok, "groove: a queued groove starts exactly at the loop point", (double) times.size());
+
+    // play from a cursor, and jump while playing
+    pl.play (&seq, 1.0);
+    int firstNote = -1, firstAt = -1;
+    for (int b = 0; b < 4 && firstNote < 0; ++b)
+    {
+        const int n = pl.collect (sr, block, hits, 64);
+        if (n > 0) { firstNote = hits[0].note; firstAt = b * block + hits[0].offset; }
+    }
+    bool cursorOk = firstNote == 40 && firstAt == 0;
+    pl.seek (0.5);
+    const int n2 = pl.collect (sr, block, hits, 64);
+    cursorOk = cursorOk && n2 >= 1 && hits[0].note == 38 && hits[0].offset == 0;
+    check (cursorOk, "groove: plays from the cursor, and jumps where asked", firstNote);
 }
 
 // Humanize: with zero variation every hit lands exactly one lookahead late; with variation hits spread around it, the
@@ -594,6 +628,53 @@ static void testBeatGen()
             for (const auto& h : beatgen::generate (plain)) kicks += h.note == beatgen::kKick;
             check (kicks == 32, "beat generator: bomb blast = 16th-note double kick", kicks);
         }
+    auto count = [&] (const char* name, int note, double grid)
+    {
+        int n = 0;
+        for (int i = 0; i < (int) st.size(); ++i)
+            if (std::string (st[(size_t) i].name) == name)
+            {
+                plain.style = i;
+                for (const auto& h : beatgen::generate (plain))
+                    if (h.note == note)
+                    {
+                        const double k = h.beat / grid;
+                        if (std::abs (k - std::round (k)) > 1e-9) return -1;   // off the grid
+                        ++n;
+                    }
+            }
+        return n;
+    };
+    // plain = 2 bars
+    check (count ("Blast: double time, kick leads", beatgen::kKick, 0.25) == 32 && count ("Blast: double time, kick leads", beatgen::kSnare, 0.125) == 32,
+           "beat generator: double-time blast = kick on 16ths, snare between");
+    check (count ("Snare, kick kick kick", beatgen::kKick, 0.25) == 24 && count ("Snare, kick kick kick", beatgen::kSnare, 1.0) == 8,
+           "beat generator: snare kick kick kick");
+    check (count ("Snare kick kick (16th triplets)", beatgen::kKick, 1.0 / 6.0) == 32 && count ("Snare kick kick (16th triplets)", beatgen::kSnare, 0.5) == 16,
+           "beat generator: 16th-triplet snare kick kick");
+    check (count ("Triplet double kick", beatgen::kKick, 1.0 / 3.0) == 24, "beat generator: triplet double kick");
+    {
+        // a song: sections one after the other, saved and read back as text
+        std::vector<beatgen::Settings> song (3);
+        song[0].style = 0; song[0].bars = 4; song[1].style = 25; song[1].bars = 8; song[1].variation = 0.5f; song[2].style = 40; song[2].bars = 2;
+        song[2].crashStart = false; song[2].seed = 777;
+        const auto hits = beatgen::generateSong (song);
+        bool inOrder = beatgen::songBars (song) == 14 && ! hits.empty() && hits.back().beat < 56.0;
+        const auto first = beatgen::generate (song[0]);
+        size_t k = 0;
+        for (; k < first.size(); ++k) inOrder = inOrder && hits[k].beat == first[k].beat && hits[k].note == first[k].note;
+        inOrder = inOrder && hits[k].beat >= 16.0;
+        const auto back = beatgen::songFromText (beatgen::songToText (song));
+        bool same = back.size() == 3;
+        for (size_t i = 0; same && i < 3; ++i)
+            same = back[i].style == song[i].style && back[i].bars == song[i].bars && back[i].crashStart == song[i].crashStart
+                   && back[i].seed == song[i].seed && std::abs (back[i].variation - song[i].variation) < 0.001f;
+        check (inOrder, "beat generator: song = sections one after the other");
+        check (same, "beat generator: song saved as text reads back the same");
+    }
+    int metal = 0;
+    for (const auto& x : st) metal += beatgen::familyOf (x) == "Metal";
+    check (metal >= 30, "beat generator: metal styles", metal);
 }
 
 int main()

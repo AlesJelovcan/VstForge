@@ -135,6 +135,12 @@ public:
         autoPlay.setToggleState (true, juce::dontSendNotification);
         autoPlay.setColour (juce::ToggleButton::textColourId, Colours::dimText);
         addAndMakeVisible (autoPlay);
+        keepPlaying.setToggleState (settings->getBoolValue ("keepPlaying", true), juce::dontSendNotification);
+        keepPlaying.setColour (juce::ToggleButton::textColourId, Colours::dimText);
+        keepPlaying.setTooltip ("Keep the preview playing when you close the PercForge window or look at another plugin. "
+                                "Off: closing stops it");
+        keepPlaying.onClick = [this] { settings->setValue ("keepPlaying", keepPlaying.getToggleState()); settings->saveIfNeeded(); };
+        addAndMakeVisible (keepPlaying);
 
         // Humanize: works on everything that plays the kit (your MIDI items, live playing, this page's preview)
         humButton.setClickingTogglesState (true);
@@ -204,7 +210,10 @@ public:
 
     ~GroovesView() override
     {
-        proc.groovePlayer.stop();   // closing the window stops the preview
+        // closing the window stops the preview, unless "Keep playing when closed": then the pass playing now repeats
+        // (the next variation is made by this page)
+        if (keepPlaying.getToggleState()) dropQueued();
+        else proc.groovePlayer.stop();
     }
 
     void tick()
@@ -214,8 +223,9 @@ public:
         if (playing || wasPlaying)
             repaint (rollRect);
         wasPlaying = playing;
-        if (genMode && proc.hostBpm.load() > 0.0 && std::abs (proc.hostBpm.load() - genBpm) > 0.01)
-            regenerate (false);   // the song's tempo changed
+        if (genMode && proc.hostBpm.load() > 0.0 && std::abs (proc.hostBpm.load() - genHostBpm) > 0.01)
+            regenerate (false);   // the song's tempo changed (the file is written in it, also with an own tempo)
+        updateQueue();
     }
 
     void paint (juce::Graphics& g) override
@@ -236,7 +246,7 @@ public:
             g.setFont (juce::FontOptions (11.0f));
             for (const auto& [rect, text] : genLabels)
                 g.drawText (text, rect, juce::Justification::centredLeft, true);
-            g.drawFittedText (genInfo(), genInfoRect, juce::Justification::centredLeft, 2);
+            drawSong (g);
         }
         g.drawText (savedMessage.isNotEmpty() ? savedMessage
                     : genMode ? juce::String()
@@ -285,15 +295,45 @@ public:
         dragHandle.setBounds (bar.removeFromLeft (140).reduced (0, 1));
         bar.removeFromLeft (6);
         saveButton.setBounds (bar.removeFromLeft (100).reduced (0, 2));
+        bar.removeFromLeft (10);
+        keepPlaying.setBounds (bar.removeFromLeft (190));
         filter.setBounds (bar.removeFromRight (260).reduced (0, 2));
         r.removeFromTop (6);
         // the generator's settings need a fixed strip; the notes picture gets the rest
-        rollRect = genMode ? r.withTrimmedTop (150) : r.removeFromBottom (juce::jmax (180, r.getHeight() * 2 / 5));
+        rollRect = genMode ? r.withTrimmedTop (kGenHeight + 8) : r.removeFromBottom (juce::jmax (180, r.getHeight() * 2 / 5));
         if (! genMode) r.removeFromBottom (6);
         list.setBounds (r);
-        genRect = r.withHeight (142);
+        genRect = r.withHeight (kGenHeight);
         layoutGenerator (genRect.reduced (8));
         showMode();
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! genMode || ! songRect.contains (e.getPosition())) return;
+        for (int i = 0; i < (int) song.size(); ++i)
+            if (sectionRect (i).contains (e.position))
+            {
+                const bool wasOn = songOn.getToggleState();
+                songSel = i;
+                gen = song[(size_t) i];
+                showGenSettings();
+                songOn.setToggleState (true, juce::dontSendNotification);
+                if (wasOn) { saveGenSettings(); repaint(); }   // just choosing what to edit: the song keeps playing
+                else regenerate (false);
+                return;
+            }
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        // a click (not a drag) in the notes picture: the cursor goes there, and playing jumps there
+        if (dragging || e.getDistanceFromDragStart() > 6 || current == nullptr || current->length <= 0.0) return;
+        const auto lanes = rollLanes();
+        if (! lanes.contains (e.getMouseDownPosition())) return;
+        cursorSec = juce::jlimit (0.0, current->length, (double) (e.getMouseDownX() - lanes.getX()) / lanes.getWidth() * current->length);
+        if (proc.groovePlayer.nowPlaying() == current.get()) proc.groovePlayer.seek (cursorSec);
+        repaint (rollRect);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -348,13 +388,15 @@ private:
         filesTab.onClick = [this] { if (filesTab.getToggleState()) setMode (false); };
         genTab.onClick   = [this] { if (genTab.getToggleState()) setMode (true); };
 
-        // styles, grouped
-        juce::String lastGroup;
+        // styles, grouped (styles added later sit under their group; the item id stays the style number)
         const auto& st = beatgen::styles();
-        for (int i = 0; i < (int) st.size(); ++i)
+        juce::StringArray groups;
+        for (const auto& x : st) groups.addIfNotAlreadyThere (x.group);
+        for (const auto& group : groups)
         {
-            if (lastGroup != st[(size_t) i].group) { styleBox.addSectionHeading (st[(size_t) i].group); lastGroup = st[(size_t) i].group; }
-            styleBox.addItem (st[(size_t) i].name, i + 1);
+            styleBox.addSectionHeading (group);
+            for (int i = 0; i < (int) st.size(); ++i)
+                if (group == st[(size_t) i].group) styleBox.addItem (st[(size_t) i].name, i + 1);
         }
         for (int b : kBarChoices) barsBox.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), b);
         setupCombo (fillBox, { "No fills", "Fill every bar", "Fill every 2 bars", "Fill every 4 bars", "Fill every 8 bars" });
@@ -366,6 +408,68 @@ private:
         fillLenBox.setTooltip ("How long each fill is");
         cymBox.setTooltip ("What plays the time: hi-hat, ride, crash, china... (\"Style's own\" = what the style uses)");
         crashStart.setTooltip ("A crash on the very first beat");
+        setupCombo (eachLoop, { "Same every loop", "New variation every loop", "Surprise me every loop" });
+        eachLoop.setTooltip ("While it loops: play the same, a new variation every pass (new fills, ghost notes...), or a new "
+                             "style every pass (\"Surprise me\", the length stays: 4 bars = a new style every 4 bars). "
+                             "Dragging takes the pass you are hearing");
+        eachLoop.setSelectedId (juce::jlimit (0, 2, settings->getIntValue ("genEachLoop", settings->getBoolValue ("genEveryLoop", true) ? 1 : 0)) + 1,
+                                juce::dontSendNotification);
+        eachLoop.onChange = [this] { settings->setValue ("genEachLoop", eachLoop.getSelectedId() - 1); settings->saveIfNeeded(); dropQueued(); updateQueue(); };
+
+        // the song: sections one after the other
+        song = beatgen::songFromText (settings->getValue ("genSong").toStdString());
+        songSel = song.empty() ? -1 : juce::jlimit (0, (int) song.size() - 1, settings->getIntValue ("genSongSel", 0));
+        songOn.setToggleState (! song.empty() && settings->getBoolValue ("genSongOn", false), juce::dontSendNotification);
+        songOn.setColour (juce::ToggleButton::textColourId, Colours::dimText);
+        songOn.setTooltip ("Play (and drag) the whole song: all sections below one after the other. Off: just the settings above");
+        songOn.onClick = [this]
+        {
+            if (songOn.getToggleState() && song.empty()) { songOn.setToggleState (false, juce::dontSendNotification); return; }
+            if (songOn.getToggleState() && songSel >= 0) { gen = song[(size_t) songSel]; showGenSettings(); }
+            regenerate (false);
+        };
+        addSection.setTooltip ("Add the settings above as a new section after the selected one. Then change them: that edits the new section");
+        removeSection.setTooltip ("Remove the selected section");
+        moveLeft.setTooltip ("Move the selected section earlier");
+        moveRight.setTooltip ("Move the selected section later");
+        clearSong.setTooltip ("Remove all sections");
+        for (auto* b : { &addSection, &removeSection, &moveLeft, &moveRight, &clearSong }) b->getProperties().set ("noLed", true);
+        addSection.onClick = [this]
+        {
+            const int at = songSel < 0 ? (int) song.size() : songSel + 1;
+            song.insert (song.begin() + at, gen);
+            songSel = at;
+            songOn.setToggleState (true, juce::dontSendNotification);
+            regenerate (false);
+        };
+        removeSection.onClick = [this]
+        {
+            if (songSel < 0) return;
+            song.erase (song.begin() + songSel);
+            songSel = song.empty() ? -1 : juce::jmin (songSel, (int) song.size() - 1);
+            if (song.empty()) songOn.setToggleState (false, juce::dontSendNotification);
+            else { gen = song[(size_t) songSel]; showGenSettings(); }
+            regenerate (false);
+        };
+        moveLeft.onClick = [this]  { moveSection (-1); };
+        moveRight.onClick = [this] { moveSection (1); };
+        clearSong.onClick = [this]
+        {
+            song.clear();
+            songSel = -1;
+            songOn.setToggleState (false, juce::dontSendNotification);
+            regenerate (false);
+        };
+        ownTempo.setTooltip ("Off: the groove follows the song's tempo. On: your own tempo, e.g. a double-time blast over a slower song. "
+                             "The dragged MIDI is written in the song's tempo, so it plays at this speed in the song");
+        ownTempo.setColour (juce::ToggleButton::textColourId, Colours::dimText);
+        tempo.setSliderStyle (juce::Slider::LinearHorizontal);
+        tempo.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 18);
+        tempo.setColour (juce::Slider::trackColourId, Colours::accent);
+        tempo.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        tempo.setRange (40.0, 320.0, 1.0);
+        tempo.setTextValueSuffix (" BPM");
+        tempo.setTooltip ("The groove's own tempo (switch on \"Own tempo\")");
         crashStart.setColour (juce::ToggleButton::textColourId, Colours::dimText);
         for (auto* k : { &variation, &swing })
         {
@@ -393,6 +497,8 @@ private:
         gen.cymbal = settings->getIntValue ("genCymbal", 0);
         gen.crashStart = settings->getBoolValue ("genCrash", true);
         gen.seed = (uint32_t) settings->getIntValue ("genSeed", 1);
+        ownTempo.setToggleState (settings->getBoolValue ("genOwnTempo", false), juce::dontSendNotification);
+        tempo.setValue (settings->getDoubleValue ("genTempo", 120.0), juce::dontSendNotification);
         showGenSettings();
 
         auto changed = [this] { readGenSettings(); regenerate (true); };
@@ -406,6 +512,10 @@ private:
         };
         for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox }) b->onChange = changed;
         crashStart.onClick = changed;
+        ownTempo.onClick = [this] { updateTempoEnabled(); regenerate (false); };
+        tempo.onDragEnd = [this] { regenerate (false); };
+        tempo.onValueChange = [this] { if (! tempo.isMouseButtonDown()) regenerate (false); };
+        updateTempoEnabled();
         variation.onDragEnd = changed;
         swing.onDragEnd = changed;
         variation.onValueChange = [this] { if (! variation.isMouseButtonDown()) { readGenSettings(); regenerate (true); } };
@@ -417,13 +527,28 @@ private:
         const bool startGen = settings->getBoolValue ("genMode", files.isEmpty());
         (startGen ? genTab : filesTab).setToggleState (true, juce::dontSendNotification);
         genMode = startGen;
-        if (genMode) regenerate (false);
+        if (auto playing = proc.playingGroove())
+            adopt (playing);   // it kept playing with the window closed: show it, don't restart it
+        else if (genMode)
+            regenerate (false);
         showMode();
+    }
+
+    void adopt (std::shared_ptr<perc::GrooveSeq> playing)
+    {
+        current = playing;
+        if (! genMode) return;
+        genBpm = playing->bpm;
+        genHostBpm = proc.hostBpm.load();
+        if (std::abs (genBpm - tempo.getValue()) > 0.01 && ownTempo.getToggleState())
+            tempo.setValue (genBpm, juce::dontSendNotification);
+        writeGenFile (playingSong() ? beatgen::generateSong (song) : beatgen::generate (gen));
     }
 
     std::vector<juce::Component*> genControls()
     {
-        return { &styleBox, &barsBox, &fillBox, &fillLenBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton };
+        return { &styleBox, &barsBox, &fillBox, &fillLenBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton,
+                 &ownTempo, &tempo, &eachLoop, &songOn, &addSection, &removeSection, &moveLeft, &moveRight, &clearSong };
     }
 
     void layoutGenerator (juce::Rectangle<int> r)
@@ -436,24 +561,44 @@ private:
             genLabels.push_back ({ a.removeFromTop (14), label });
             c.setBounds (a.removeFromTop (28));
         };
-        auto row1 = r.removeFromTop (44);
-        cell (row1, juce::jmin (320, row1.getWidth() / 3), "STYLE", styleBox);
-        cell (row1, 100, "LENGTH", barsBox);
-        cell (row1, 150, "FILLS", fillBox);
-        cell (row1, 100, "FILL LENGTH", fillLenBox);
+        // flexible cells share what the fixed ones leave (the window can be narrow)
+        auto rowCells = [&] (std::initializer_list<std::tuple<int, const char*, juce::Component*>> cells)
+        {
+            auto row = r.removeFromTop (44);
+            int fixed = 0, flex = 0;
+            for (const auto& [w, label, c] : cells) { if (w > 0) fixed += w; else ++flex; fixed += 10; }
+            const int flexW = flex > 0 ? juce::jmax (60, (row.getWidth() - fixed) / flex) : 0;
+            for (const auto& [w, label, c] : cells) cell (row, w > 0 ? w : flexW, label, *c);
+        };
+        rowCells ({ { 0, "STYLE", &styleBox }, { 90, "LENGTH", &barsBox }, { 140, "FILLS", &fillBox }, { 90, "FILL LENGTH", &fillLenBox },
+                    { 120, " ", &crashStart } });
         r.removeFromTop (8);
-        auto row2 = r.removeFromTop (44);
-        cell (row2, 150, "CYMBAL", cymBox);
-        cell (row2, 220, "VARIATION", variation);
-        cell (row2, 180, "SWING", swing);
-        cell (row2, 140, " ", crashStart);
+        rowCells ({ { 130, "CYMBAL", &cymBox }, { 0, "VARIATION", &variation }, { 0, "SWING", &swing }, { 96, "TEMPO", &ownTempo },
+                    { 0, " ", &tempo } });
         r.removeFromTop (10);
         auto row3 = r.removeFromTop (30);
         newButton.setBounds (row3.removeFromLeft (150).reduced (0, 1));
         row3.removeFromLeft (8);
-        surpriseButton.setBounds (row3.removeFromLeft (130).reduced (0, 1));
+        surpriseButton.setBounds (row3.removeFromLeft (120).reduced (0, 1));
         row3.removeFromLeft (12);
-        genInfoRect = row3;
+        eachLoop.setBounds (row3.removeFromLeft (220).reduced (0, 1));
+        r.removeFromTop (10);
+        auto row4 = r.removeFromTop (26);
+        songOn.setBounds (row4.removeFromLeft (120));
+        for (auto* b : { &addSection, &removeSection, &moveLeft, &moveRight, &clearSong })
+        {
+            b->setBounds (row4.removeFromLeft (b == &addSection ? 120 : b == &moveLeft || b == &moveRight ? 36 : 80).reduced (0, 1));
+            row4.removeFromLeft (6);
+        }
+        songHint = row4.withTrimmedLeft (6);
+        r.removeFromTop (6);
+        songRect = r.removeFromTop (34);
+    }
+
+    void updateTempoEnabled()
+    {
+        tempo.setEnabled (ownTempo.getToggleState());
+        tempo.setAlpha (ownTempo.getToggleState() ? 1.0f : 0.45f);
     }
 
     void setMode (bool generator)
@@ -506,36 +651,75 @@ private:
         gen.swing = (float) swing.getValue() / 100.0f;
     }
 
-    void surprise()
+    // a random style from the same family (metal stays metal), fills and variation; keepLength for "every loop"
+    static beatgen::Settings surprised (beatgen::Settings s, bool keepLength)
     {
         auto& r = juce::Random::getSystemRandom();
         const auto& st = beatgen::styles();
-        // a style from the same family, so metal stays metal
         juce::Array<int> family;
         for (int i = 0; i < (int) st.size(); ++i)
-            if (juce::String (st[(size_t) i].group) == st[(size_t) gen.style].group) family.add (i);
-        gen.style = family[r.nextInt (family.size())];
-        const int barsPick[] { 2, 4, 4, 8, 8, 16 };
-        gen.bars = barsPick[r.nextInt (6)];
-        const int fillPick[] { 0, 2, 4, 4, 8 };
-        gen.fillEvery = juce::jmin (gen.bars, fillPick[r.nextInt (5)]);
-        gen.fillLength = r.nextInt (3);
-        gen.variation = 0.1f + 0.7f * r.nextFloat();
-        gen.swing = st[(size_t) gen.style].swing;
-        gen.seed = (uint32_t) r.nextInt (1000000) + 1;
+            if (beatgen::familyOf (st[(size_t) i]) == beatgen::familyOf (st[(size_t) s.style]) && (i != s.style || ! keepLength)) family.add (i);
+        if (! family.isEmpty()) s.style = family[r.nextInt (family.size())];
+        if (! keepLength)
+        {
+            const int barsPick[] { 2, 4, 4, 8, 8, 16 };
+            s.bars = barsPick[r.nextInt (6)];
+            const int fillPick[] { 0, 2, 4, 4, 8 };
+            s.fillEvery = juce::jmin (s.bars, fillPick[r.nextInt (5)]);
+            s.fillLength = r.nextInt (3);
+        }
+        s.variation = 0.1f + 0.7f * r.nextFloat();
+        s.swing = st[(size_t) s.style].swing;
+        s.seed = (uint32_t) r.nextInt (1000000) + 1;
+        return s;
+    }
+
+    // "Surprise me" picks a tempo too: around the new style's usual one (this switches on "Own tempo")
+    static double surprisedTempo (const beatgen::Settings& s)
+    {
+        const double usual = beatgen::styles()[(size_t) s.style].bpm;
+        return std::round (juce::jlimit (40.0, 320.0, usual * (0.85 + 0.3 * juce::Random::getSystemRandom().nextDouble())));
+    }
+
+    void surprise()
+    {
+        gen = surprised (gen, false);
+        if (! playingSong())
+        {
+            ownTempo.setToggleState (true, juce::dontSendNotification);
+            tempo.setValue (surprisedTempo (gen), juce::dontSendNotification);
+            updateTempoEnabled();
+        }
         showGenSettings();
         regenerate (true);
     }
 
+    void moveSection (int by)
+    {
+        const int to = songSel + by;
+        if (songSel < 0 || to < 0 || to >= (int) song.size()) return;
+        std::swap (song[(size_t) songSel], song[(size_t) to]);
+        songSel = to;
+        regenerate (false);
+    }
+
+    bool playingSong() const { return songOn.getToggleState() && ! song.empty(); }
+
     juce::String genInfo() const
     {
         if (current == nullptr) return {};
-        return juce::String (genBpm, 0) + (proc.hostBpm.load() > 0.0 ? " BPM (the song's tempo)" : " BPM (the style's usual tempo)")
-               + ".  Drag it in, or roll the dice until you like it.";
+        const double host = proc.hostBpm.load();
+        juce::String t = juce::String (current->bars) + (current->bars == 1 ? " bar, " : " bars, ") + juce::String (genBpm, 0) + " BPM";
+        if (ownTempo.getToggleState())
+            t << (host > 0.0 && std::abs (host - genBpm) > 0.01 ? " (your own; the song is " + juce::String (host, 0) + ")" : " (your own)");
+        else
+            t << (host > 0.0 ? " (the song's tempo)" : " (the style's usual tempo)");
+        if (playingSong())
+            t = "Song: " + juce::String ((int) song.size()) + (song.size() == 1 ? " section, " : " sections, ") + t;
+        return t + ".   Drag this onto a track, or roll the dice until you like it.";
     }
 
-    // builds the groove, writes it as a .mid (for dragging / saving) and plays it when asked
-    void regenerate (bool playIt)
+    void saveGenSettings()
     {
         settings->setValue ("genStyle", gen.style);
         settings->setValue ("genBars", gen.bars);
@@ -546,41 +730,215 @@ private:
         settings->setValue ("genCymbal", gen.cymbal);
         settings->setValue ("genCrash", gen.crashStart);
         settings->setValue ("genSeed", (int) gen.seed);
+        settings->setValue ("genOwnTempo", ownTempo.getToggleState());
+        settings->setValue ("genTempo", tempo.getValue());
+        settings->setValue ("genSong", juce::String (beatgen::songToText (song)));
+        settings->setValue ("genSongSel", songSel);
+        settings->setValue ("genSongOn", songOn.getToggleState());
         settings->saveIfNeeded();
+    }
 
-        const auto& style = beatgen::styles()[(size_t) gen.style];
-        genBpm = proc.hostBpm.load() > 0.0 ? proc.hostBpm.load() : (double) style.bpm;
-        const auto hits = beatgen::generate (gen);
-        auto seq = std::make_shared<perc::GrooveSeq>();
-        const double secPerBeat = 60.0 / genBpm;
-        for (const auto& h : hits)
-            seq->events.push_back ({ h.beat * secPerBeat, h.note, h.vel });
-        seq->bpm = genBpm;
-        seq->bars = gen.bars;
-        seq->length = gen.bars * 4.0 * secPerBeat;
+    // builds the groove (or the song), writes it as a .mid (for dragging / saving) and plays it when asked
+    void regenerate (bool playIt)
+    {
+        // with the song on, the settings above are the selected section's
+        if (playingSong() && juce::isPositiveAndBelow (songSel, (int) song.size()))
+            song[(size_t) songSel] = gen;
+        saveGenSettings();
 
-        // the file: plain name, so it drags into any DAW
-        const auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("PercForge").getChildFile ("Generated grooves");
-        dir.createDirectory();
-        juce::String name;
-        for (auto c : juce::String ("PercForge " + beatgen::describe (gen)))
-            name << (juce::CharacterFunctions::isLetterOrDigit (c) || c == '-' ? juce::String::charToString (c) : "_");
-        genFile = dir.getChildFile (name + ".mid");
-        writeMidi (hits, genBpm, genFile, style.name);
+        const auto& style = beatgen::styles()[(size_t) (playingSong() ? song[0].style : gen.style)];
+        genHostBpm = proc.hostBpm.load();
+        genBpm = ownTempo.getToggleState() ? tempo.getValue() : genHostBpm > 0.0 ? genHostBpm : (double) style.bpm;
+        const auto hits = playingSong() ? beatgen::generateSong (song) : beatgen::generate (gen);
+        auto seq = makeSeq (hits, playingSong() ? beatgen::songBars (song) : gen.bars, genBpm);
+        writeGenFile (hits);
 
         const bool wasOn = proc.groovePlayer.nowPlaying() != nullptr;
         current = seq;
+        if (cursorSec >= current->length) cursorSec = 0.0;
+        dropQueued();
         savedMessage.clear();
         if (playIt || wasOn)
         {
             proc.groovePlayer.setLoop (loopButton.getToggleState());
-            proc.playGroove (current);
+            proc.playGroove (current, cursorSec);
         }
         dragHandle.repaint();
         repaint();
     }
 
-    static void writeMidi (const std::vector<beatgen::Hit>& hits, double bpm, const juce::File& f, const char* trackName)
+    std::shared_ptr<perc::GrooveSeq> makeSeq (const std::vector<beatgen::Hit>& hits, int bars, double bpm) const
+    {
+        auto seq = std::make_shared<perc::GrooveSeq>();
+        const double secPerBeat = 60.0 / bpm;
+        for (const auto& h : hits)
+            seq->events.push_back ({ h.beat * secPerBeat, h.note, h.vel });
+        seq->bpm = bpm;
+        seq->bars = bars;
+        seq->length = bars * 4.0 * secPerBeat;
+        return seq;
+    }
+
+    // the file for dragging / saving: what is shown (and heard), with a plain name so it drags into any DAW
+    void writeGenFile (const std::vector<beatgen::Hit>& hits)
+    {
+        const bool isSong = playingSong();
+        const juce::String title = isSong ? "PercForge song " + juce::String ((int) song.size()) + " sections "
+                                                + juce::String (beatgen::songBars (song)) + " bars " + juce::String ((int) (song[0].seed % 1000))
+                                          : juce::String ("PercForge " + beatgen::describe (gen));
+        const auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("PercForge").getChildFile ("Generated grooves");
+        dir.createDirectory();
+        juce::String name;
+        for (auto c : title)
+            name << (juce::CharacterFunctions::isLetterOrDigit (c) || c == '-' ? juce::String::charToString (c) : "_");
+        genFile = dir.getChildFile (name + ".mid");
+        // DAWs place a dragged MIDI file's notes by beats in the song's tempo, so with an own tempo the beats are stretched:
+        // at 240 over a 120 song, the groove's beat 2 lands on the song's beat 1
+        const double fileBpm = genHostBpm > 0.0 ? genHostBpm : genBpm;
+        auto fileHits = hits;
+        for (auto& h : fileHits) h.beat *= fileBpm / genBpm;
+        // a marker at each song section, so the DAW shows the song's parts
+        std::vector<std::pair<double, juce::String>> markers;
+        if (isSong)
+        {
+            double at = 0.0;
+            for (size_t i = 0; i < song.size(); ++i)
+            {
+                markers.push_back ({ at * fileBpm / genBpm, juce::String ((int) i + 1) + ". " + beatgen::styles()[(size_t) song[i].style].name });
+                at += 4.0 * song[i].bars;
+            }
+        }
+        writeMidi (fileHits, fileBpm, genFile, isSong ? "PercForge song" : beatgen::styles()[(size_t) gen.style].name, markers);
+    }
+
+    // "Each loop": the next pass waits in the player and starts exactly at the loop point
+    static uint32_t nextSeed (uint32_t s) { return (s * 1103515245u + 12345u) % 1000000u + 1u; }
+
+    void dropQueued()
+    {
+        if (queuedSeq != nullptr) proc.groovePlayer.queue (nullptr);
+        queuedSeq.reset();
+    }
+
+    beatgen::Settings nextPass (const beatgen::Settings& s) const
+    {
+        if (eachLoop.getSelectedId() == 3) return surprised (s, true);
+        auto n = s;
+        n.seed = nextSeed (s.seed);
+        return n;
+    }
+
+    void updateQueue()
+    {
+        if (! genMode || current == nullptr) { dropQueued(); return; }
+        const auto* playing = proc.groovePlayer.nowPlaying();
+        if (queuedSeq != nullptr && playing == queuedSeq.get())
+        {
+            // the next pass has started: it is now the groove shown, edited and dragged
+            current = queuedSeq;
+            queuedSeq.reset();
+            if (playingSong())
+            {
+                song = queuedSong;
+                if (juce::isPositiveAndBelow (songSel, (int) song.size())) gen = song[(size_t) songSel];
+            }
+            else
+            {
+                gen = queuedGen;
+                if (std::abs (queuedBpm - genBpm) > 0.01)
+                {
+                    genBpm = queuedBpm;
+                    ownTempo.setToggleState (true, juce::dontSendNotification);
+                    tempo.setValue (genBpm, juce::dontSendNotification);
+                    updateTempoEnabled();
+                }
+            }
+            showGenSettings();
+            writeGenFile (queuedHits);
+            saveGenSettings();
+            savedMessage.clear();
+            dragHandle.repaint();
+            repaint();
+        }
+        const bool want = eachLoop.getSelectedId() > 1 && loopButton.getToggleState() && playing == current.get();
+        if (! want) { dropQueued(); return; }
+        if (queuedSeq != nullptr) return;
+        if (playingSong())
+        {
+            queuedSong = song;
+            for (auto& sec : queuedSong) sec = nextPass (sec);
+            queuedHits = beatgen::generateSong (queuedSong);
+            queuedSeq = makeSeq (queuedHits, beatgen::songBars (queuedSong), genBpm);
+        }
+        else
+        {
+            queuedGen = nextPass (gen);
+            queuedBpm = eachLoop.getSelectedId() == 3 ? surprisedTempo (queuedGen) : genBpm;
+            queuedHits = beatgen::generate (queuedGen);
+            queuedSeq = makeSeq (queuedHits, queuedGen.bars, queuedBpm);
+        }
+        proc.queueGroove (queuedSeq);
+    }
+
+    // the song: one block per section, as wide as its bars; click one to edit it
+    juce::Rectangle<float> sectionRect (int i) const
+    {
+        const int total = juce::jmax (1, beatgen::songBars (song));
+        int before = 0;
+        for (int k = 0; k < i; ++k) before += song[(size_t) k].bars;
+        const auto r = songRect.toFloat();
+        const float x0 = r.getX() + r.getWidth() * (float) before / (float) total;
+        const float w = r.getWidth() * (float) song[(size_t) i].bars / (float) total;
+        return { x0, r.getY(), w, r.getHeight() };
+    }
+
+    void drawSong (juce::Graphics& g)
+    {
+        g.setFont (juce::FontOptions (11.0f));
+        g.setColour (Colours::dimText);
+        g.setColour (Colours::dimText);
+        if (song.empty())
+        {
+            g.setColour (Colours::outline);
+            g.drawRoundedRectangle (songRect.toFloat().reduced (0.5f), 4.0f, 1.0f);
+            g.setColour (Colours::dimText);
+            g.drawText ("SONG: stack rhythms. Set a groove above, \"+ Add to song\", then change the settings for the next part and add again.",
+                        songRect.reduced (8, 0), juce::Justification::centredLeft, true);
+            return;
+        }
+        g.drawText (playingSong() ? "Click a section to edit it" : "Switch on \"Play the song\"", songHint, juce::Justification::centredLeft, true);
+        // the section playing now
+        int playingIdx = -1;
+        if (playingSong() && current != nullptr && proc.groovePlayer.nowPlaying() != nullptr && current->length > 0.0)
+        {
+            const double bar = proc.groovePlayer.position() / current->length * current->bars;
+            int acc = 0;
+            for (int i = 0; i < (int) song.size(); ++i)
+            {
+                acc += song[(size_t) i].bars;
+                if (bar < acc) { playingIdx = i; break; }
+            }
+        }
+        for (int i = 0; i < (int) song.size(); ++i)
+        {
+            const auto r = sectionRect (i).reduced (1.5f, 0.0f);
+            const auto& sec = song[(size_t) i];
+            const bool sel = i == songSel && playingSong();
+            auto c = (i % 2 == 0 ? Colours::accent2 : Colours::accent).withAlpha (playingSong() ? 0.35f : 0.15f);
+            if (i == playingIdx) c = c.brighter (0.4f).withAlpha (0.7f);
+            g.setColour (c);
+            g.fillRoundedRectangle (r, 4.0f);
+            g.setColour (sel ? Colours::text : Colours::outline);
+            g.drawRoundedRectangle (r, 4.0f, sel ? 2.0f : 1.0f);
+            g.setColour (Colours::text.withAlpha (playingSong() ? 1.0f : 0.6f));
+            g.drawFittedText (juce::String (i + 1) + ". " + beatgen::styles()[(size_t) sec.style].name + "\n" + juce::String (sec.bars)
+                                  + (sec.bars == 1 ? " bar" : " bars"),
+                              r.reduced (4.0f, 1.0f).toNearestInt(), juce::Justification::centredLeft, 2, 0.8f);
+        }
+    }
+
+    static void writeMidi (const std::vector<beatgen::Hit>& hits, double bpm, const juce::File& f, const char* trackName,
+                           const std::vector<std::pair<double, juce::String>>& markers = {})
     {
         constexpr int ppq = 960;
         juce::MidiMessageSequence seq;
@@ -593,6 +951,8 @@ private:
         auto sig = juce::MidiMessage::timeSignatureMetaEvent (4, 4);
         sig.setTimeStamp (0);
         seq.addEvent (sig);
+        for (const auto& [beat, name] : markers)
+            seq.addEvent (juce::MidiMessage::textMetaEvent (6, name), std::round (beat * ppq));   // 6 = marker
         for (const auto& h : hits)
         {
             const double t = std::round (h.beat * ppq);
@@ -615,7 +975,7 @@ private:
     {
         if (current == nullptr) return;
         proc.groovePlayer.setLoop (loopButton.getToggleState());
-        proc.playGroove (current);
+        proc.playGroove (current, cursorSec < current->length ? cursorSec : 0.0);
     }
 
     void chooseFolder()
@@ -721,6 +1081,15 @@ private:
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { play (row); }
     juce::var getDragSourceDescription (const juce::SparseSet<int>&) override { return {}; }
 
+    static constexpr int kLabelW = 110;
+    juce::Rectangle<int> rollLanes() const
+    {
+        auto r = rollRect.reduced (8);
+        r.removeFromTop (16);
+        r.removeFromLeft (kLabelW);
+        return r;
+    }
+
     // the selected groove's notes: one lane per drum, named after the pad that plays it
     void drawRoll (juce::Graphics& g, juce::Rectangle<int> area)
     {
@@ -739,15 +1108,16 @@ private:
         auto head = r.removeFromTop (16);
         g.setColour (Colours::text);
         g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-        g.drawText (currentFile().getFileNameWithoutExtension() + "   " + juce::String (current->bpm, 0) + " BPM, "
-                        + juce::String (current->bars) + (current->bars == 1 ? " bar" : " bars") + "     drag this onto a track",
+        g.drawText (genMode ? genInfo()
+                            : currentFile().getFileNameWithoutExtension() + "   " + juce::String (current->bpm, 0) + " BPM, "
+                                  + juce::String (current->bars) + (current->bars == 1 ? " bar" : " bars") + "     drag this onto a track",
                     head, juce::Justification::centredLeft, true);
         // lanes: the notes used, low (kick) at the bottom
         std::vector<int> notes;
         for (const auto& e : current->events)
             if (std::find (notes.begin(), notes.end(), e.note) == notes.end()) notes.push_back (e.note);
         std::sort (notes.begin(), notes.end(), std::greater<int>());
-        const int labelW = 110;
+        const int labelW = kLabelW;
         auto lanes = r;
         auto labels = lanes.removeFromLeft (labelW);
         const float laneH = (float) lanes.getHeight() / (float) juce::jmax (1, (int) notes.size());
@@ -787,6 +1157,28 @@ private:
             g.setColour (Colours::accent2.withAlpha (0.35f + 0.65f * e.velocity));
             g.fillRect (x, y + laneH * 0.15f, juce::jmax (2.0f, (float) lanes.getWidth() / 400.0f), laneH * 0.7f);
         }
+        if (cursorSec > 0.0 && cursorSec < current->length)
+        {
+            const float x = (float) lanes.getX() + (float) lanes.getWidth() * (float) (cursorSec / current->length);
+            g.setColour (Colours::text.withAlpha (0.8f));
+            g.drawVerticalLine ((int) x, (float) lanes.getY() - 4.0f, (float) lanes.getBottom());
+            juce::Path tri;
+            tri.addTriangle (x - 5.0f, (float) lanes.getY() - 8.0f, x + 5.0f, (float) lanes.getY() - 8.0f, x, (float) lanes.getY() - 2.0f);
+            g.fillPath (tri);
+        }
+        // song sections: a line and a name at each start
+        if (genMode && playingSong() && current->bars > 0)
+        {
+            int bar = 0;
+            g.setFont (juce::FontOptions (10.0f));
+            for (int i = 0; i < (int) song.size(); ++i)
+            {
+                const float x = (float) lanes.getX() + (float) lanes.getWidth() * (float) bar / (float) current->bars;
+                g.setColour (Colours::accent.withAlpha (0.7f));
+                g.drawVerticalLine ((int) x, (float) lanes.getY(), (float) lanes.getBottom());
+                bar += song[(size_t) i].bars;
+            }
+        }
         if (proc.groovePlayer.nowPlaying() == current.get())
         {
             const float x = (float) lanes.getX() + (float) lanes.getWidth() * (float) (proc.groovePlayer.position() / current->length);
@@ -809,9 +1201,24 @@ private:
     juce::TextButton newButton { "New variation (dice)" }, surpriseButton { "Surprise me" };
     beatgen::Settings gen;
     juce::File genFile;
-    double genBpm = 120.0;
+    double genBpm = 120.0, genHostBpm = 0.0;
+    juce::ToggleButton ownTempo { "Own tempo" };
+    juce::ComboBox eachLoop;
+    std::shared_ptr<perc::GrooveSeq> queuedSeq;
+    std::vector<beatgen::Hit> queuedHits;
+    beatgen::Settings queuedGen;
+    double queuedBpm = 120.0;
+    std::vector<beatgen::Settings> queuedSong;
+    // the song
+    static constexpr int kGenHeight = 236;
+    std::vector<beatgen::Settings> song;
+    int songSel = -1;
+    juce::ToggleButton songOn { "Play the song" };
+    juce::TextButton addSection { "+ Add to song" }, removeSection { "Remove" }, moveLeft { "<" }, moveRight { ">" }, clearSong { "Clear" };
+    juce::Rectangle<int> songRect, songHint;
+    juce::Slider tempo;
     bool genMode = false;
-    juce::Rectangle<int> genRect, genInfoRect;
+    juce::Rectangle<int> genRect;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> genLabels;
     juce::TextButton humButton { "HUMANIZE" }, humPresets { "Presets" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> humOnAttachment;
@@ -825,7 +1232,8 @@ private:
     juce::Rectangle<int> humRect;
     GrooveDragHandle dragHandle;
     juce::String savedMessage;
-    juce::ToggleButton autoPlay { "Play on click" };
+    juce::ToggleButton autoPlay { "Play on click" }, keepPlaying { "Keep playing when closed" };
+    double cursorSec = 0.0;   // where Play starts; a click in the notes picture puts it there
     juce::TextEditor filter;
     juce::ListBox list { "grooves" };
     juce::File folder;

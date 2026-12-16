@@ -139,10 +139,23 @@ public:
     perc::GroovePlayer groovePlayer;
     std::atomic<double> hostBpm { 0.0 };   // the song's tempo (0 = the host has none), for the beat generator
     // the processor keeps every sequence handed to the player until the audio thread has let go of it
-    void playGroove (std::shared_ptr<perc::GrooveSeq> seq)
+    void playGroove (std::shared_ptr<perc::GrooveSeq> seq, double fromSeconds = 0.0)
     {
         grooveKeep.push_back (seq);
-        groovePlayer.play (seq.get());
+        groovePlayer.play (seq.get(), fromSeconds);
+    }
+    // what the preview plays now (it can keep playing with the window closed; the reopened Grooves page shows it)
+    std::shared_ptr<perc::GrooveSeq> playingGroove() const
+    {
+        for (const auto& sq : grooveKeep)
+            if (sq.get() == groovePlayer.nowPlaying()) return sq;
+        return nullptr;
+    }
+    int editorPage = -1;   // the page shown when the window was closed (message thread)
+    void queueGroove (std::shared_ptr<perc::GrooveSeq> seq)   // plays from the next loop on
+    {
+        grooveKeep.push_back (seq);
+        groovePlayer.queue (seq.get());
     }
     float getPadReduction (int pad) const { return engine.padReduction[(size_t) pad].load(); }
     float getGlueReduction() const { return engine.glueReduction.load(); }
