@@ -1073,6 +1073,8 @@ class Engine
 public:
     std::array<PadParams, kNumPads> pads;
     std::array<std::atomic<int>, kNumPads> hitCounter {};
+    std::array<std::atomic<float>, kNumPads> hitVelocity {};   // the last hit's velocity, for the kit views
+    std::atomic<float> hatPedalShown { 0.0f };
     // Published by the plugin (message thread); read on the audio thread
     std::array<std::atomic<const SampleSet*>, kNumPads> sampleSets {};
     // Freeing replaced sample sets safely (message thread): each published set gets a generation number (setGen, stored
@@ -1160,6 +1162,7 @@ public:
         pv[(size_t) slot].trigger (prm, velocity, sr, seed += 0x9E3779B9u, smp, hatPedal, sampleGain, micLevelDb);
         pv[(size_t) slot].sampleGen = gen;
         slot = (slot + 1) % kVoicesPerPad;
+        hitVelocity[(size_t) p].store (velocity);
         hitCounter[(size_t) p].fetch_add (1);
     }
 

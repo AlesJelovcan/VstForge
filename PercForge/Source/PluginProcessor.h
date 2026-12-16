@@ -86,6 +86,8 @@ public:
     juce::String getPadName (int pad) const;
     void setPadName (int pad, const juce::String& name);
     int getHitCount (int pad) const { return engine.hitCounter[(size_t) pad].load(); }
+    float getHitVelocity (int pad) const { return engine.hitVelocity[(size_t) pad].load(); }
+    float getHatPedal() const { return engine.hatPedalShown.load(); }
 
     // MIDI learn: the next note received sets this pad's trigger note
     void startLearn (int pad) { learnPad.store (pad); }
