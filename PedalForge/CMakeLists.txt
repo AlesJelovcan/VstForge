@@ -42,6 +42,7 @@ target_sources(PedalForge PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
 )
+target_include_directories(PedalForge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)   # UiZoom.h, shared by all plugins
 
 # the built-in "Faces" skin: its pictures, fonts and settings are compiled into the plugin
 file(GLOB_RECURSE PEDALFORGE_SKIN_FILES CONFIGURE_DEPENDS

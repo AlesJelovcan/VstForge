@@ -239,6 +239,51 @@ int PedalTile::controlAt (const face::Face& f, juce::Point<float> p) const
 
 static juce::Rectangle<float> rectOf (const face::Box& b) { return { b.x, b.y, b.w, b.h }; }
 
+// ---- the FX Loop screen: what the hosted plugin has loaded, as a signal path
+// The processor reports the amp models and IRs found in the plugin's state, several joined by " / ".
+// Two models = two chains (TONE3000's Left / Right), each followed by its IR (or the one shared IR).
+static juce::String loopHead (const PedalForgeProcessor& proc, int slot)
+{
+    if (! proc.hasLoopPlugin (slot)) return "FX LOOP";
+    auto head = proc.getLoopPluginName (slot);
+    if (const auto preset = proc.getLoopPluginPreset (slot); preset.isNotEmpty())
+        head << juce::String::fromUTF8 ("  \xc2\xb7  ") << preset;
+    return head;
+}
+
+static std::vector<gfx::LoopChain> loopChains (const PedalForgeProcessor& proc, int slot)
+{
+    auto split = [] (const juce::String& joined)
+    {
+        juce::StringArray out;
+        auto rest = joined;
+        while (rest.isNotEmpty())
+        {
+            out.add (rest.upToFirstOccurrenceOf (" / ", false, false).trim());
+            rest = rest.fromFirstOccurrenceOf (" / ", false, false);
+        }
+        out.removeEmptyStrings();
+        return out;
+    };
+    const auto models = split (proc.getLoopModel (slot));
+    const auto irs = split (proc.getLoopIr (slot));
+
+    std::vector<gfx::LoopChain> chains;
+    const int rows = juce::jlimit (1, 2, models.size());
+    for (int i = 0; i < rows; ++i)
+    {
+        gfx::LoopChain c;
+        if (i < models.size())
+            c.push_back ({ models.size() > 1 ? (i == 0 ? "AMP L" : "AMP R") : "AMP", models[i] });
+        if (irs.size() > 0)
+            c.push_back ({ "IR", irs[juce::jmin (i, irs.size() - 1)] });
+        if (c.empty())   // nothing recognised inside: just the plugin
+            c.push_back ({ "PLUGIN", proc.getLoopPluginName (slot) });
+        chains.push_back (std::move (c));
+    }
+    return chains;
+}
+
 void PedalTile::paint (juce::Graphics& g)
 {
     float v[pedal::kNumParams];
@@ -299,9 +344,11 @@ void PedalTile::paint (juce::Graphics& g)
 
     if (! f.ledInSwitch) gfx::drawLed (g, f.ledX, f.ledY, on);
     const bool loopEmpty = type == pedal::mLoop && ! proc.hasLoopPlugin (slot);
-    const juce::String shown = type != pedal::mLoop ? displayText (type, v)
-                             : loopEmpty ? juce::String ("EMPTY") : proc.getLoopPluginName (slot).toUpperCase();
-    gfx::drawDisplay (g, rectOf (f.display), shown, on);
+    if (type == pedal::mLoop)
+        gfx::drawLoopScreen (g, rectOf (f.display), loopHead (proc, slot), loopEmpty ? std::vector<gfx::LoopChain>() : loopChains (proc, slot),
+                             "EMPTY\ndouble-click to load an amp", on, sy);
+    else
+        gfx::drawDisplay (g, rectOf (f.display), displayText (type, v), on);
 
     for (const auto& c : f.controls)
     {
@@ -390,6 +437,28 @@ void PedalTile::paint (juce::Graphics& g)
     g.fillRoundedRectangle (pill, 5.5f);
     g.setColour (st ? juce::Colours::white : juce::Colours::white.withAlpha (0.6f));
     g.drawText (st ? "ST" : "M", pill.toNearestInt(), juce::Justification::centred);
+
+    if (owner.showCpu) paintCpu (g);
+}
+
+juce::Rectangle<int> PedalTile::cpuArea() const
+{
+    const auto r = getLocalBounds().toFloat().reduced (4.0f);
+    return juce::Rectangle<float> (r.getRight() - 64.0f, r.getY() + 5.0f * currentFace().sy, 36.0f, 11.0f).toNearestInt();
+}
+
+// how much of the computer this pedal takes (an FX Loop: with its plugin), left of the ST/M sign
+void PedalTile::paintCpu (juce::Graphics& g)
+{
+    const float pc = proc.cpuLoad (slot) * 100.0f;
+    const auto area = cpuArea().toFloat();
+    const auto col = pc >= 15.0f ? juce::Colour (0xffd23c2c) : pc >= 5.0f ? juce::Colour (0xffd9902a) : juce::Colours::black.withAlpha (0.55f);
+    g.setColour (col);
+    g.fillRoundedRectangle (area, 5.5f);
+    g.setColour (juce::Colours::white.withAlpha (pc >= 5.0f ? 1.0f : 0.75f));
+    g.setFont (gfx::font (8.0f, true));
+    const auto text = pc < 0.1f ? juce::String ("<0.1%") : pc < 10.0f ? juce::String (pc, 1) + "%" : juce::String (juce::roundToInt (pc)) + "%";
+    g.drawText (text, area.toNearestInt(), juce::Justification::centred);
 }
 
 void PedalTile::resized()
@@ -407,6 +476,19 @@ void PedalTile::mouseMove (const juce::MouseEvent& e)
     if (const int i = controlAt (f, e.position); i >= 0)
         if (auto* prm = paramOf (f.controls[(size_t) i].param))
             tip = prm->getName (64) + ": " + prm->getCurrentValueAsText();
+    if (tip.isEmpty() && type == pedal::mLoop)
+    {
+        if (! proc.hasLoopPlugin (slot))
+            tip = "FX Loop: click the display to choose a plugin";
+        else
+        {
+            tip = proc.getLoopPluginName (slot);
+            if (proc.getLoopPluginPreset (slot).isNotEmpty()) tip << "\nPreset: " << proc.getLoopPluginPreset (slot);
+            if (proc.getLoopModel (slot).isNotEmpty()) tip << "\nModel: " << proc.getLoopModel (slot);
+            if (proc.getLoopIr (slot).isNotEmpty()) tip << "\nIR: " << proc.getLoopIr (slot);
+            tip << "\nClick the display (or double-click the pedal) to open it";
+        }
+    }
     setTooltip (tip);
 }
 
@@ -463,7 +545,7 @@ void PedalTile::mouseDrag (const juce::MouseEvent& e)
         owner.dragNode (slot, -1, e.getScreenPosition());
 }
 
-void PedalTile::mouseUp (const juce::MouseEvent&)
+void PedalTile::mouseUp (const juce::MouseEvent& e)
 {
     if (turning != -1)
     {
@@ -478,12 +560,21 @@ void PedalTile::mouseUp (const juce::MouseEvent&)
         owner.dropNode();
         repaint();
     }
+    else if (type == pedal::mLoop && ! e.mods.isPopupMenu() && rectOf (currentFace().display).expanded (2.0f).contains (e.position))
+    {
+        owner.openLoop (slot);   // the display names what's loaded: clicking it opens that
+    }
 }
 
-// double-click a knob on the pedal: back to its default
+// double-click a knob on the pedal: back to its default (an FX Loop elsewhere: open its plugin)
 void PedalTile::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const auto f = currentFace();
+    if (type == pedal::mLoop && controlAt (f, e.position) < 0)
+    {
+        owner.openLoop (slot);
+        return;
+    }
     if (const int i = controlAt (f, e.position); i >= 0 && f.controls[(size_t) i].kind != face::kToggle)
         if (auto* prm = paramOf (f.controls[(size_t) i].param))
         {
@@ -654,8 +745,17 @@ LibraryPanel::LibraryPanel (PedalForgeEditor& o) : owner (o)
 std::vector<LibraryPanel::Row> LibraryPanel::rows() const
 {
     std::vector<Row> out;
-    int y = 30;
-    const int head = 20, item = 22;
+    // rows shrink to fit a short window (every pedal and Split must stay reachable: the list doesn't scroll)
+    int heads = 1, items = 1;
+    for (const auto& c : pedal::kCategories)
+    {
+        ++heads;
+        for (int t : c.types) { if (t < 0) break; ++items; }
+    }
+    const int full = 30 + heads * 20 + items * 22 + (heads - 1) * 4 + 6;
+    const float k = juce::jlimit (0.6f, 1.0f, (float) getHeight() / (float) full);
+    int y = (int) (30 * k);
+    const int head = juce::roundToInt (20 * k), item = juce::roundToInt (22 * k);
     for (const auto& c : pedal::kCategories)
     {
         out.push_back ({ -1, { 8, y, getWidth() - 16, head }, c.name }); y += head;
@@ -664,7 +764,7 @@ std::vector<LibraryPanel::Row> LibraryPanel::rows() const
             if (t < 0) break;
             out.push_back ({ t, { 8, y, getWidth() - 16, item }, nullptr }); y += item;
         }
-        y += 4;
+        y += juce::roundToInt (4 * k);
     }
     out.push_back ({ -1, { 8, y, getWidth() - 16, head }, "Routing" }); y += head;
     out.push_back ({ kSplitItem, { 8, y, getWidth() - 16, item }, nullptr });
@@ -691,7 +791,7 @@ void LibraryPanel::paint (juce::Graphics& g)
         {
             g.setColour (Colours::dim);
             g.setFont (font (10.5f, true));
-            g.drawText (juce::String (r.heading).toUpperCase(), r.area.withTrimmedTop (6), juce::Justification::centredLeft);
+            g.drawText (juce::String (r.heading).toUpperCase(), r.area.withTrimmedTop (juce::jmax (0, r.area.getHeight() - 14)), juce::Justification::centredLeft);
             continue;
         }
         if (r.kind == hover)
@@ -1075,6 +1175,20 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
     skinButton.setTooltip ("Pedal skins: your own pictures printed on the pedals");
     skinButton.onClick = [this] { skinMenu(); };
     addAndMakeVisible (skinButton);
+
+    showCpu = zoom.settings().getBoolValue ("showCpu", false);
+    cpuButton.setClickingTogglesState (true);
+    cpuButton.setToggleState (showCpu, juce::dontSendNotification);
+    cpuButton.setTooltip ("Show on each pedal how much of the computer it uses (an FX Loop: with its plugin). "
+                          "Orange from 5 %, red from 15 % of one processor core.");
+    cpuButton.onClick = [this]
+    {
+        showCpu = cpuButton.getToggleState();
+        zoom.settings().setValue ("showCpu", showCpu);
+        zoom.settings().saveIfNeeded();
+        for (auto& [s, t] : tiles) t->repaint();
+    };
+    addAndMakeVisible (cpuButton);
     currentSkin.load (skins::settings()->getValue ("skin", skins::builtIn));   // first run: the built-in skin
 
     // global in / out / trails
@@ -1163,6 +1277,8 @@ PedalForgeEditor::PedalForgeEditor (PedalForgeProcessor& p)
     rebuildBoard();
     const auto slots = board::slotsIn (proc.getBoard());
     if (! slots.empty()) selectSlot (slots.back()); else selectNothing();
+    addAndMakeVisible (zoom.button);
+    zoom.start();
     startTimerHz (20);
 }
 
@@ -1643,6 +1759,15 @@ void PedalForgeEditor::updateStereo()
 
 // ---------------------------------------------------------------- FX loop
 
+void PedalForgeEditor::openLoop (int slot)
+{
+    if (proc.slotType (slot) != pedal::mLoop) return;
+    if (proc.hasLoopPlugin (slot)) { proc.showLoopWindow (slot); return; }
+    if (selSlot != slot) selectSlot (slot);
+    juce::Component::SafePointer<juce::ComboBox> picker (&loopPicker);
+    juce::MessageManager::callAsync ([picker] { if (picker != nullptr && picker->isShowing()) picker->showPopup(); });
+}
+
 void PedalForgeEditor::refreshLoopPicker()
 {
     loopFiles = proc.findLoopPlugins();
@@ -1768,11 +1893,39 @@ void PedalForgeEditor::timerCallback()
     meterR = std::max (proc.peakR(), meterR * 0.85f);
     repaint (meterArea);
 
+    if (showCpu && ++cpuTicks >= 10)
+    {
+        cpuTicks = 0;
+        for (auto& [s, t] : tiles) t->repaint (t->cpuArea());
+    }
+
+    // FX Loops: while a plugin's window is open you may pick another model in it; show it on the pedal.
+    // Every second, and once more when its window has just closed.
+    if (++loopPollTicks >= 20)
+    {
+        loopPollTicks = 0;
+        for (auto& [s, t] : tiles)
+            if (t->type == pedal::mLoop && proc.hasLoopPlugin (s))
+            {
+                const bool showing = proc.loopWindowShowing (s);
+                const bool wasShowing = loopWindowsSeen.count (s) > 0;
+                if (showing) loopWindowsSeen.insert (s); else loopWindowsSeen.erase (s);
+                if (showing || wasShowing) proc.refreshLoopContents (s);
+                // also after a snapshot or a preset changed it
+                const auto shown = proc.getLoopModel (s) + "|" + proc.getLoopIr (s) + "|" + proc.getLoopPluginPreset (s);
+                if (loopShown[s] != shown) { loopShown[s] = shown; t->repaint(); }
+            }
+    }
+
     const int type = proc.slotType (selSlot);
     if (type == pedal::mLoop)
     {
+        juce::String loaded = "Loaded: " + proc.getLoopPluginName (selSlot);
+        if (proc.getLoopPluginPreset (selSlot).isNotEmpty()) loaded << "   preset: " << proc.getLoopPluginPreset (selSlot);
+        if (proc.getLoopModel (selSlot).isNotEmpty()) loaded << "   model: " << proc.getLoopModel (selSlot);
+        if (proc.getLoopIr (selSlot).isNotEmpty()) loaded << "   IR: " << proc.getLoopIr (selSlot);
         juce::String txt = loopMessage.isNotEmpty() ? loopMessage
-                         : proc.hasLoopPlugin (selSlot) ? "Loaded: " + proc.getLoopPluginName (selSlot) + "   latency "
+                         : proc.hasLoopPlugin (selSlot) ? loaded + "   latency "
                                                           + juce::String (proc.getLoopLatency (selSlot)) + " samples (REAPER compensates it)"
                                                         : juce::String ("No plugin loaded: the loop passes your signal straight through");
         if (loopStatus.getText() != txt) loopStatus.setText (txt, juce::dontSendNotification);
@@ -1882,6 +2035,7 @@ void PedalForgeEditor::resized()
 {
     auto area = getLocalBounds().reduced (12);
     auto header = area.removeFromTop (58);
+    zoom.button.setBounds (196, 14, 76, 24);   // beside the title, so the header's other controls keep their room
 
     // right side of header: meters, trails, balance, width, output, input
     auto io = header.removeFromRight (390);
@@ -1923,6 +2077,7 @@ void PedalForgeEditor::resized()
     snapshotArea = area.removeFromTop (snapH);
     area.removeFromTop (8);
     panelArea = area;
+    cpuButton.setBounds (boardArea.getRight() - 300 - 120, boardArea.getBottom(), 110, 16);   // left of the ST/M legend
     snapshotBar.setBounds (snapshotArea);
     library.setBounds (libraryArea);
     viewport.setBounds (boardArea);

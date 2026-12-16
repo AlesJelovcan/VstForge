@@ -12,9 +12,12 @@ class HostedLoop : public pedal::LoopHost
 public:
     bool processLoop (float* L, float* R, int n) override;
     int loopLatency() override { return latency.load(); }
-    void prepare (double sampleRate, int blockSize);
+    void prepare (double sampleRate, int blockSize, bool reprepare = true);
 
     juce::SpinLock lock;
+    // Reading or writing the plugin's settings, and swapping the instance. Separate from 'lock' so the host saving
+    // the project doesn't silence the loop, and so two threads never ask one plugin for its settings at once.
+    juce::CriticalSection stateLock;
     std::unique_ptr<juce::AudioPluginInstance> instance;
     std::atomic<int> latency { 0 };
     double sr = 48000.0;
@@ -22,6 +25,8 @@ public:
     // message thread
     juce::PluginDescription desc;
     juce::String presetName;
+    juce::String model, ir;    // what the plugin has loaded (amp model, cabinet IR; several joined by " / "), "" = none found
+    juce::String plugPreset;   // the plugin's own preset name, when its state says (TONE3000)
     std::atomic<bool> loaded { false };
 private:
     juce::AudioBuffer<float> buffer;
@@ -129,6 +134,7 @@ public:
 
     // live stereo-ness (0 = mono) of the signal leaving each pedal / entering the board / at splits & merges
     float stereoOut (int slot) const   { return engine.stereoOut[slot].load(); }
+    float cpuLoad (int slot) const     { return engine.cpuLoad[slot].load(); }   // 0.01 = 1 % of a core
     float stereoIn() const             { return engine.stereoIn.load(); }
     float stereoPathA (int split) const { return engine.stereoA[split].load(); }
     float stereoPathB (int split) const { return engine.stereoB[split].load(); }
@@ -154,6 +160,7 @@ public:
     juce::String loadLoopPlugin (int slot, const juce::PluginDescription& desc, const juce::MemoryBlock* state = nullptr);
     void unloadLoopPlugin (int slot);
     void showLoopWindow (int slot);
+    bool loopWindowShowing (int slot) const { return loopWindows[(size_t) slot] != nullptr && loopWindows[(size_t) slot]->isVisible(); }
     bool hasLoopPlugin (int slot) const { return loops[(size_t) slot].loaded.load(); }
     juce::String getLoopPluginName (int slot) const { return loops[(size_t) slot].desc.name; }
     int getLoopLatency (int slot) const { return loops[(size_t) slot].latency.load(); }
@@ -165,6 +172,12 @@ public:
     void deleteLoopSnapshot (int slot, const juce::String& name);
     juce::File loopPresetFolder (int slot) const;
     juce::String getLoopPresetName (int slot) const { return loops[(size_t) slot].presetName; }
+    // What the loop's plugin has loaded, for the pedal's display: the model / IR file names its state mentions
+    // (NAM-style amp plugins such as TONE3000 store them), else the preset or program name.
+    juce::String getLoopModel (int slot) const { return loops[(size_t) slot].model; }
+    juce::String getLoopIr (int slot) const { return loops[(size_t) slot].ir; }
+    juce::String getLoopPluginPreset (int slot) const { return loops[(size_t) slot].plugPreset; }
+    bool refreshLoopContents (int slot);   // true when what it shows changed
 
     // ---- tuner (message thread). The "tuner" parameter switches it on (and mutes, if set to); while the tuner
     // view is open the engine records a decimated copy of the input for the analysis.
@@ -177,7 +190,7 @@ public:
     void setTunerSetting (const juce::Identifier& id, const juce::var& v);
 
     // ---- snapshots (message thread). 8 footswitches; each remembers how the pedals on this board are set:
-    // on/off, every knob, the splits and the output level (not the board layout, not the FX Loop plugin).
+    // on/off, every knob, the splits, the output level and the state of each FX Loop's plugin (not the board layout, not which plugin).
     // Selected by click, keys 1-8, MIDI (Program Change 1-8 or a learned CC / note) or the "snapshot" parameter.
     int activeSnapshot() const { return activeSnap; }
     void selectSnapshot (int index);         // keeps the active one's tweaks (if set to), then recalls this one
@@ -222,6 +235,7 @@ private:
     std::array<std::unique_ptr<LoopWindow>, pedal::kMaxSlots> loopWindows;
     juce::AudioPluginFormatManager pluginFormats;
     std::atomic<int> reportedLatency { 0 };
+    std::atomic<int> loopLoadGen { 0 };   // the latest state the FX loops should load (setStateInformation)
     JUCE_DECLARE_WEAK_REFERENCEABLE (PedalForgeProcessor)
 
     pedal::Engine engine;

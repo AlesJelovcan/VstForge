@@ -131,6 +131,9 @@ value), knobs that do nothing in the current mode are greyed, the little display
 (e.g. TAPE 1/8., PLATE, CRY BABY, E min 3+5), the Wah shows its treadle position, the LED and footswitch show
 on/off, and patch cables run between the pedals in chain order.
 
+**Show CPU use** (under the board) puts a small reading on each pedal: how much of one processor core it takes
+(an FX Loop includes the plugin inside it). Orange from 5 %, red from 15 %. The choice is remembered.
+
 ## Dimmed controls
 A control that has no effect in the current setting is dimmed and locked, and hovering it tells you why
 (for example Delay Time while Sync is on, Spread in plain Stereo mode, Pre-delay on the Spring reverb,
@@ -143,7 +146,13 @@ no splitting the chain across tracks or instances.
 
 1. Click the LOOP pedal and pick your plugin from the list (VST3 plugins in `~/.vst3`, `/usr/lib/vst3`,
    `/usr/local/lib/vst3`; on Windows `C:\Program Files\Common Files\VST3`), or **Browse for a .vst3...**.
-   Its window opens; **Open plugin** brings it back later.
+   Its window opens. To bring it back later, click the pedal's display (or double-click the pedal), or use **Open plugin**.
+   The pedal is double-wide: its screen shows the plugin and its preset, and the signal path inside it as blocks,
+   IN -> AMP -> IR -> OUT, with the names of the loaded amp model and IR (two amp models, as in TONE3000's
+   Left / Right chains, are two rows). This works for plugins that keep their files in their settings, as NAM-style
+   amps such as TONE3000 do; for others the screen shows the plugin's name.
+   **Use the VST3 version of PedalForge for the FX Loop.** In the LV2 version, closing a project with a JUCE-made
+   plugin (such as TONE3000) in the loop can hang REAPER: the two plugins wait for each other on different threads.
 2. Drag LOOP to where you want the amp: e.g. Gate, Wah, Vibe, Phaser, **LOOP**, Chorus, Delay, Reverb.
 3. **Send** / **Return**: level into and out of the plugin. **Mix**: 100% = normal; lower blends the clean signal back in
    (it's delayed to stay in time with the plugin, so there's no phasing). **Flip Phase** inverts the plugin's output.
@@ -157,6 +166,9 @@ no splitting the chain across tracks or instances.
    on or off, so nothing shifts when you stomp it.
 
 The loop footswitch bypasses the amp (handy for a clean tone); with nothing loaded the loop just passes your signal.
+
+The 8 snapshots remember the loop plugin's settings too (model, IR and knobs), so one snapshot can be a clean amp
+and the next a high-gain one. A snapshot stored before the plugin was loaded leaves it as it is.
 
 ## Chaining
 - **Inside one PedalForge:** drag pedals left and right on the board (or use < Move / Move >) to reorder,

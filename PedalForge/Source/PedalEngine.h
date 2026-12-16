@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -1948,7 +1949,7 @@ public:
                 if (tracker.voiced && tracker.period > 8.0f)
                     voicePeriod = tracker.period;   // kept through short unvoiced bits (consonants) of a phrase
                 if (tracker.voiced && tracker.period > 8.0f)
-                    grain = tracker.period * std::max (2.0f, std::round (0.035f * (float) sr / tracker.period));
+                    grain = tracker.period * 2.0f * std::max (1.0f, std::round (0.0175f * (float) sr / tracker.period));   // even: taps in phase
                 if (tracker.changed)
                 {
                     tracker.changed = false;
@@ -2602,17 +2603,15 @@ public:
         const int range = 1 + (int) std::lround (c.p[pArRange]);
         const double sb = rateBeats ((int) std::lround (c.p[pArRate]));
         const float gate = c.p[pArGate], glide = c.p[pArGlide], dry = c.p[pArDry], wet = c.p[pArLevel];
-        const bool inKey = chord >= 8;
         const double inc = c.bpm / 60.0 / sr, beat0 = clock.start (c);
         const float stepSamples = (float) (sb / inc);
         const float glideCoef = glide > 0.001f ? timeCoef (std::max (1.0f, glide * stepSamples / (float) sr * 1000.0f * 0.4f), sr) : 1.0f;
         const float att = timeCoef (3.0f, sr), rel = timeCoef (15.0f, sr);
-        const float grain = (float) (0.045 * sr);
         buildNotes (chord, range, (int) std::lround (c.p[pArKey]), (int) std::lround (c.p[pArScale]));
         for (int i = 0; i < n; ++i)
         {
             const float mid = 0.5f * (L[i] + R[i]);
-            if (inKey) tracker.push (mid);
+            tracker.push (mid);
             int step; float frac;
             stepAt (beat0 + inc * i, sb, 0.0f, step, frac);
             if (step != lastStep)
@@ -2624,6 +2623,11 @@ public:
             ratioLog += (targetLog - ratioLog) * glideCoef;
             const float target = frac < gate ? 1.0f : 0.0f;
             env += (target - env) * (target > env ? att : rel);
+            // grains of an even number of the played note's periods (about 45 ms): the two taps then meet in phase.
+            // A fixed size put two copies a non-musical 22 ms apart: a comb filter, heard as a metallic ring.
+            const float per = tracker.period;
+            const float grain = per > 8.0f ? per * 2.0f * std::max (1.0f, std::round (0.0225f * (float) sr / per))
+                                           : (float) (0.045 * sr);
             shift.push (mid);
             const float y = shift.read (std::exp2 (ratioLog), grain) * env * wet;
             L[i] = L[i] * dry + y;
@@ -2857,6 +2861,9 @@ public:
     std::atomic<float> stereoOut[kMaxSlots] {};                                   // leaving each pedal
     std::atomic<float> stereoIn { 0 };                                            // entering the board
     std::atomic<float> stereoA[kMaxSplits] {}, stereoB[kMaxSplits] {}, stereoMerge[kMaxSplits] {};
+    // share of the real-time budget each pedal uses (0.01 = 1 % of one core), smoothed over about a second.
+    // An FX Loop counts the plugin it hosts.
+    std::atomic<float> cpuLoad[kMaxSlots] {};
 
     // ---- key learning (call start/stop from the UI; poll state/result)
     void startLearn() { learnState.store (1); learnProgress.store (0); learnCmd.store (1); }
@@ -3016,7 +3023,13 @@ private:
                     if (u == nullptr) continue;
                     if (slotMode) slotToParams (u->type, slotVals[op.id], u->p);
                     else std::copy (params, params + kNumParams, u->p);
+                    const auto t0 = std::chrono::steady_clock::now();
                     processUnit (*u, bl, br, n, ctx);
+                    const double took = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+                    const float load = (float) (took * sr / n);
+                    const float k = std::min (1.0f, (float) n / (float) sr * 3.0f);   // ~0.3 s smoothing
+                    cpuLoad[op.id].store (cpuLoad[op.id].load (std::memory_order_relaxed) * (1.0f - k) + load * k,
+                                          std::memory_order_relaxed);
                     lat[op.buf] += u->latency();
                     measure (stereoOut[op.id], stereoAcc[op.id], bl, br, n);
                 }

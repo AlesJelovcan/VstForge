@@ -112,6 +112,7 @@ inline int columnsFor (float w, float sy) { return std::max (1, (int) ((w - 14.0
 inline float widthUnits (int type)
 {
     if (type == pedal::mPedalWah) return 1.5f;   // the treadle takes the left side
+    if (type == pedal::mLoop) return 2.0f;       // room for the signal-path screen
     const int extras = (int) controlsOf (type).size() - mainCount (type);
     for (float u : { 1.0f, 1.5f, 2.0f })
     {
@@ -161,6 +162,7 @@ inline Face layout (int type, float w, float h, Switch sw)
     const float sy = h / kDesignH;
     f.sy = sy;
     f.display = { 9.0f, 20.0f * sy, w - 18.0f, 14.0f * sy };
+    if (type == pedal::mLoop) f.display = { 12.0f, 14.0f * sy, w - 24.0f, 96.0f * sy };   // the signal-path screen
 
     const auto ctl = controlsOf (type);
     const int nMain = mainCount (type);

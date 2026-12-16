@@ -164,11 +164,19 @@ PedalForgeProcessor::~PedalForgeProcessor()
     stopTimer();
     cancelPendingUpdate();
     for (auto& w : loopWindows) w.reset();   // the hosted plugins' windows must go before the plugins themselves
+    ++loopLoadGen;   // a state load still waiting on the message thread must not run now
     for (int s = 0; s < pedal::kMaxSlots; ++s)
     {
         engine.setLoopHost (s, nullptr);
-        const juce::SpinLock::ScopedLockType sl (loops[(size_t) s].lock);
-        loops[(size_t) s].instance.reset();
+        std::unique_ptr<juce::AudioPluginInstance> old;
+        {
+            const juce::ScopedLock stl (loops[(size_t) s].stateLock);
+            const juce::SpinLock::ScopedLockType sl (loops[(size_t) s].lock);
+            std::swap (old, loops[(size_t) s].instance);
+        }
+        // destroyed outside the locks: an amp plugin's shutdown can take a while (threads, model memory), and
+        // anything that needed a loop's lock meanwhile would spin forever
+        if (old != nullptr) old->releaseResources();
     }
 }
 
@@ -256,7 +264,7 @@ int PedalForgeProcessor::duplicatePedal (int slot)
     {
         juce::MemoryBlock state;
         {
-            const juce::SpinLock::ScopedLockType sl (loops[(size_t) slot].lock);
+            const juce::ScopedLock sl (loops[(size_t) slot].stateLock);
             if (loops[(size_t) slot].instance != nullptr) loops[(size_t) slot].instance->getStateInformation (state);
         }
         loadLoopPlugin (s, loops[(size_t) slot].desc, &state);
@@ -380,11 +388,11 @@ void PedalForgeProcessor::defaultBoard()
 
 // ------------------------------------------------------------------ FX loop hosting
 
-void HostedLoop::prepare (double sampleRate, int blockSize)
+void HostedLoop::prepare (double sampleRate, int blockSize, bool reprepare)
 {
     sr = sampleRate; block = juce::jmax (32, blockSize);
     const juce::SpinLock::ScopedLockType sl (lock);   // the audio thread uses 'buffer' under this lock too
-    if (instance != nullptr)
+    if (instance != nullptr && reprepare)
     {
         instance->releaseResources();
         instance->prepareToPlay (sr, block);
@@ -469,7 +477,10 @@ juce::String PedalForgeProcessor::loadLoopPlugin (int slot, const juce::PluginDe
     juce::String error;
     const double sr = getSampleRate() > 0 ? getSampleRate() : 48000.0;
     const int bs = juce::jmax (32, getBlockSize() > 0 ? getBlockSize() : 512);
+    // timings go to REAPER's terminal / the system log, to find out what makes opening a project slow
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
     auto inst = pluginFormats.createPluginInstance (desc, sr, bs, error);
+    const auto t1 = juce::Time::getMillisecondCounterHiRes();
     if (inst == nullptr)
         return error.isNotEmpty() ? error : juce::String ("Couldn't load ") + desc.name;
 
@@ -480,20 +491,28 @@ juce::String PedalForgeProcessor::loadLoopPlugin (int slot, const juce::PluginDe
     if (inst->getBusCount (true) == 1 && inst->getBusCount (false) == 1 && inst->checkBusesLayoutSupported (stereo))
         inst->setBusesLayout (stereo);
     inst->prepareToPlay (sr, bs);
+    const auto t2 = juce::Time::getMillisecondCounterHiRes();
     if (state != nullptr && state->getSize() > 0)
         inst->setStateInformation (state->getData(), (int) state->getSize());
+    const auto t3 = juce::Time::getMillisecondCounterHiRes();
+    juce::Logger::outputDebugString ("[PedalForge] FX Loop P" + juce::String (slot + 1) + ": " + desc.name
+        + " created in " + juce::String (juce::roundToInt (t1 - t0)) + " ms, prepared in " + juce::String (juce::roundToInt (t2 - t1))
+        + " ms, settings (" + juce::String ((int) (state != nullptr ? state->getSize() / 1024 : 0)) + " KB) restored in "
+        + juce::String (juce::roundToInt (t3 - t2)) + " ms");
 
     loopWindows[(size_t) slot].reset();
     {
+        const juce::ScopedLock stl (lp.stateLock);
         const juce::SpinLock::ScopedLockType sl (lp.lock);
         std::swap (lp.instance, inst);
         lp.latency.store (lp.instance->getLatencySamples());
     }
-    lp.prepare (sr, bs);
+    lp.prepare (sr, bs, false);   // already prepared above: amp plugins may reload their model on every prepare
     if (inst != nullptr) inst->releaseResources();      // the previous plugin, freed at the end of this scope
     lp.desc = desc;
     lp.presetName = {};
     lp.loaded.store (true);
+    refreshLoopContents (slot);
     handleAsyncUpdate();
     return {};
 }
@@ -505,13 +524,16 @@ void PedalForgeProcessor::unloadLoopPlugin (int slot)
     loopWindows[(size_t) slot].reset();
     std::unique_ptr<juce::AudioPluginInstance> old;
     {
+        const juce::ScopedLock stl (lp.stateLock);
         const juce::SpinLock::ScopedLockType sl (lp.lock);
         std::swap (old, lp.instance);
         lp.latency.store (0);
     }
+    if (old != nullptr) old->releaseResources();   // destroyed at the end of this function, outside the locks
     lp.loaded.store (false);
     lp.desc = {};
     lp.presetName = {};
+    lp.model = lp.ir = lp.plugPreset = {};
     handleAsyncUpdate();
 }
 
@@ -572,7 +594,10 @@ juce::String PedalForgeProcessor::saveLoopSnapshot (int slot, const juce::String
     const auto clean = juce::File::createLegalFileName (name.trim());
     if (clean.isEmpty()) return "Give the preset a name";
     juce::MemoryBlock mb;
-    p->getStateInformation (mb);
+    {
+        const juce::ScopedLock sl (loops[(size_t) slot].stateLock);
+        p->getStateInformation (mb);
+    }
     auto dir = loopPresetFolder (slot);
     if (! dir.createDirectory()) return "Couldn't create " + dir.getFullPathName();
     if (! dir.getChildFile (clean + ".pfloop").replaceWithData (mb.getData(), mb.getSize()))
@@ -588,7 +613,10 @@ juce::String PedalForgeProcessor::loadLoopSnapshot (int slot, const juce::String
     juce::MemoryBlock mb;
     if (! loopPresetFolder (slot).getChildFile (name + ".pfloop").loadFileAsData (mb) || mb.getSize() == 0)
         return "Couldn't read the preset " + name;
-    p->setStateInformation (mb.getData(), (int) mb.getSize());
+    {
+        const juce::ScopedLock sl (loops[(size_t) slot].stateLock);
+        p->setStateInformation (mb.getData(), (int) mb.getSize());
+    }
     loops[(size_t) slot].presetName = name;
     afterLoopStateChange (slot);
     return {};
@@ -600,8 +628,145 @@ void PedalForgeProcessor::deleteLoopSnapshot (int slot, const juce::String& name
     if (loops[(size_t) slot].presetName == name) loops[(size_t) slot].presetName = {};
 }
 
+// File names a plugin's saved state mentions, by kind. JUCE wraps a VST3's state in XML with the plugin's own
+// bytes base64-encoded inside, so those are decoded and searched too. NAM-style amp plugins keep the model and
+// IR paths there in plain text; plugins that embed the model itself simply give no names.
+// TONE3000 stores its settings as a JUCE ValueTree: "activePresetName" plus, for every amp and IR block, a "toneJson"
+// with the tone's title as shown on tone3000.com (its file names are download ids like "fzov2rop61e.wav").
+// Several titles are joined with " / " (it can run two chains).
+static bool tone3000Names (const juce::MemoryBlock& b, juce::String& model, juce::String& ir, juce::String& preset)
+{
+    const std::string_view all (static_cast<const char*> (b.getData()), b.getSize());
+    // a string property's value right after "name\0": size bytes count + size (little-endian), type 5, text, 0
+    auto stringAfter = [&all] (size_t pos) -> juce::String
+    {
+        if (pos >= all.size()) return {};
+        const int nb = (unsigned char) all[pos];
+        if (nb < 1 || nb > 4 || pos + 1 + (size_t) nb >= all.size()) return {};
+        size_t size = 0;
+        for (int k = 0; k < nb; ++k) size |= (size_t) (unsigned char) all[pos + 1 + (size_t) k] << (8 * k);
+        const size_t start = pos + 1 + (size_t) nb;
+        if (size < 2 || start + size > all.size() || all[start] != 5) return {};
+        const char* text = all.data() + start + 1;
+        const size_t len = size - 2;   // without the type byte and the closing 0
+        return juce::CharPointer_UTF8::isValidString (text, (int) len) ? juce::String::fromUTF8 (text, (int) len) : juce::String();
+    };
+    static constexpr std::string_view presetKey ("activePresetName\0", 17), toneKey ("toneJson\0", 9);
+    const auto at = all.find (presetKey);
+    bool found = at != std::string_view::npos;
+    if (found) preset = stringAfter (at + presetKey.size()).trim();
+    juce::StringArray models, irs;
+    for (size_t pos = all.find (toneKey); pos != std::string_view::npos; pos = all.find (toneKey, pos + 1))
+    {
+        found = true;
+        const auto json = juce::JSON::parse (stringAfter (pos + toneKey.size()));
+        const auto title = json["title"].toString().trim();
+        if (title.isEmpty()) continue;
+        const auto url = json["models"][0]["model_url"].toString().toLowerCase();
+        const auto gear = json["gear"].toString();
+        const bool isIr = url.endsWith (".wav") || url.endsWith (".aif") || url.endsWith (".aiff") || url.endsWith (".flac")
+                       || (url.isEmpty() && (gear == "space" || gear == "ir" || gear == "cab"));
+        (isIr ? irs : models).addIfNotAlreadyThere (title);
+    }
+    model = models.joinIntoString (" / ");
+    ir = irs.joinIntoString (" / ");
+    return found;
+}
+
+static void fileNamesInState (const juce::MemoryBlock& state, juce::String& model, juce::String& ir, juce::String& preset)
+{
+    juce::Array<juce::MemoryBlock> blobs;
+    blobs.add (state);
+    if (auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize()))
+        for (auto* c : xml->getChildIterator())
+        {
+            juce::MemoryBlock d;
+            if (d.fromBase64Encoding (c->getAllSubText().trim()) && d.getSize() > 0) blobs.add (d);
+        }
+    for (const auto& b : blobs)
+        if (tone3000Names (b, model, ir, preset)) return;
+    static const char* const modelExt[] = { ".nam", ".aidax", ".tone3000", ".json", ".nnp" };
+    static const char* const irExt[] = { ".wav", ".aif", ".aiff", ".flac" };
+    // Works on the raw bytes: the state can be megabytes of text (an embedded model), and indexing a juce::String
+    // walks it from the start every time, which took a minute here.
+    auto lower = [] (char ch) { return (ch >= 'A' && ch <= 'Z') ? (char) (ch + 32) : ch; };
+    auto nameBefore = [] (const char* bytes, size_t runStart, size_t at) -> juce::String
+    {
+        size_t start = at;   // back to the start of the path: a quote, tag or separator ends it (paths are short)
+        while (start > runStart && at - start < 400 && std::strchr ("\"'<>=|\t", bytes[start - 1]) == nullptr) --start;
+        size_t nameStart = start;   // just the file name, without its folders
+        for (size_t k = start; k < at; ++k)
+            if (bytes[k] == '/' || bytes[k] == '\\') nameStart = k + 1;
+        if (at <= nameStart || at - nameStart >= 120 || ! juce::CharPointer_UTF8::isValidString (bytes + nameStart, (int) (at - nameStart)))
+            return {};
+        return juce::URL::removeEscapeChars (juce::String::fromUTF8 (bytes + nameStart, (int) (at - nameStart))).trim();
+    };
+    auto findIn = [&] (const char* bytes, size_t i, size_t j, const char* ext) -> juce::String
+    {
+        const size_t len = std::strlen (ext);
+        for (size_t k = i + 1; k + len <= j; ++k)
+        {
+            if (lower (bytes[k]) != ext[0]) continue;
+            size_t m = 1;
+            while (m < len && lower (bytes[k + m]) == ext[m]) ++m;
+            if (m < len) continue;
+            if (k + len < j && std::isalnum ((unsigned char) bytes[k + len])) continue;   // ".jsonx", ".wave..."
+            auto name = nameBefore (bytes, i, k);
+            if (name.isNotEmpty()) return name;
+        }
+        return {};
+    };
+    for (const auto& b : blobs)
+    {
+        const auto* bytes = static_cast<const char*> (b.getData());
+        const size_t n = b.getSize();
+        size_t i = 0;
+        while (i < n && (model.isEmpty() || ir.isEmpty()))
+        {
+            // a run of printable text (UTF-8 bytes count as printable: file names may be in any language)
+            size_t j = i;
+            while (j < n && ((unsigned char) bytes[j] >= 0x20 && bytes[j] != 0x7f)) ++j;
+            if (j - i >= 5)
+            {
+                for (auto* e : modelExt)
+                    if (model.isEmpty()) model = findIn (bytes, i, j, e);
+                for (auto* e : irExt)
+                    if (ir.isEmpty()) ir = findIn (bytes, i, j, e);
+            }
+            i = j + 1;
+        }
+    }
+}
+
+bool PedalForgeProcessor::refreshLoopContents (int slot)
+{
+    if (! juce::isPositiveAndBelow (slot, pedal::kMaxSlots)) return false;
+    auto& lp = loops[(size_t) slot];
+    juce::String model, ir, preset;
+    if (auto* p = lp.instance.get())
+    {
+        juce::MemoryBlock mb;
+        {
+            const juce::ScopedLock sl (lp.stateLock);
+            p->getStateInformation (mb);
+        }
+        fileNamesInState (mb, model, ir, preset);
+        if (model.isEmpty() && ir.isEmpty())   // nothing named in the state: the preset or the plugin's program
+        {
+            model = lp.presetName;
+            if (model.isEmpty() && p->getNumPrograms() > 1) model = p->getProgramName (p->getCurrentProgram()).trim();
+        }
+    }
+    if (model == lp.model && ir == lp.ir && preset == lp.plugPreset) return false;
+    lp.plugPreset = preset;
+    lp.model = model;
+    lp.ir = ir;
+    return true;
+}
+
 void PedalForgeProcessor::afterLoopStateChange (int slot)
 {
+    refreshLoopContents (slot);
     if (auto* p = loops[(size_t) slot].instance.get())
         loops[(size_t) slot].latency.store (p->getLatencySamples());
     handleAsyncUpdate();
@@ -779,6 +944,7 @@ int PedalForgeProcessor::harmonySemis (int slot, int voice) const
 // Stored in the session: SNAPSHOTS (active, remember, pc) with one SNAP per footswitch (name, midi, stored) holding
 // VALUES: the normalised value of every parameter it sets, and "t<slot>" = the pedal type it was stored for.
 // A pedal whose type differs from the stored one (the slot got reused) is left alone on recall.
+// FX Loops add "L<slot>" (the plugin's state, base64), "Lid<slot>" (which plugin) and "Lp<slot>" (its preset name).
 
 juce::ValueTree PedalForgeProcessor::snapshotsTree()
 {
@@ -851,6 +1017,18 @@ void PedalForgeProcessor::storeSnapshot (int index)
         v.setProperty ("t" + juce::String (s), slotType (s), nullptr);
         for (int k = -1; k < pedal::kSlotKnobs; ++k)
             v.setProperty (slotParamId (s, k), slotParams[(size_t) (s * (1 + pedal::kSlotKnobs) + k + 1)]->getValue(), nullptr);
+        // an FX Loop: the whole state of its plugin too (for TONE3000: the model, IR and its knobs)
+        if (auto* p = loops[(size_t) s].instance.get(); p != nullptr && slotType (s) == pedal::mLoop)
+        {
+            juce::MemoryBlock mb;
+            {
+                const juce::ScopedLock sl (loops[(size_t) s].stateLock);
+                p->getStateInformation (mb);
+            }
+            v.setProperty ("L" + juce::String (s), mb.toBase64Encoding(), nullptr);
+            v.setProperty ("Lid" + juce::String (s), loops[(size_t) s].desc.createIdentifierString(), nullptr);
+            v.setProperty ("Lp" + juce::String (s), loops[(size_t) s].presetName, nullptr);
+        }
     }
     for (int j : board::splitsIn (c))
         for (int k = 0; k < pedal::kSplitParams; ++k)
@@ -879,6 +1057,28 @@ void PedalForgeProcessor::recallSnapshot (int index)
     for (int s : board::slotsIn (c))
         if (slotType (s) >= 0 && (int) v.getProperty ("t" + juce::String (s), -1) == slotType (s))
             for (int k = -1; k < pedal::kSlotKnobs; ++k) set (slotParamId (s, k));
+    // FX Loop plugins: only when it is the same plugin as when stored, and only if its state differs (reloading
+    // an amp model that is already there would just cost a hiccup). Like amp presets, without the audio lock.
+    for (int s : board::slotsIn (c))
+    {
+        auto* p = loops[(size_t) s].instance.get();
+        const auto key = "L" + juce::String (s);
+        if (p == nullptr || slotType (s) != pedal::mLoop || ! v.hasProperty (key)
+            || v.getProperty ("Lid" + juce::String (s)).toString() != loops[(size_t) s].desc.createIdentifierString())
+            continue;
+        juce::MemoryBlock stored, now;
+        if (! stored.fromBase64Encoding (v.getProperty (key).toString()) || stored.getSize() == 0) continue;
+        {
+            const juce::ScopedLock sl (loops[(size_t) s].stateLock);
+            p->getStateInformation (now);
+            if (now != stored) p->setStateInformation (stored.getData(), (int) stored.getSize());
+        }
+        if (now != stored)
+        {
+            loops[(size_t) s].presetName = v.getProperty ("Lp" + juce::String (s)).toString();
+            afterLoopStateChange (s);
+        }
+    }
     for (int j : board::splitsIn (c))
         for (int k = 0; k < pedal::kSplitParams; ++k) set (splitParamId (j, k));
     set ("outGain");
@@ -1071,7 +1271,7 @@ void PedalForgeProcessor::getStateInformation (juce::MemoryBlock& destData)
         if (! lp.loaded.load()) continue;
         juce::MemoryBlock plugState;
         {
-            const juce::SpinLock::ScopedLockType sl (lp.lock);
+            const juce::ScopedLock sl (lp.stateLock);   // not the audio lock: saving mustn't silence the loop
             if (lp.instance != nullptr) lp.instance->getStateInformation (plugState);
         }
         juce::ValueTree loop ("LOOP");
@@ -1191,22 +1391,56 @@ void PedalForgeProcessor::setStateInformation (const void* data, int sizeInBytes
 
     // the plugins in the FX loops, with their settings (plugins must be created on the UI thread)
     juce::WeakReference<PedalForgeProcessor> self (this);
-    auto doLoad = [self, loopStates, oldLoopSlot]
+    // Hosts may send the state several times while opening a project: only the last one counts. A loop that already
+    // holds the same plugin keeps it and only gets its settings back (if they differ): creating an amp plugin again
+    // means loading its model and IR again, which can take many seconds.
+    const int gen = ++loopLoadGen;
+    auto doLoad = [self, loopStates, oldLoopSlot, gen]
     {
-        if (self == nullptr) return;
-        for (int s = 0; s < pedal::kMaxSlots; ++s)
-            if (self->hasLoopPlugin (s)) self->unloadLoopPlugin (s);
+        if (self == nullptr || self->loopLoadGen.load() != gen) return;
+        std::array<const juce::ValueTree*, pedal::kMaxSlots> wanted {};
         for (const auto& loop : loopStates)
         {
             const int slot = loop.hasProperty ("slot") ? (int) loop.getProperty ("slot") : oldLoopSlot;
-            if (self->slotType (slot) != pedal::mLoop) continue;
+            if (juce::isPositiveAndBelow (slot, pedal::kMaxSlots) && self->slotType (slot) == pedal::mLoop)
+                wanted[(size_t) slot] = &loop;
+        }
+        for (int s = 0; s < pedal::kMaxSlots; ++s)
+        {
+            auto& lp = self->loops[(size_t) s];
+            const auto* loop = wanted[(size_t) s];
             juce::PluginDescription desc;
-            if (auto dxml = juce::parseXML (loop.getProperty ("desc").toString()))
-                desc.loadFromXml (*dxml);
+            if (loop != nullptr)
+                if (auto dxml = juce::parseXML (loop->getProperty ("desc").toString()))
+                    desc.loadFromXml (*dxml);
+            if (loop == nullptr || desc.fileOrIdentifier.isEmpty())
+            {
+                if (self->hasLoopPlugin (s)) self->unloadLoopPlugin (s);
+                continue;
+            }
             juce::MemoryBlock plugState;
-            plugState.fromBase64Encoding (loop.getProperty ("state").toString());
-            if (desc.fileOrIdentifier.isNotEmpty() && self->loadLoopPlugin (slot, desc, &plugState).isEmpty())
-                self->loops[(size_t) slot].presetName = loop.getProperty ("preset").toString();
+            plugState.fromBase64Encoding (loop->getProperty ("state").toString());
+            if (self->hasLoopPlugin (s) && lp.instance != nullptr
+                && lp.desc.createIdentifierString() == desc.createIdentifierString())
+            {
+                bool changed = false;
+                {
+                    const juce::ScopedLock sl (lp.stateLock);
+                    juce::MemoryBlock now;
+                    lp.instance->getStateInformation (now);
+                    if (plugState.getSize() > 0 && now != plugState)
+                    {
+                        lp.instance->setStateInformation (plugState.getData(), (int) plugState.getSize());
+                        changed = true;
+                    }
+                }
+                lp.presetName = loop->getProperty ("preset").toString();
+                if (changed) self->afterLoopStateChange (s);
+                continue;
+            }
+            if (self->hasLoopPlugin (s)) self->unloadLoopPlugin (s);
+            if (self->loadLoopPlugin (s, desc, &plugState).isEmpty())
+                lp.presetName = loop->getProperty ("preset").toString();
         }
     };
     if (juce::MessageManager::getInstance()->isThisTheMessageThread()) doLoad();

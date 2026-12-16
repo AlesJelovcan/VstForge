@@ -94,6 +94,93 @@ inline void drawDisplay (Graphics& g, Rectangle<float> r, const juce::String& te
     g.drawFittedText (text, r.toNearestInt().reduced (2, 0), juce::Justification::centred, 1, 0.8f);
 }
 
+// The FX Loop's screen: the hosted plugin's signal path as blocks, IN -> AMP -> IR -> OUT, one row per chain.
+struct LoopBlock { juce::String kind, name; };
+using LoopChain = std::vector<LoopBlock>;
+
+inline void drawLoopScreen (Graphics& g, Rectangle<float> r, const juce::String& head,
+                            const std::vector<LoopChain>& chains, const juce::String& emptyText, bool on, float sy)
+{
+    const Colour amber = on ? Colour (0xffffbf5a) : Colour (0xff6a5230);
+    g.setColour (Colour (0xff0b0d10));
+    g.fillRoundedRectangle (r, 4.0f * sy);
+    g.setColour (Colours::white.withAlpha (0.12f));
+    g.drawRoundedRectangle (r, 4.0f * sy, 1.0f);
+    g.setColour (amber.withAlpha (0.035f));   // faint lines, like a backlit LCD
+    for (float y = r.getY() + 2.0f; y < r.getBottom() - 2.0f; y += 2.0f * sy)
+        g.drawHorizontalLine ((int) y, r.getX() + 2.0f, r.getRight() - 2.0f);
+
+    auto in = r.reduced (6.0f * sy, 4.0f * sy);
+    g.setFont (font (8.0f * sy, true, true));
+    g.setColour (amber);
+    g.drawFittedText (head, in.removeFromTop (10.0f * sy).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+    in.removeFromTop (3.0f * sy);
+    if (chains.empty())
+    {
+        g.setColour (amber.withAlpha (0.5f));
+        g.setFont (font (9.0f * sy, true, true));
+        g.drawFittedText (emptyText, in.toNearestInt(), juce::Justification::centred, 2, 0.8f);
+        return;
+    }
+
+    auto arrow = [&] (float x0, float x1, float y)
+    {
+        g.setColour (amber.withAlpha (0.8f));
+        g.drawLine (x0, y, x1 - 3.0f * sy, y, 1.0f);
+        Path p;
+        p.addTriangle (x1, y, x1 - 4.0f * sy, y - 2.5f * sy, x1 - 4.0f * sy, y + 2.5f * sy);
+        g.fillPath (p);
+    };
+    const float lab = 14.0f * sy;
+    g.setFont (font (7.0f * sy, true, true));
+    g.setColour (amber.withAlpha (0.7f));
+    g.drawText ("IN", Rectangle<float> (in.getX(), in.getCentreY() - 5.0f * sy, lab, 10.0f * sy), juce::Justification::centredLeft);
+    g.drawText ("OUT", Rectangle<float> (in.getRight() - lab - 4.0f * sy, in.getCentreY() - 5.0f * sy, lab + 4.0f * sy, 10.0f * sy),
+                juce::Justification::centredRight);
+    const float inX = in.getX() + lab - 2.0f * sy, outX = in.getRight() - lab - 4.0f * sy;
+    const auto lane = in.withTrimmedLeft (lab + 2.0f * sy).withTrimmedRight (lab + 6.0f * sy);
+    const float rowH = lane.getHeight() / (float) chains.size();
+    const float gap = 9.0f * sy;
+    for (size_t c = 0; c < chains.size(); ++c)
+    {
+        const auto row = lane.withHeight (rowH).translated (0.0f, rowH * (float) c).reduced (0.0f, 2.0f * sy);
+        const auto& ch = chains[c];
+        if (ch.empty()) continue;
+        const float bw = (row.getWidth() - gap * (float) (ch.size() + 1)) / (float) ch.size();
+        float x = row.getX();
+        if (chains.size() > 1)
+        {
+            // split after IN, join before OUT
+            g.setColour (amber.withAlpha (0.8f));
+            g.drawLine (inX, in.getCentreY(), row.getX(), row.getCentreY(), 1.0f);
+            g.drawLine (row.getRight(), row.getCentreY(), outX, in.getCentreY(), 1.0f);
+        }
+        else
+            arrow (inX, x + gap, row.getCentreY());
+        x += gap;
+        for (size_t i = 0; i < ch.size(); ++i)
+        {
+            const Rectangle<float> b { x, row.getY(), bw, row.getHeight() };
+            g.setColour (amber.withAlpha (0.10f));
+            g.fillRoundedRectangle (b, 3.0f * sy);
+            g.setColour (amber.withAlpha (0.85f));
+            g.drawRoundedRectangle (b, 3.0f * sy, 1.0f);
+            auto t = b.reduced (3.0f * sy, 2.0f * sy);
+            g.setFont (font (7.0f * sy, true, true));
+            g.setColour (amber.withAlpha (0.65f));
+            g.drawText (ch[i].kind, t.removeFromTop (8.0f * sy), juce::Justification::centredLeft);
+            g.setFont (font (8.0f * sy, true, true));
+            g.setColour (amber);
+            g.drawFittedText (ch[i].name, t.toNearestInt(), juce::Justification::centredLeft, t.getHeight() > 22.0f * sy ? 2 : 1, 0.75f);
+            x += bw;
+            const bool last = i + 1 == ch.size();
+            if (! last) arrow (x, x + gap, row.getCentreY());
+            else if (chains.size() == 1) arrow (x, outX, row.getCentreY());
+            x += gap;
+        }
+    }
+}
+
 // rubber treadle; the lit bar shows the pedal position (toe at the top)
 inline void drawTreadle (Graphics& g, Rectangle<float> r, float value01, bool on, bool active)
 {

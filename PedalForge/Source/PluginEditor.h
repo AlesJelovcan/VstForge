@@ -1,6 +1,9 @@
 #pragma once
 
+#include <set>
+
 #include "PluginProcessor.h"
+#include "UiZoom.h"
 #include "PedalGraphics.h"
 #include "BoardLayout.h"
 #include "PolyTuner.h"
@@ -23,6 +26,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
 
+    juce::Rectangle<int> cpuArea() const;   // where the CPU reading sits
     const int slot, type;
     bool selected = false;
     bool dragging = false;
@@ -31,6 +35,7 @@ private:
     face::Face currentFace() const;            // in this component's coordinates
     int controlAt (const face::Face&, juce::Point<float> p) const;   // index into face.controls, -1: none
     juce::RangedAudioParameter* paramOf (int param) const;
+    void paintCpu (juce::Graphics&);
 
     PedalForgeEditor& owner;
     PedalForgeProcessor& proc;
@@ -143,6 +148,7 @@ private:
 class PedalForgeEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
+    void setScaleFactor (float s) override { zoom.hostScale (s); }   // the host's display scaling, times our window size
     explicit PedalForgeEditor (PedalForgeProcessor&);
     ~PedalForgeEditor() override;
 
@@ -156,6 +162,7 @@ public:
     void selectSplit (int split);
     void selectNothing();
     void pedalMenu (int slot);
+    void openLoop (int slot);     // an FX Loop pedal clicked: its plugin's window, or the plugin list when empty
     void splitMenu (int split);
     void dragNode (int slot, int split, juce::Point<int> screenPos);   // moving a pedal (slot) or a split
     void dropNode();
@@ -189,6 +196,9 @@ private:
     TunerView tunerView { proc };
     SnapshotBar snapshotBar { proc };
     std::map<int, std::unique_ptr<PedalTile>> tiles;                   // by slot
+    int loopPollTicks = 0;
+    std::set<int> loopWindowsSeen;     // FX Loop slots whose plugin window was open at the last look
+    std::map<int, juce::String> loopShown;   // what each FX Loop pedal's display shows (model|IR)
     std::map<int, std::pair<std::unique_ptr<SplitBlock>, std::unique_ptr<SplitBlock>>> splitBlocks;   // by split
     board::Layout layout;
     int shownVersion = -1;
@@ -218,6 +228,11 @@ private:
     juce::Label presetHint;
     juce::TextButton tunerButton { "TUNER" };
     juce::TextButton skinButton { "SKIN" };
+    juce::ToggleButton cpuButton { "Show CPU use" };
+    int cpuTicks = 0;
+public:
+    bool showCpu = false;   // a CPU reading on each pedal (a user setting, like the window size)
+private:
     skins::Skin currentSkin;
     void skinMenu();
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> tunerAtt;
@@ -255,4 +270,5 @@ private:
     int learnMessageTicks = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PedalForgeEditor)
+    forge::UiZoom zoom { *this, "PedalForge" };   // last: it scales the editor once everything exists
 };
