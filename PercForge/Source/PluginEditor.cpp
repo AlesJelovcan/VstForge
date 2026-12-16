@@ -369,6 +369,8 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
     selectPad (0);
     setPage (pageDrum);
     showMessage ("Click a pad to hear it. Drop your own sounds into the buckets, or import a multi-hit take.");
+    addAndMakeVisible (zoom.button);
+    zoom.start();
     startTimerHz (30);
 }
 
@@ -630,6 +632,8 @@ void PercForgeEditor::resized()
         pageButtons[(size_t) i].setBounds (header.removeFromRight (i == pageBuilder || i == pageSound ? 110 : 80).reduced (0, 6));
         header.removeFromRight (4);
     }
+    header.removeFromRight (12);
+    zoom.button.setBounds (header.removeFromRight (84).reduced (0, 6));
     area.removeFromTop (8);
 
     // ---- left column: pads, space, status ----

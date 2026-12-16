@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "UiZoom.h"
 #include "KitView.h"
 #include "HardwareLook.h"
 #include "KitBuilder.h"
@@ -42,6 +43,7 @@ private:
 class PercForgeEditor : public juce::AudioProcessorEditor, public juce::DragAndDropContainer, private juce::Timer
 {
 public:
+    void setScaleFactor (float s) override { zoom.hostScale (s); }   // the host's display scaling, times our window size
     explicit PercForgeEditor (PercForgeProcessor&);
     ~PercForgeEditor() override;
 
@@ -123,4 +125,5 @@ private:
     void renderBackdrop();
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PercForgeEditor)
+    forge::UiZoom zoom { *this, "PercForge" };   // last: it scales the editor once everything exists
 };

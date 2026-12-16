@@ -62,12 +62,21 @@ Built for layering electronics and horror textures on a real drum kit: feed it M
 an e-kit module, a pad controller, or drum-to-MIDI conversion in your DAW.
 
 ## The kit
-All 32 pads are drawn as a drum kit: click a drum or cymbal to hear it and edit it. Hit nearer the middle for a
+All 32 pads are drawn as a 3D drum kit: click a drum or cymbal to hear it and edit it. Hit nearer the middle for a
 harder hit. Every tom's hoop is its rim pad; the snare's near rim is the rimshot and its far rim the cross-stick;
-the hi-hat is closed in the middle, half-open on the ring, open at the edge, its footboard is the pedal (heel)
-and foot splash (toe); the ride is bell / bow / edge; right-click a crash to choke it; the left kick pedal is Kick 2. Pieces light up when
+the hi-hat is closed in the middle, half-open on the ring, open at the edge; the ride is bell / bow / edge;
+right-click a crash to choke it. Pads the model has no part for (splashes, china, stack, crash 3, cowbell,
+tambourine, floor tom 2, the hi-hat pedal, foot splash and Kick 2) are the buttons under the kit.
+Drag on empty space (or with the right or middle button) to turn the kit, use the wheel to zoom, and double-click
+empty space to go back to the starting view. Pieces light up when
 MIDI hits them. Hover over a piece to see its sound and note. The picture behind the panels comes from
 `PercForge/art/` (first picture, built in).
+
+The kit is a model you can replace: export your own as `PercForge/model/drumkit.obj` + `drumkit.mtl` (from Blender:
+Y up) and rebuild. Parts are matched to pads by object name: `Kick`, `Snare`, `Tom1`, `Tom2`, `Tom3` / `FloorTom`,
+`FloorTom2` / `Tom4`, `HiHat`, `Ride`, `Crash1`, `Crash2`, `Crash3`, `Splash`, `Splash2`, `China`, `Stack`, `Cowbell`,
+`Tambourine` (`Tom1.001` or `Tom1_Cylinder` work too). A part named like a cymbal is drawn as bronze, parts with no
+material (stands) as chrome; stands and other parts don't play, and clicks go through them.
 
 ## Quick start
 1. Load PercForge as an **instrument** on a MIDI track.

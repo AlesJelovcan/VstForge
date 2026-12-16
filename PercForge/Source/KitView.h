@@ -1,20 +1,69 @@
 #pragma once
-// The 32 pads drawn as a drum kit you can play with the mouse. Pad numbers follow the kits (Sounds.h):
-//   0 kick, 1 snare, 2 rimshot (near rim), 3 cross-stick (far rim), 4 hi-hat closed (middle), 19 half-open (ring),
-//   6 open (edge), 5 hi-hat pedal (heel), 20 foot splash (toe), 7/8 toms + 16/17 their rims, 9 floor tom + 18 rim,
-//   30 floor tom 2 + 31 rim, 10/11 crashes + 21/22 their chokes (right-click), 24 crash 3, 12 ride bow, 13 bell,
-//   23 edge, 14 china, 15 splash, 25 splash 2, 26 stack, 27 cowbell, 28 tambourine, 29 kick 2 (left pedal).
+// The 32 pads as a 3D drum kit you can play with the mouse. The model is PercForge/model/drumkit.obj (+ .mtl),
+// built into the plugin and rendered by Kit3D.h. Its objects are matched to pads by name (kPieces below):
+//   Kick 0, Snare 1 (+ 2 rimshot = near rim, 3 cross-stick = far rim), Tom1 7 (+16 rim), Tom2 8 (+17), Tom3 /
+//   FloorTom 9 (+18), FloorTom2 / Tom4 30 (+31), HiHat 4 closed (middle), 19 half-open (ring), 6 open (edge),
+//   Crash1 10 / Crash2 11 (right-click: chokes 21 / 22), Crash3 24, Ride 12 bow, 13 bell, 23 edge, China 14,
+//   Splash 15, Splash2 25, Stack 26, Cowbell 27, Tambourine 28. Stands and other parts play nothing.
+// Pads with no part in the model (and the pedals: 5 hi-hat pedal, 20 foot splash, 29 kick 2) are small buttons
+// along the bottom; adding a part with one of those names to the model replaces its button.
 // Hitting nearer the middle of a drum or cymbal plays harder, like a real head.
-// Everything is drawn on a fixed 1180 x 650 "stage" scaled to the component. The kit itself is rendered once
-// into an image (per size); hits, selection, hover and names are drawn over it every frame.
+// Left-click plays. Drag on empty space, or drag with the right or middle button, turns the kit; the wheel zooms;
+// double-click on empty space goes back to the starting view. A right-click without dragging plays the right-click
+// sound (the crash chokes).
+// The kit is rendered into an image (again when the size or the view changes); hits, selection, hover and names
+// are drawn over it every frame, as outlines projected from the heads.
 
+#include <optional>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "DrumEngine.h"
+#include "Kit3D.h"
+#include "PercModel.h"
+
+namespace kitview
+{
+    enum Kind { Drum, Snare, Kick, Cymbal, Ride, Hat, Other };
+    struct Spec { const char* object; Kind kind; int pad, pad2 = -1, pad3 = -1; };
+    inline constexpr Spec kPieces[] {
+        { "Kick", Kick, 0 },              { "Snare", Snare, 1, 2, 3 },
+        { "Tom1", Drum, 7, 16 },          { "Tom2", Drum, 8, 17 },
+        { "Tom3", Drum, 9, 18 },          { "FloorTom", Drum, 9, 18 },
+        { "Tom4", Drum, 30, 31 },         { "FloorTom2", Drum, 30, 31 },
+        { "HiHat", Hat, 4, 19, 6 },       { "HiHatBottom", Hat, 4, 19, 6 },
+        { "Ride", Ride, 12, 13, 23 },
+        { "Crash1", Cymbal, 10, 21 },     { "Crash2", Cymbal, 11, 22 },     { "Crash3", Cymbal, 24 },
+        { "Splash", Cymbal, 15 },         { "Splash2", Cymbal, 25 },
+        { "China", Cymbal, 14 },          { "Stack", Cymbal, 26 },
+        { "Cowbell", Other, 27 },         { "Tambourine", Other, 28 },
+    };
+}
 
 class DrumKitView : public juce::Component
 {
 public:
     std::function<void (int pad, float velocity01)> onHit;
+
+    DrumKitView()
+    {
+        const auto& m = mesh();
+        for (const auto& spec : kPieces)
+        {
+            for (size_t o = 0; o < m.objs.size(); ++o)
+                if (nameMatches (m.objs[o].name, spec.object))
+                {
+                    Piece p { spec, (int) o, m.objs[o].playDisk (spec.kind == Kick) };
+                    p.zones = ! juce::String (spec.object).containsIgnoreCase ("bottom");
+                    pieces.push_back (p);
+                }
+        }
+        objectPiece.assign (m.objs.size(), -1);
+        for (size_t i = 0; i < pieces.size(); ++i)
+            if (objectPiece[(size_t) pieces[i].obj] < 0) objectPiece[(size_t) pieces[i].obj] = (int) i;
+        playable.assign (m.objs.size(), false);
+        for (size_t o = 0; o < m.objs.size(); ++o) playable[o] = objectPiece[o] >= 0;
+        for (int pad : kButtonPads)
+            if (! inModel (pad)) buttons.push_back ({ pad, {} });
+    }
 
     void setPadInfo (int pad, const juce::String& name, const juce::String& note, bool samples)
     {
@@ -28,12 +77,13 @@ public:
     void setLearning (int pad)  { if (pad != learning) { learning = pad; repaint(); } }
     void flash (int pad)        { flashLevel[(size_t) pad] = 1.0f; repaint(); }
 
-    // called by the editor's timer (30 Hz): lets flashes fade
+    // called by the editor's timer (30 Hz): lets flashes fade, and renders the sharp image once a drag has stopped
     void tick()
     {
         bool any = false;
         for (auto& f : flashLevel)
             if (f > 0.0f) { f = juce::jmax (0.0f, f - 0.12f); any = true; }
+        if (! dragging && cacheDraft) { cache = {}; any = true; }
         if (any) repaint();
     }
 
@@ -42,30 +92,76 @@ public:
         const float px = g.getInternalContext().getPhysicalPixelScaleFactor();
         if (! cache.isValid() || std::abs (px - cacheScale) > 0.01f)
             renderCache (px);
-        g.drawImage (cache, getLocalBounds().toFloat());
-        {
-            juce::Graphics::ScopedSaveState s (g);
-            g.addTransform (toScreen);
-            drawOverlays (g);
-        }
+        drawFloorShadow (g);
+        g.drawImage (cache, kitArea.toFloat());
+        drawOverlays (g);
+        drawButtons (g);
         drawLabels (g);
     }
 
     void resized() override
     {
-        const float sc = juce::jmin ((float) getWidth() / kStageW, (float) getHeight() / kStageH);
-        const float ox = ((float) getWidth() - kStageW * sc) * 0.5f, oy = ((float) getHeight() - kStageH * sc) * 0.5f;
-        scale = sc;
-        toScreen = juce::AffineTransform::translation (-kStageX, 0.0f).scaled (sc).translated (ox, oy);
-        toStage = toScreen.inverted();
-        cache = {};
+        auto r = getLocalBounds();
+        buttonArea = buttons.empty() ? juce::Rectangle<int>() : r.removeFromBottom (kButtonH);
+        kitArea = r;
+        // the starting view framed in the kit area; turning and zooming keep this scale and centre
+        perc3d::Camera c = defaultCamera();
+        c.fit (mesh(), (float) kitArea.getWidth(), (float) kitArea.getHeight());
+        baseF = c.f; baseCx = c.cx; baseCy = c.cy;
+        updateCamera();
+        layoutButtons();
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        const auto h = hitTest (e.position, e.mods.isPopupMenu());
-        if (h.pad >= 0 && onHit)
-            onHit (h.pad, h.velocity);
+        downPos = e.position;
+        moved = false;
+        dragOrbit = false;
+        if (e.mods.isLeftButtonDown() && ! e.mods.isPopupMenu())
+        {
+            const auto h = hitTest (e.position, false);
+            if (h.pad >= 0) { if (onHit) onHit (h.pad, h.velocity); return; }
+            dragOrbit = kitArea.contains (e.position.toInt());   // empty space: turn the kit
+            return;
+        }
+        dragOrbit = true;   // right / middle: turn on drag, play on release
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! dragOrbit) return;
+        if (! moved && e.position.getDistanceFrom (downPos) < 4.0f) return;
+        moved = true;
+        dragging = true;
+        const auto d = e.position - lastDrag (e);
+        yaw -= d.x * 0.008f;
+        pitch = juce::jlimit (0.05f, 1.45f, pitch + d.y * 0.006f);
+        updateCamera();
+        cache = {};
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (dragging) { dragging = false; cache = {}; repaint(); }
+        else if (dragOrbit && ! moved && (e.mods.isPopupMenu() || e.mods.isRightButtonDown()))
+            if (const auto h = hitTest (e.position, true); h.pad >= 0 && onHit)   // a right-click: the chokes
+                onHit (h.pad, h.velocity);
+        dragOrbit = false;
+        lastPos.reset();
+    }
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (hitTest (e.position, false).pad >= 0) return;
+        yaw = kYaw; pitch = kPitch; zoom = 1.0f;
+        updateCamera();
+        cache = {};
+        repaint();
+    }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
+    {
+        zoom = juce::jlimit (0.6f, 2.5f, zoom * std::exp (w.deltaY * 0.6f));
+        updateCamera();
+        cache = {};
+        repaint();
     }
     void mouseMove (const juce::MouseEvent& e) override
     {
@@ -75,526 +171,291 @@ public:
     void mouseExit (const juce::MouseEvent&) override { if (hover >= 0) { hover = -1; repaint(); } }
 
 private:
-    static constexpr float kStageX = -30.0f, kStageW = 1180.0f, kStageH = 650.0f, kPi = 3.14159265f;
-    enum Kind { Drum, Snare, Kick, Cymbal, China, Stack, Ride, Hat, Cowbell, Tambourine, HatPedal, KickPedal };
-    struct Piece { Kind kind; float cx, cy, rx, ry, h; int pad, pad2 = -1, pad3 = -1; };
+    using Kind = kitview::Kind;
+    using Spec = kitview::Spec;
+    static constexpr auto Drum = kitview::Drum, Snare = kitview::Snare, Kick = kitview::Kick, Cymbal = kitview::Cymbal,
+                          Ride = kitview::Ride, Hat = kitview::Hat, Other = kitview::Other;
+    static constexpr const auto& kPieces = kitview::kPieces;
+    // pads that get a button when the model has no part for them (left to right)
+    static constexpr int kButtonPads[] { 25, 15, 24, 14, 26, 27, 28, 30, 31, 5, 20, 29 };
+    static constexpr int kButtonH = 24;
+    static constexpr float kYaw = 0.3f, kPitch = 0.45f;   // a little from the drummer's left, so the ride clears the floor tom
 
-    // back to front
-    const std::vector<Piece> pieces {
-        { Cymbal,     70.0f, 128.0f,  52.0f, 10.0f,   0.0f, 25 },            // splash 2
-        { Cymbal,    235.0f, 100.0f, 120.0f, 23.0f,   0.0f, 10, 21 },        // crash 1 (+ choke)
-        { Cymbal,    420.0f,  55.0f,  56.0f, 11.0f,   0.0f, 15 },            // splash
-        { Stack,     515.0f,  40.0f,  50.0f, 12.0f,   0.0f, 26 },            // stack
-        { China,     642.0f,  56.0f,  74.0f, 14.0f,   0.0f, 14 },            // china
-        { Cymbal,    790.0f,  92.0f, 116.0f, 22.0f,   0.0f, 11, 22 },        // crash 2 (+ choke)
-        { Cymbal,   1035.0f, 122.0f, 100.0f, 20.0f,   0.0f, 24 },            // crash 3
-        { Ride,      905.0f, 214.0f, 140.0f, 26.0f,   0.0f, 12, 13, 23 },    // ride: bow, bell, edge
-        { Kick,      500.0f, 425.0f, 165.0f, 165.0f,  0.0f, 0 },
-        { Cowbell,   500.0f, 142.0f,  30.0f, 34.0f,   0.0f, 27 },
-        { Drum,      398.0f, 205.0f,  84.0f, 31.0f,  72.0f, 7, 16 },         // tom 1 + rim
-        { Drum,      602.0f, 205.0f,  92.0f, 34.0f,  80.0f, 8, 17 },         // tom 2 + rim
-        { Snare,     205.0f, 362.0f, 110.0f, 39.0f,  52.0f, 1, 2, 3 },       // snare, rimshot, cross-stick
-        { Drum,      790.0f, 355.0f, 118.0f, 43.0f, 150.0f, 9, 18 },         // floor tom + rim
-        { Drum,     1018.0f, 400.0f, 102.0f, 39.0f, 140.0f, 30, 31 },        // floor tom 2 + rim
-        { Tambourine,1088.0f, 286.0f,  40.0f, 14.0f,   0.0f, 28 },
-        { Hat,        62.0f, 236.0f,  82.0f, 15.0f,   0.0f, 4, 19, 6 },     // closed, half-open, open
-        { HatPedal,   62.0f, 612.0f,  30.0f, 26.0f,   0.0f, 5, 20 },        // heel = pedal, toe = foot splash
-        { KickPedal, 452.0f, 614.0f,  24.0f, 24.0f,   0.0f, 29 },           // left pedal: kick 2
-        { KickPedal, 548.0f, 614.0f,  24.0f, 24.0f,   0.0f, 0 },            // right pedal: kick
-    };
+    struct Piece { Spec spec; int obj; perc3d::Disk disk; bool zones = true; };
+    struct Button { int pad; juce::Rectangle<float> r; };
 
     struct Info { juce::String name, note; bool samples = false; };
     std::array<Info, perc::kNumPads> info;
     std::array<float, perc::kNumPads> flashLevel {};
+    std::vector<Piece> pieces;
+    std::vector<int> objectPiece;   // model object -> pieces index, -1 = plays nothing
+    std::vector<bool> playable;     // objects that take clicks (stands let them through to what is behind)
+    std::vector<Button> buttons;
     int selected = 0, learning = -1, hover = -1;
-    float scale = 1.0f, cacheScale = 0.0f;
-    juce::AffineTransform toScreen, toStage;
+
+    perc3d::Camera cam;
+    float yaw = kYaw, pitch = kPitch, zoom = 1.0f, baseF = 500.0f, baseCx = 0, baseCy = 0;
+    juce::Rectangle<int> kitArea, buttonArea;
     juce::Image cache;
+    float cacheScale = 0.0f;
+    bool cacheDraft = false, dragging = false, dragOrbit = false, moved = false;
+    juce::Point<float> downPos;
+    std::optional<juce::Point<float>> lastPos;
 
     const juce::Colour accent { 0xffff8a3d }, blood { 0xffd6455d }, teal { 0xff4fd1c5 };
+
+    // the model, parsed once for all instances
+    static const perc3d::Mesh& mesh()
+    {
+        static const perc3d::Mesh m = []
+        {
+            perc3d::Mesh r;
+            r.load ({ PercModel::drumkit_obj, (size_t) PercModel::drumkit_objSize },
+                    { PercModel::drumkit_mtl, (size_t) PercModel::drumkit_mtlSize });
+            return r;
+        }();
+        return m;
+    }
+
+    // "Tom1", "Tom1.001", "tom1_Cylinder" all match "Tom1"; "HiHatBottom" does not match "HiHat"
+    static bool nameMatches (const std::string& objectName, const char* specName)
+    {
+        const auto n = juce::String (objectName).upToFirstOccurrenceOf (".", false, false)
+                                                .upToFirstOccurrenceOf ("_", false, false).trim();
+        return n.equalsIgnoreCase (specName);
+    }
+    bool inModel (int pad) const
+    {
+        for (const auto& p : pieces)
+            if (p.spec.pad == pad || p.spec.pad2 == pad || p.spec.pad3 == pad) return true;
+        return false;
+    }
+
+    static perc3d::Camera defaultCamera()
+    {
+        perc3d::Camera c;
+        const auto& m = mesh();
+        c.target = (m.lo + m.hi) * 0.5f;
+        c.dist = 1.9f * perc3d::len (m.hi - m.lo);
+        c.yaw = kYaw;
+        c.pitch = kPitch;
+        return c;
+    }
+    void updateCamera()
+    {
+        cam = defaultCamera();
+        cam.yaw = yaw;
+        cam.pitch = pitch;
+        cam.update();
+        cam.f = baseF * zoom;
+        // zoom about the middle of the kit area
+        cam.cx = (float) kitArea.getX() + (float) kitArea.getWidth() * 0.5f + (baseCx - (float) kitArea.getWidth() * 0.5f) * zoom;
+        cam.cy = (float) kitArea.getY() + (float) kitArea.getHeight() * 0.5f + (baseCy - (float) kitArea.getHeight() * 0.5f) * zoom;
+    }
+    juce::Point<float> lastDrag (const juce::MouseEvent& e)
+    {
+        const auto prev = lastPos.value_or (downPos);
+        lastPos = e.position;
+        return prev;
+    }
+
+    void layoutButtons()
+    {
+        if (buttons.empty()) return;
+        auto r = buttonArea.toFloat().reduced (2.0f, 2.0f);
+        const float w = r.getWidth() / (float) buttons.size();
+        for (auto& b : buttons)
+            b.r = r.removeFromLeft (w).reduced (2.0f, 0.0f);
+    }
 
     // ================================================================== hit testing
     struct Hit { int pad = -1; float velocity = 0.0f; };
 
     static float radial (float d) { return (1.0f + 126.0f * std::pow (1.0f - juce::jlimit (0.0f, 1.0f, d), 0.7f)) / 127.0f; }
-    static float norm (const Piece& p, juce::Point<float> s) { return std::hypot ((s.x - p.cx) / p.rx, (s.y - p.cy) / p.ry); }
-    static bool inShell (const Piece& p, juce::Point<float> s)
+
+    // where p lies on a piece's head: distance from the middle and height above the head, in head radii,
+    // and whether it is on the drummer's side
+    struct OnHead { float r, h; bool near; };
+    static OnHead locate (const Piece& p, perc3d::V3 point)
     {
-        return std::abs (s.x - p.cx) <= p.rx && s.y >= p.cy && s.y <= p.cy + p.h + p.ry * 0.8f;
+        const auto& d = p.disk;
+        const auto v = point - d.centre;
+        const float h = perc3d::dot (v, d.normal);
+        const auto flat = v - d.normal * h;
+        const auto toward = perc3d::norm (perc3d::V3 { 0, 0, -1 } - d.normal * -d.normal.z);
+        const float rad = juce::jmax (1e-4f, d.radius);
+        return { perc3d::len (flat) / rad, h / rad, perc3d::dot (flat, toward) > 0.0f };
     }
 
     Hit hitTest (juce::Point<float> screen, bool alt) const
     {
-        const auto s = screen.transformedBy (toStage);
-        for (auto it = pieces.rbegin(); it != pieces.rend(); ++it)
+        for (const auto& b : buttons)
+            if (b.r.contains (screen)) return { b.pad, 0.85f };
+        if (! kitArea.contains (screen.toInt()) || mesh().empty())
+            return {};
+        perc3d::V3 o, d;
+        cam.ray (screen.x, screen.y, o, d);
+        const auto h = mesh().pick (o, d, &playable);
+        if (h.obj < 0 || objectPiece[(size_t) h.obj] < 0)
+            return {};
+        const auto& p = pieces[(size_t) objectPiece[(size_t) h.obj]];
+        const auto& s = p.spec;
+        const auto at = locate (p, h.point);
+        const bool onTop = at.h > -0.15f, nearTop = at.h > -0.25f;
+        switch (s.kind)
         {
-            const auto& p = *it;
-            const float d = norm (p, s);
-            switch (p.kind)
-            {
-                case KickPedal:
-                    if (std::abs (s.x - p.cx) <= p.rx && std::abs (s.y - p.cy) <= p.ry) return { p.pad, 0.85f };
-                    break;
-                case HatPedal:
-                    if (std::abs (s.x - p.cx) <= p.rx && std::abs (s.y - p.cy) <= p.ry)
-                        return s.y < p.cy - p.ry * 0.25f ? Hit { p.pad2, 0.8f } : Hit { p.pad, 0.75f };
-                    break;
-                case Hat:
-                    if (d <= 1.08f || (std::abs (s.x - p.cx) <= p.rx && s.y >= p.cy && s.y <= p.cy + 22.0f))
-                        return { d < 0.4f ? p.pad : d < 0.72f ? p.pad2 : p.pad3, radial (d) };
-                    break;
-                case Kick:
-                    if (d <= 1.0f) return { p.pad, radial (d) };
-                    break;
-                case Snare:
-                    if (d <= 1.12f)
-                    {
-                        if (d < 0.82f) return { p.pad, radial (d / 0.82f) };
-                        return s.y < p.cy ? Hit { p.pad3, 0.75f } : Hit { p.pad2, 0.95f };
-                    }
-                    if (inShell (p, s)) return { p.pad, 0.55f };
-                    break;
-                case Drum:
-                    if (d < 0.86f) return { p.pad, radial (d / 0.86f) };
-                    if (d <= 1.12f) return { p.pad2, 0.9f };
-                    if (inShell (p, s)) return { p.pad, 0.55f };
-                    break;
-                case Ride:
-                    if (d <= 0.22f) return { p.pad2, radial (d / 0.22f) };
-                    if (d <= 0.8f)  return { p.pad, radial (d) };
-                    if (d <= 1.06f) return { p.pad3, 0.9f };
-                    break;
-                case Cymbal:
-                case China:
-                case Stack:
-                    if (d <= 1.08f || (p.kind == Stack && std::abs (s.x - p.cx) <= p.rx && std::abs (s.y - p.cy - 6.0f) <= p.ry + 8.0f))
-                        return alt && p.pad2 >= 0 ? Hit { p.pad2, 0.6f } : Hit { p.pad, radial (d) };
-                    break;
-                case Cowbell:
-                case Tambourine:
-                    if (std::abs (s.x - p.cx) <= p.rx * 1.2f && std::abs (s.y - p.cy) <= p.ry * 1.3f) return { p.pad, 0.85f };
-                    break;
-            }
+            case Kick:   return { s.pad, at.r <= 1.0f && std::abs (at.h) < 0.1f ? radial (at.r) : 0.8f };
+            case Snare:
+                if (at.r < 0.82f && onTop)    return { s.pad, radial (at.r / 0.82f) };
+                if (at.r <= 1.15f && nearTop) return at.near ? Hit { s.pad2, 0.95f } : Hit { s.pad3, 0.75f };
+                return { s.pad, 0.55f };
+            case Drum:
+                if (at.r < 0.86f && onTop)    return { s.pad, radial (at.r / 0.86f) };
+                if (at.r <= 1.15f && nearTop) return { s.pad2, 0.9f };
+                return { s.pad, 0.55f };
+            case Hat:    return { at.r < 0.4f ? s.pad : at.r < 0.72f ? s.pad2 : s.pad3, radial (at.r) };
+            case Ride:
+                if (at.r <= 0.22f) return { s.pad2, radial (at.r / 0.22f) };
+                if (at.r <= 0.8f)  return { s.pad, radial (at.r) };
+                return { s.pad3, 0.9f };
+            case Cymbal: return alt && s.pad2 >= 0 ? Hit { s.pad2, 0.6f } : Hit { s.pad, radial (at.r) };
+            case Other:  return { s.pad, 0.85f };
         }
         return {};
     }
 
-    // ================================================================== static kit, drawn once per size
+    // ================================================================== the rendered kit
     void renderCache (float px)
     {
         cacheScale = px;
-        const int w = juce::jmax (1, juce::roundToInt ((float) getWidth() * px)), h = juce::jmax (1, juce::roundToInt ((float) getHeight() * px));
-        cache = juce::Image (juce::Image::ARGB, w, h, true);
-        juce::Graphics g (cache);
-        g.addTransform (juce::AffineTransform::scale (px));
-        g.addTransform (toScreen);
-        drawKit (g);
-    }
+        const int w = juce::jmax (1, juce::roundToInt ((float) kitArea.getWidth() * px));
+        const int h = juce::jmax (1, juce::roundToInt ((float) kitArea.getHeight() * px));
+        // while turning: one sample per pixel at up to 1x, so it keeps up; at rest: supersampled
+        const float drawScale = dragging ? juce::jmin (px, 1.0f) : px;
+        const int rw = juce::jmax (1, juce::roundToInt ((float) kitArea.getWidth() * drawScale));
+        const int rh = juce::jmax (1, juce::roundToInt ((float) kitArea.getHeight() * drawScale));
+        const double samples = (double) rw * rh;
+        const int ss = dragging ? 1 : samples * 9 <= 2.5e6 ? 3 : samples * 4 <= 4.0e6 ? 2 : 1;
+        cacheDraft = dragging;
 
-    // ---- materials ----
-    static juce::ColourGradient lacquer (float x1, float x2, float y, juce::Colour base)
-    {
-        juce::ColourGradient grad (base.darker (0.75f), x1, y, base.darker (0.85f), x2, y, false);
-        grad.addColour (0.18, base.darker (0.2f));
-        grad.addColour (0.33, base.brighter (0.35f));
-        grad.addColour (0.37, juce::Colours::white.withAlpha (0.85f).overlaidWith (base.brighter (0.6f).withAlpha (0.4f)));
-        grad.addColour (0.42, base.brighter (0.15f));
-        grad.addColour (0.7, base);
-        grad.addColour (0.9, base.darker (0.45f));
-        return grad;
-    }
-    static juce::ColourGradient chromeGrad (float x1, float x2, float y)
-    {
-        juce::ColourGradient grad (juce::Colour (0xff4b5058), x1, y, juce::Colour (0xff3a3e45), x2, y, false);
-        grad.addColour (0.2, juce::Colour (0xffd9dde2));
-        grad.addColour (0.34, juce::Colours::white);
-        grad.addColour (0.5, juce::Colour (0xff8f959d));
-        grad.addColour (0.75, juce::Colour (0xffc7ccd2));
-        return grad;
-    }
-    static void chromeLine (juce::Graphics& g, float x1, float y1, float x2, float y2, float w)
-    {
-        g.setColour (juce::Colour (0xff2a2d32));
-        g.drawLine (x1, y1, x2, y2, w + 1.5f);
-        g.setColour (juce::Colour (0xff9ba1a9));
-        g.drawLine (x1, y1, x2, y2, w);
-        const juce::Point<float> n = juce::Point<float> (y2 - y1, x1 - x2) / juce::jmax (1.0f, std::hypot (x2 - x1, y2 - y1)) * (w * 0.22f);
-        g.setColour (juce::Colours::white.withAlpha (0.75f));
-        g.drawLine (x1 - n.x, y1 - n.y, x2 - n.x, y2 - n.y, w * 0.3f);
-    }
-    static void shadow (juce::Graphics& g, float cx, float y, float rx)
-    {
-        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.55f), cx, y, juce::Colours::transparentBlack, cx + rx, y, true));
-        g.fillEllipse (cx - rx, y - rx * 0.12f, rx * 2.0f, rx * 0.24f);
-    }
-    static void tripod (juce::Graphics& g, float x, float top)
-    {
-        chromeLine (g, x, top, x, 560.0f, 6.0f);
-        chromeLine (g, x, 548.0f, x, 592.0f, 4.0f);   // lower tube
-        g.setColour (juce::Colour (0xff22252a));
-        g.fillRoundedRectangle (x - 5.0f, 540.0f, 10.0f, 12.0f, 2.0f);   // height clamp
-        for (float dx : { -42.0f, 42.0f, 0.0f })
+        auto c = cam;
+        c.f *= drawScale;
+        c.cx = (c.cx - (float) kitArea.getX()) * drawScale;
+        c.cy = (c.cy - (float) kitArea.getY()) * drawScale;
+        std::vector<std::uint32_t> pixels;
+        perc3d::render (mesh(), c, rw, rh, ss, pixels);
+
+        juce::Image img (juce::Image::ARGB, rw, rh, true);
         {
-            chromeLine (g, x, 556.0f, x + dx, dx == 0.0f ? 588.0f : 598.0f, 4.0f);
-            g.setColour (juce::Colours::black);
-            g.fillEllipse (x + dx - 5.0f, (dx == 0.0f ? 588.0f : 598.0f) - 3.0f, 10.0f, 6.0f);   // rubber feet
-        }
-    }
-
-    void drawKit (juce::Graphics& g) const
-    {
-        // the room floor and a rug under the kit
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0x66000000), 545.0f, 615.0f, juce::Colours::transparentBlack, 545.0f + 640.0f, 615.0f, true));
-        g.fillEllipse (-60.0f, 560.0f, 1210.0f, 92.0f);
-        g.setColour (juce::Colour (0xff3b1d1d).withAlpha (0.75f));
-        g.fillEllipse (80.0f, 575.0f, 900.0f, 64.0f);
-        g.setColour (juce::Colour (0xff5a2b26).withAlpha (0.6f));
-        g.drawEllipse (96.0f, 580.0f, 868.0f, 54.0f, 3.0f);
-
-        // stands behind everything
-        tripod (g, 235.0f, 104.0f);
-        tripod (g, 70.0f, 132.0f);
-        chromeLine (g, 420.0f, 57.0f, 330.0f, 140.0f, 4.0f); tripod (g, 330.0f, 140.0f);   // splash boom
-        chromeLine (g, 515.0f, 46.0f, 515.0f, 128.0f, 4.0f);                              // stack on the cowbell post
-        chromeLine (g, 642.0f, 58.0f, 700.0f, 160.0f, 4.0f);                              // china boom
-        chromeLine (g, 790.0f, 94.0f, 700.0f, 300.0f, 5.0f);                              // crash 2 boom
-        chromeLine (g, 1035.0f, 124.0f, 1110.0f, 220.0f, 4.0f); tripod (g, 1110.0f, 220.0f);
-        chromeLine (g, 905.0f, 216.0f, 960.0f, 240.0f, 5.0f); tripod (g, 960.0f, 240.0f);
-        tripod (g, 62.0f, 240.0f);
-        chromeLine (g, 1088.0f, 290.0f, 1110.0f, 330.0f, 3.0f);                           // tambourine clamp
-
-        for (const auto& p : pieces)
-            drawPiece (g, p);
-    }
-
-    void drawPiece (juce::Graphics& g, const Piece& p) const
-    {
-        switch (p.kind)
-        {
-            case Kick:       drawKick (g, p); break;
-            case Drum:       drawDrum (g, p, juce::Colour (0xff9c1f17), false); break;
-            case Snare:      drawDrum (g, p, juce::Colour (0xff9aa0a8), true); break;
-            case Cymbal:     drawCymbal (g, p, juce::Colour (0xffd9a73a)); break;
-            case Ride:       drawCymbal (g, p, juce::Colour (0xffbf8b2c)); break;
-            case China:      drawCymbal (g, p, juce::Colour (0xffc98f3a)); break;
-            case Stack:
+            // both are premultiplied 0xAARRGGBB words
+            juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
+            for (int y = 0; y < rh; ++y)
             {
-                Piece low = p; low.cy += 9.0f; low.rx *= 1.04f;
-                drawCymbal (g, low, juce::Colour (0xffb07a2a));
-                drawCymbal (g, p, juce::Colour (0xffd2a040));
-                break;
-            }
-            case Hat:
-            {
-                Piece low = p; low.cy += 10.0f;
-                chromeLine (g, p.cx, p.cy - 18.0f, p.cx, p.cy + 12.0f, 3.0f);   // clutch rod
-                drawCymbal (g, low, juce::Colour (0xffb98a30));
-                drawCymbal (g, p, juce::Colour (0xffdcae45));
-                break;
-            }
-            case Cowbell:    drawCowbell (g, p); break;
-            case Tambourine: drawTambourine (g, p); break;
-            case HatPedal:
-            case KickPedal:  drawPedal (g, p); break;
-        }
-    }
-
-    void drawDrum (juce::Graphics& g, const Piece& p, juce::Colour finish, bool metal) const
-    {
-        const float cx = p.cx, cy = p.cy, rx = p.rx, ry = p.ry, h = p.h;
-        shadow (g, cx, cy + h + ry + 4.0f, rx * 1.1f);
-        if (h < 100.0f && ! metal)   // rack tom: arm down to the mount on the kick
-        {
-            chromeLine (g, cx, cy + h * 0.6f, 500.0f, 262.0f, 6.0f);
-            g.setColour (juce::Colour (0xff22252a));
-            g.fillRoundedRectangle (cx - 7.0f, cy + h * 0.5f, 14.0f, 12.0f, 3.0f);
-        }
-        if (h > 100.0f)   // floor tom legs
-            for (float f : { -0.85f, 0.85f })
-                chromeLine (g, cx + f * rx, cy + h * 0.25f, cx + f * rx * 1.12f, cy + h + ry + 30.0f, 4.0f);
-        if (metal)        // snare stand basket
-        {
-            chromeLine (g, cx, cy + h + ry, cx, 560.0f, 5.0f);
-            for (float dx : { -45.0f, 45.0f }) chromeLine (g, cx, 556.0f, cx + dx, 598.0f, 4.0f);
-            chromeLine (g, cx - rx * 0.7f, cy + h + ry * 0.4f, cx, cy + h + ry + 14.0f, 3.0f);
-            chromeLine (g, cx + rx * 0.7f, cy + h + ry * 0.4f, cx, cy + h + ry + 14.0f, 3.0f);
-        }
-
-        // shell: lacquered wood (or polished metal for the snare) with a specular band
-        juce::Path shell;
-        shell.startNewSubPath (cx - rx, cy);
-        shell.lineTo (cx - rx, cy + h);
-        shell.addCentredArc (cx, cy + h, rx, ry, 0.0f, -kPi * 0.5f, -kPi * 1.5f);
-        shell.lineTo (cx + rx, cy);
-        shell.closeSubPath();
-        g.setGradientFill (metal ? chromeGrad (cx - rx, cx + rx, cy) : lacquer (cx - rx, cx + rx, cy, finish));
-        g.fillPath (shell);
-        if (! metal)   // sparkle of the wrap, very faint
-        {
-            juce::Random rnd ((juce::int64) (cx * 13.0f));
-            for (int i = 0; i < (int) (rx * h / 60.0f); ++i)
-            {
-                const float fx = rnd.nextFloat() * 2.0f - 1.0f, x = cx + fx * rx * 0.95f;
-                const float y = cy + rnd.nextFloat() * (h + ry * std::sqrt (1.0f - fx * fx));
-                g.setColour (juce::Colours::white.withAlpha (0.05f + 0.15f * rnd.nextFloat()));
-                g.fillEllipse (x, y, 1.6f, 1.6f);
+                auto* line = bd.getLinePointer (y);
+                for (int x = 0; x < rw; ++x)
+                    if (const auto v = pixels[(size_t) y * (size_t) rw + (size_t) x]; v != 0)
+                        reinterpret_cast<juce::PixelARGB*> (line + x * bd.pixelStride)
+                        ->setARGB ((juce::uint8) (v >> 24), (juce::uint8) (v >> 16), (juce::uint8) (v >> 8), (juce::uint8) v);
             }
         }
-        // bottom hoop
-        juce::Path bottom;
-        bottom.addCentredArc (cx, cy + h, rx, ry, 0.0f, kPi * 0.5f, kPi * 1.5f, true);
-        g.setGradientFill (chromeGrad (cx - rx, cx + rx, cy));
-        g.strokePath (bottom, juce::PathStrokeType (6.0f));
-
-        // lugs with tension rods up to the top hoop
-        const int lugs = rx > 100.0f ? 6 : 5;
-        for (int i = 0; i < lugs; ++i)
-        {
-            const float f = -0.84f + 1.68f * (float) i / (float) (lugs - 1);
-            const float x = cx + f * rx, front = ry * std::sqrt (1.0f - f * f);
-            const float top = cy + front + 4.0f, lugY = cy + front + juce::jmax (10.0f, h * 0.22f), lugH = juce::jmax (12.0f, h * 0.36f);
-            const float lw = 7.0f * (1.0f - 0.35f * std::abs (f));
-            chromeLine (g, x, top, x, lugY, 1.6f);
-            g.setGradientFill (chromeGrad (x - lw, x + lw, lugY));
-            g.fillRoundedRectangle (x - lw * 0.5f, lugY, lw, lugH, lw * 0.45f);
-            g.setColour (juce::Colours::black.withAlpha (0.4f));
-            g.drawRoundedRectangle (x - lw * 0.5f, lugY, lw, lugH, lw * 0.45f, 0.6f);
-            if (h > 100.0f)   // floor toms have a second row
-            {
-                g.setGradientFill (chromeGrad (x - lw, x + lw, lugY));
-                g.fillRoundedRectangle (x - lw * 0.5f, cy + h * 0.62f + front * 0.5f, lw, lugH * 0.8f, lw * 0.45f);
-            }
-        }
-        if (metal)   // snare throw-off
-        {
-            g.setColour (juce::Colour (0xff1d1f23));
-            g.fillRoundedRectangle (cx + rx * 0.55f, cy + h * 0.25f + ry * 0.4f, 16.0f, 9.0f, 2.0f);
-        }
-
-        // coated head with its collar and the top hoop
-        juce::ColourGradient head (juce::Colour (0xfffbfaf6), cx - rx * 0.25f, cy - ry * 0.35f, juce::Colour (0xffd2ccbd), cx + rx, cy + ry, true);
-        g.setGradientFill (head);
-        g.fillEllipse (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
-        g.setColour (juce::Colour (0x22000000));
-        g.drawEllipse (cx - rx * 0.9f, cy - ry * 0.9f, rx * 1.8f, ry * 1.8f, 2.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.5f));
-        juce::Path glint;
-        glint.addCentredArc (cx, cy, rx * 0.7f, ry * 0.62f, 0.0f, -1.9f, -0.9f, true);
-        g.strokePath (glint, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white, cx, cy - ry, juce::Colour (0xff5d636b), cx, cy + ry, false));
-        g.drawEllipse (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f, 6.5f);
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
-        g.drawEllipse (cx - rx + 3.5f, cy - ry + 3.0f, rx * 2.0f - 7.0f, ry * 2.0f - 6.0f, 1.0f);
-        // tension rod heads on the top hoop
-        for (int i = 0; i < lugs + 2; ++i)
-        {
-            const float a = kPi * 2.0f * (float) i / (float) (lugs + 2) + 0.3f;
-            const float x = cx + std::cos (a) * rx, y = cy + std::sin (a) * ry;
-            g.setColour (juce::Colour (0xff3a3e44));
-            g.fillEllipse (x - 2.5f, y - 2.0f, 5.0f, 4.0f);
-        }
+        cache = (rw == w && rh == h) ? img : img.rescaled (w, h, juce::Graphics::mediumResamplingQuality);
     }
 
-    void drawKick (juce::Graphics& g, const Piece& p) const
+    void drawFloorShadow (juce::Graphics& g) const
     {
-        const float cx = p.cx, cy = p.cy, r = p.rx;
-        shadow (g, cx, cy + r + 6.0f, r * 1.15f);
-        // spurs
-        chromeLine (g, cx - r * 0.85f, cy + r * 0.2f, cx - r * 1.05f, cy + r + 16.0f, 4.0f);
-        chromeLine (g, cx + r * 0.85f, cy + r * 0.2f, cx + r * 1.05f, cy + r + 16.0f, 4.0f);
-        // the shell seen past the hoop, then a wooden hoop with a lacquer inlay
-        g.setGradientFill (lacquer (cx - r, cx + r, cy, juce::Colour (0xff9c1f17)));
-        g.fillEllipse (cx - r, cy - r, r * 2.0f, r * 2.0f);
-        g.setColour (juce::Colour (0xff17130f));
-        g.drawEllipse (cx - r + 6.0f, cy - r + 6.0f, (r - 6.0f) * 2.0f, (r - 6.0f) * 2.0f, 12.0f);
-        g.setColour (juce::Colour (0xffc2362c));
-        g.drawEllipse (cx - r + 6.0f, cy - r + 6.0f, (r - 6.0f) * 2.0f, (r - 6.0f) * 2.0f, 3.0f);
-        // claws around the hoop
-        for (int i = 0; i < 10; ++i)
+        const auto& m = mesh();
+        if (m.empty()) return;
+        juce::Path floor;
+        const float y = m.lo.y, gx = (m.hi.x - m.lo.x) * 0.08f, gz = (m.hi.z - m.lo.z) * 0.08f;
+        const perc3d::V3 corners[] { { m.lo.x - gx, y, m.lo.z - gz }, { m.hi.x + gx, y, m.lo.z - gz },
+                                     { m.hi.x + gx, y, m.hi.z + gz }, { m.lo.x - gx, y, m.hi.z + gz } };
+        juce::Rectangle<float> b;
+        for (const auto& c : corners)
         {
-            const float a = kPi * 2.0f * (float) i / 10.0f + 0.31f;
-            const auto o = juce::Point<float> (cx + std::cos (a) * (r - 1.0f), cy + std::sin (a) * (r - 1.0f));
-            const auto in = juce::Point<float> (cx + std::cos (a) * (r - 13.0f), cy + std::sin (a) * (r - 13.0f));
-            chromeLine (g, o.x, o.y, in.x, in.y, 4.0f);
+            float sx, sy;
+            if (! cam.project (c, sx, sy)) return;
+            b = b.isEmpty() ? juce::Rectangle<float> (sx, sy, 0.0f, 0.0f) : b.getUnion ({ sx, sy, 0.0f, 0.0f });
         }
-        // resonant head: black, with a logo ring and a port hole
-        const float hr = r - 14.0f;
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3b40), cx - hr * 0.35f, cy - hr * 0.45f, juce::Colour (0xff0b0b0d), cx + hr, cy + hr, true));
-        g.fillEllipse (cx - hr, cy - hr, hr * 2.0f, hr * 2.0f);
-        g.setColour (juce::Colour (0xffcf3a2f));
-        g.drawEllipse (cx - hr * 0.6f, cy - hr * 0.6f, hr * 1.2f, hr * 1.2f, 6.0f);
-        g.setColour (juce::Colour (0xffe9e4d8));
-        g.setFont (juce::Font (juce::FontOptions (36.0f, juce::Font::bold)));
-        g.drawText ("PercForge", juce::Rectangle<float> (cx - 120.0f, cy - 6.0f, 240.0f, 46.0f), juce::Justification::centred);
-        g.setColour (juce::Colours::white.withAlpha (0.08f));
-        g.fillEllipse (cx - hr * 0.75f, cy - hr * 0.85f, hr * 1.1f, hr * 0.7f);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff000000), cx + 92.0f, cy + 92.0f, juce::Colour (0xff2a2a2e), cx + 110.0f, cy + 110.0f, true));
-        g.fillEllipse (cx + 74.0f, cy + 74.0f, 36.0f, 36.0f);
-        g.setColour (juce::Colour (0xff9ba1a9));
-        g.drawEllipse (cx + 74.0f, cy + 74.0f, 36.0f, 36.0f, 2.0f);
-    }
-
-    void drawCymbal (juce::Graphics& g, const Piece& p, juce::Colour bronze) const
-    {
-        const float cx = p.cx, cy = p.cy, rx = p.rx, ry = p.ry;
-        // underside rim, so the cymbal has thickness
-        g.setColour (bronze.darker (0.9f));
-        g.fillEllipse (cx - rx, cy - ry + 2.5f, rx * 2.0f, ry * 2.0f);
-        juce::ColourGradient top (bronze.brighter (0.75f), cx - rx * 0.25f, cy - ry * 0.6f, bronze.darker (0.35f), cx + rx, cy + ry, true);
-        top.addColour (0.45, bronze);
-        g.setGradientFill (top);
-        g.fillEllipse (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f);
-        // lathing: fine tonal grooves
-        for (float k = 0.24f; k < 0.99f; k += 0.045f)
-        {
-            g.setColour ((int) (k * 100.0f) % 2 ? juce::Colours::white.withAlpha (0.10f) : juce::Colours::black.withAlpha (0.09f));
-            g.drawEllipse (cx - rx * k, cy - ry * k, rx * 2.0f * k, ry * 2.0f * k, 0.8f);
-        }
-        // light sweeping across the grooves
-        for (auto [a, alpha] : { std::pair<float, float> { -2.2f, 0.32f }, std::pair<float, float> { 0.95f, 0.16f } })
-        {
-            juce::Path sheen;
-            sheen.addPieSegment (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f, a - 0.35f, a + 0.35f, 0.25f);
-            g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (alpha), cx, cy, juce::Colours::white.withAlpha (0.0f), cx + rx, cy, true));
-            g.fillPath (sheen);
-        }
-        if (p.kind == China)   // upturned edge
-        {
-            g.setColour (bronze.darker (0.6f));
-            g.drawEllipse (cx - rx + 2.0f, cy - ry + 1.0f, rx * 2.0f - 4.0f, ry * 2.0f - 2.0f, 4.0f);
-        }
-        g.setColour (bronze.darker (0.7f));
-        g.drawEllipse (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f, 1.0f);
-        // bell, nut and felt
-        const float bk = p.kind == Ride ? 0.22f : 0.17f, bw = rx * bk, bh = ry * 0.85f;
-        g.setGradientFill (juce::ColourGradient (bronze.brighter (0.9f), cx - bw * 0.3f, cy - bh, bronze.darker (0.3f), cx + bw, cy + bh * 0.2f, true));
-        g.fillEllipse (cx - bw, cy - bh * 0.85f, bw * 2.0f, bh * 1.2f);
-        g.setColour (bronze.darker (0.6f));
-        g.drawEllipse (cx - bw, cy - bh * 0.85f, bw * 2.0f, bh * 1.2f, 0.8f);
-        g.setColour (juce::Colour (0xff8e1d1d));
-        g.fillRoundedRectangle (cx - 4.0f, cy - bh * 0.9f - 6.0f, 8.0f, 5.0f, 1.5f);   // felt
-        g.setColour (juce::Colour (0xff2a2d32));
-        g.fillRoundedRectangle (cx - 3.0f, cy - bh * 0.9f - 11.0f, 6.0f, 5.0f, 1.0f);  // wing nut
-    }
-
-    void drawCowbell (juce::Graphics& g, const Piece& p) const
-    {
-        const float cx = p.cx, cy = p.cy;
-        chromeLine (g, cx, cy + 24.0f, cx, cy + 112.0f, 4.0f);   // post down to the kick
-        juce::Path bell;
-        bell.startNewSubPath (cx - 15.0f, cy - 30.0f);
-        bell.lineTo (cx + 15.0f, cy - 30.0f);
-        bell.lineTo (cx + 26.0f, cy + 26.0f);
-        bell.lineTo (cx - 26.0f, cy + 26.0f);
-        bell.closeSubPath();
-        juce::ColourGradient grad (juce::Colour (0xff22252a), cx - 26.0f, cy, juce::Colour (0xff1a1c20), cx + 26.0f, cy, false);
-        grad.addColour (0.35, juce::Colour (0xff8d939b));
-        grad.addColour (0.5, juce::Colour (0xff4a4f57));
+        juce::ColourGradient grad (juce::Colours::black.withAlpha (0.5f), b.getCentre(),
+                                   juce::Colours::transparentBlack, { b.getX(), b.getCentreY() }, true);
         g.setGradientFill (grad);
-        g.fillPath (bell);
-        g.setColour (juce::Colour (0xff0c0d0f));
-        g.fillEllipse (cx - 26.0f, cy + 20.0f, 52.0f, 12.0f);
-        g.setColour (juce::Colours::black);
-        g.strokePath (bell, juce::PathStrokeType (1.2f));
+        g.fillEllipse (b);
     }
 
-    void drawTambourine (juce::Graphics& g, const Piece& p) const
+    // ================================================================== zones (screen paths, projected from the heads)
+    // the part of a head between radii r0 and r1 (in head radii); half = 0 all round, 1 the drummer's side, -1 the far side
+    juce::Path ring (const Piece& p, float r0, float r1, int half = 0) const
     {
-        const float cx = p.cx, cy = p.cy, rx = p.rx, ry = p.ry;
-        g.setColour (juce::Colour (0xff6b4a2b));
-        g.fillEllipse (cx - rx, cy - ry + 6.0f, rx * 2.0f, ry * 2.0f);
-        g.setColour (juce::Colour (0xffc9a06a));
-        g.drawEllipse (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f, 7.0f);
-        for (int i = 0; i < 6; ++i)   // jingles
+        const auto& d = p.disk;
+        const auto toward = perc3d::norm (perc3d::V3 { 0, 0, -1 } - d.normal * -d.normal.z);
+        const auto side = perc3d::cross (d.normal, toward);
+        const float tau = juce::MathConstants<float>::twoPi;
+        const float a0 = half == 0 ? 0.0f : half > 0 ? -tau * 0.25f : tau * 0.25f;
+        const float span = half == 0 ? tau : tau * 0.5f;
+        constexpr int n = 48;
+        auto at = [&] (float r, float a)
         {
-            const float a = kPi * 2.0f * (float) i / 6.0f + 0.4f;
-            const float x = cx + std::cos (a) * rx, y = cy + std::sin (a) * ry;
-            g.setGradientFill (chromeGrad (x - 6.0f, x + 6.0f, y));
-            g.fillEllipse (x - 6.0f, y - 3.0f, 12.0f, 6.0f);
-        }
-    }
-
-    void drawPedal (juce::Graphics& g, const Piece& p) const
-    {
-        const float cx = p.cx, cy = p.cy, rx = p.rx, ry = p.ry;
-        if (p.kind == KickPedal)   // beater up to the batter side of the kick
-            chromeLine (g, cx, cy - ry, cx + (cx < 500.0f ? 6.0f : -6.0f), cy - ry - 16.0f, 3.0f);
-        else                       // hi-hat pull rod
-            chromeLine (g, cx, cy - ry, cx, 250.0f, 2.5f);
-        juce::Path foot;
-        foot.startNewSubPath (cx - rx * 0.7f, cy - ry);
-        foot.lineTo (cx + rx * 0.7f, cy - ry);
-        foot.lineTo (cx + rx, cy + ry);
-        foot.lineTo (cx - rx, cy + ry);
-        foot.closeSubPath();
-        g.setGradientFill (chromeGrad (cx - rx, cx + rx, cy));
-        g.fillPath (foot);
-        g.setColour (juce::Colour (0xff1b1d21));
-        g.fillRect (cx - rx, cy + ry - 8.0f, rx * 2.0f, 8.0f);   // heel
-        g.setColour (juce::Colours::black.withAlpha (0.6f));
-        g.strokePath (foot, juce::PathStrokeType (1.2f));
-        for (float y = cy - ry + 6.0f; y < cy + ry - 10.0f; y += 6.0f)   // grip lines
+            const auto w = d.centre + (toward * std::cos (a) + side * std::sin (a)) * (r * d.radius);
+            float sx = 0, sy = 0;
+            cam.project (w, sx, sy);
+            return juce::Point<float> (sx, sy);
+        };
+        juce::Path path;
+        for (int i = 0; i <= n; ++i)
         {
-            g.setColour (juce::Colours::black.withAlpha (0.25f));
-            g.drawHorizontalLine ((int) y, cx - rx * 0.6f, cx + rx * 0.6f);
+            const auto q = at (r1, a0 + span * (float) i / n);
+            if (i == 0) path.startNewSubPath (q); else path.lineTo (q);
         }
+        if (half == 0)
+        {
+            path.closeSubPath();
+            if (r0 > 0.0f)
+                for (int i = 0; i <= n; ++i)
+                {
+                    const auto q = at (r0, a0 - span * (float) i / n);   // the other way round: a hole
+                    if (i == 0) path.startNewSubPath (q); else path.lineTo (q);
+                }
+        }
+        else
+            for (int i = n; i >= 0; --i)
+                path.lineTo (at (r0, a0 + span * (float) i / n));
+        path.closeSubPath();
+        return path;
     }
 
-    // ================================================================== zones (stage paths)
-    static juce::Path band (float cx, float cy, float rxOut, float ryOut, float rxIn, float ryIn, float a1, float a2)
-    {
-        juce::Path p;
-        p.addCentredArc (cx, cy, rxOut, ryOut, 0.0f, a1, a2, true);
-        p.addCentredArc (cx, cy, rxIn, ryIn, 0.0f, a2, a1, false);
-        p.closeSubPath();
-        return p;
-    }
-
-    // the area that plays this pad (used for hit flashes and outlines)
     juce::Path zone (int pad) const
     {
+        for (const auto& b : buttons)
+            if (b.pad == pad) { juce::Path z; z.addRoundedRectangle (b.r, 4.0f); return z; }
         for (const auto& p : pieces)
         {
-            const float cx = p.cx, cy = p.cy, rx = p.rx, ry = p.ry, tau = kPi * 2.0f;
-            juce::Path z;
-            auto ell = [&] (float k) { z.addEllipse (cx - rx * k, cy - ry * k, rx * 2.0f * k, ry * 2.0f * k); return z; };
-            switch (p.kind)
+            if (! p.zones) continue;
+            const auto& s = p.spec;
+            switch (s.kind)
             {
                 case Snare:
-                    if (pad == p.pad)  return ell (0.82f);
-                    if (pad == p.pad2) return band (cx, cy, rx * 1.1f, ry * 1.12f, rx * 0.84f, ry * 0.84f, kPi * 0.5f, kPi * 1.5f);
-                    if (pad == p.pad3) return band (cx, cy, rx * 1.1f, ry * 1.12f, rx * 0.84f, ry * 0.84f, -kPi * 0.5f, kPi * 0.5f);
+                    if (pad == s.pad)  return ring (p, 0.0f, 0.82f);
+                    if (pad == s.pad2) return ring (p, 0.82f, 1.1f, 1);
+                    if (pad == s.pad3) return ring (p, 0.82f, 1.1f, -1);
                     break;
                 case Drum:
-                    if (pad == p.pad)  return ell (0.86f);
-                    if (pad == p.pad2) return band (cx, cy, rx * 1.1f, ry * 1.12f, rx * 0.88f, ry * 0.88f, 0.0f, tau);
+                    if (pad == s.pad)  return ring (p, 0.0f, 0.86f);
+                    if (pad == s.pad2) return ring (p, 0.86f, 1.1f);
                     break;
                 case Hat:
-                    if (pad == p.pad)  return ell (0.4f);
-                    if (pad == p.pad2) return band (cx, cy, rx * 0.72f, ry * 0.72f, rx * 0.4f, ry * 0.4f, 0.0f, tau);
-                    if (pad == p.pad3) return band (cx, cy, rx * 1.05f, ry * 1.05f, rx * 0.72f, ry * 0.72f, 0.0f, tau);
+                    if (pad == s.pad)  return ring (p, 0.0f, 0.4f);
+                    if (pad == s.pad2) return ring (p, 0.4f, 0.72f);
+                    if (pad == s.pad3) return ring (p, 0.72f, 1.04f);
                     break;
                 case Ride:
-                    if (pad == p.pad2) return ell (0.22f);
-                    if (pad == p.pad)  return band (cx, cy, rx * 0.8f, ry * 0.8f, rx * 0.22f, ry * 0.22f, 0.0f, tau);
-                    if (pad == p.pad3) return band (cx, cy, rx * 1.05f, ry * 1.05f, rx * 0.8f, ry * 0.8f, 0.0f, tau);
-                    break;
-                case HatPedal:
-                    if (pad == p.pad2) { z.addRectangle (cx - rx, cy - ry, rx * 2.0f, ry * 0.75f); return z; }
-                    if (pad == p.pad)  { z.addRectangle (cx - rx, cy - ry * 0.25f, rx * 2.0f, ry * 1.25f); return z; }
-                    break;
-                case KickPedal:
-                    if (pad == p.pad && p.pad != 0) { z.addRectangle (cx - rx, cy - ry, rx * 2.0f, ry * 2.0f); return z; }
-                    break;
-                case Cowbell:
-                case Tambourine:
-                    if (pad == p.pad) { z.addRectangle (cx - rx * 1.2f, cy - ry * 1.2f, rx * 2.4f, ry * 2.4f); return z; }
+                    if (pad == s.pad2) return ring (p, 0.0f, 0.22f);
+                    if (pad == s.pad)  return ring (p, 0.22f, 0.8f);
+                    if (pad == s.pad3) return ring (p, 0.8f, 1.04f);
                     break;
                 case Kick:
                 case Cymbal:
-                case China:
-                case Stack:
-                    if (pad == p.pad || pad == p.pad2) return ell (1.0f);
+                case Other:
+                    if (pad == s.pad || pad == s.pad2) return ring (p, 0.0f, 1.02f);
                     break;
             }
         }
@@ -606,7 +467,7 @@ private:
         auto z = zone (pad);
         if (z.isEmpty()) return;
         juce::Path dashed;
-        const float dashes[] { 12.0f, 8.0f };
+        const float dashes[] { 8.0f, 5.0f };
         juce::PathStrokeType (width).createDashedStroke (dashed, z, dashes, 2);
         g.setColour (c);
         g.fillPath (dashed);
@@ -618,31 +479,55 @@ private:
             if (const float fl = flashLevel[(size_t) pad]; fl > 0.0f)
             {
                 const auto z = zone (pad);
-                g.setColour (juce::Colours::white.withAlpha (0.55f * fl));
+                g.setColour (juce::Colours::white.withAlpha (0.45f * fl));
                 g.fillPath (z);
                 g.setColour (teal.withAlpha (0.8f * fl));
-                g.strokePath (z, juce::PathStrokeType (3.0f));
+                g.strokePath (z, juce::PathStrokeType (2.0f));
             }
-        if (hover >= 0) outline (g, hover, juce::Colours::white.withAlpha (0.6f), 3.0f);
-        if (learning >= 0) outline (g, learning, blood, 5.0f);
-        else if (selected >= 0) outline (g, selected, accent, 4.0f);
+        if (hover >= 0) outline (g, hover, juce::Colours::white.withAlpha (0.65f), 2.0f);
+        if (learning >= 0) outline (g, learning, blood, 3.0f);
+        else if (selected >= 0) outline (g, selected, accent, 2.5f);
+    }
+
+    void drawButtons (juce::Graphics& g) const
+    {
+        const float fs = 11.5f;
+        for (const auto& b : buttons)
+        {
+            g.setColour (juce::Colour (0xff1d1a1f).withAlpha (0.85f));
+            g.fillRoundedRectangle (b.r, 4.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.18f));
+            g.drawRoundedRectangle (b.r, 4.0f, 1.0f);
+            const auto& i = info[(size_t) b.pad];
+            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            g.setFont (juce::Font (juce::FontOptions (fs)));
+            g.drawFittedText (i.name, b.r.reduced (3.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+            if (i.samples)
+            {
+                g.setColour (teal);
+                g.fillEllipse (b.r.getRight() - 6.0f, b.r.getY() + 2.0f, 4.0f, 4.0f);
+            }
+        }
     }
 
     // ================================================================== labels (screen pixels, so they stay readable)
     void drawLabels (juce::Graphics& g) const
     {
-        const float fs = juce::jlimit (10.0f, 14.0f, 13.0f * scale / 0.5f);
+        const float fs = juce::jlimit (10.0f, 14.0f, (float) kitArea.getHeight() / 26.0f);
         for (const auto& p : pieces)
         {
-            if (p.kind == HatPedal || p.kind == KickPedal) continue;
-            const bool onHead = p.kind == Drum || p.kind == Snare || p.kind == Kick;
-            const float ly = p.kind == Kick ? p.cy - 72.0f : onHead ? p.cy : p.cy - p.ry - 12.0f;
-            const auto c = juce::Point<float> (p.cx, ly).transformedBy (toScreen);
-            const float w = juce::jmax (60.0f, juce::jmin (150.0f, p.rx * 2.2f * scale));
-            label (g, info[(size_t) p.pad], { c.x - w * 0.5f, c.y - fs, w, fs * 2.0f }, fs,
-                   onHead && p.kind != Kick ? juce::Colour (0xff2b2521) : juce::Colours::white, ! onHead || p.kind == Kick);
+            if (! p.zones) continue;
+            const bool onHead = p.spec.kind == Drum || p.spec.kind == Snare;
+            auto c = p.disk.centre;
+            if (p.spec.kind == Kick) c = c + perc3d::V3 { 0, p.disk.radius * 0.9f, 0 };   // its head is behind the snare: on top of the shell
+            else if (! onHead) c = c + perc3d::V3 { 0, p.disk.radius * 0.25f, 0 };
+            float sx, sy;
+            if (! cam.project (c, sx, sy)) continue;
+            if (! onHead && p.spec.kind != Kick) sy -= fs * 1.2f;
+            const float w = juce::jmax (60.0f, juce::jmin (140.0f, p.disk.radius * cam.f / perc3d::len (c - cam.eye) * 2.2f));
+            label (g, info[(size_t) p.spec.pad], { sx - w * 0.5f, sy - fs, w, fs * 2.0f }, fs);
         }
-        // the pad under the mouse, spelled out (also the rims, chokes, bell, hi-hat and pedal zones)
+        // the pad under the mouse, spelled out (also the rims, chokes, bell and hi-hat zones)
         if (hover < 0)
             return;
         auto r = getLocalBounds().toFloat().removeFromTop (fs + 8.0f).reduced (4.0f, 0.0f);
@@ -656,15 +541,12 @@ private:
         g.drawFittedText (text, r.reduced (6.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
     }
 
-    void label (juce::Graphics& g, const Info& i, juce::Rectangle<float> r, float fs, juce::Colour ink, bool shadowed) const
+    void label (juce::Graphics& g, const Info& i, juce::Rectangle<float> r, float fs) const
     {
         g.setFont (juce::Font (juce::FontOptions (fs, juce::Font::bold)));
-        if (shadowed)
-        {
-            g.setColour (juce::Colours::black.withAlpha (0.8f));
-            g.drawFittedText (i.name, r.translated (1.0f, 1.0f).toNearestInt(), juce::Justification::centred, 1, 0.7f);
-        }
-        g.setColour (ink);
+        g.setColour (juce::Colours::black.withAlpha (0.85f));
+        g.drawFittedText (i.name, r.translated (1.0f, 1.0f).toNearestInt(), juce::Justification::centred, 1, 0.7f);
+        g.setColour (juce::Colours::white);
         g.drawFittedText (i.name, r.toNearestInt(), juce::Justification::centred, 1, 0.7f);
         if (i.samples)
         {

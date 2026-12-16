@@ -49,6 +49,7 @@ target_sources(PercForge PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
 )
+target_include_directories(PercForge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)   # UiZoom.h, shared by all plugins
 
 # the artwork behind the panels: the first picture in art/ is built into the plugin (none = plain dark background)
 file(GLOB PERCFORGE_ART_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/art/*.jpg ${CMAKE_CURRENT_SOURCE_DIR}/art/*.png)
@@ -60,6 +61,12 @@ if(PERCFORGE_ART_FILES)
     target_link_libraries(PercForge PRIVATE PercForgeArt)
     target_compile_definitions(PercForge PRIVATE PERCFORGE_ART=1)
 endif()
+
+# the 3D drum kit on the Drum page (KitView.h): model/drumkit.obj + drumkit.mtl, built in
+juce_add_binary_data(PercForgeModel HEADER_NAME PercModel.h NAMESPACE PercModel
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/model/drumkit.obj ${CMAKE_CURRENT_SOURCE_DIR}/model/drumkit.mtl)
+set_target_properties(PercForgeModel PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(PercForge PRIVATE PercForgeModel)
 
 target_compile_definitions(PercForge PUBLIC
     JUCE_WEB_BROWSER=0
