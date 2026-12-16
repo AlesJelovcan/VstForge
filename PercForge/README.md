@@ -142,6 +142,14 @@ reduction, dashed = threshold, markers where Attack / Hold / Decay act. **Attack
 - **Out:** Volume, Pan, Room (send to Space), Velocity (how much softer hits get quieter), Bus.
 - **Mics** (Full packs): Close, Overheads, Room Mic.
 
+## 3D kit
+Press **3D** on the kit panel: the kit is drawn in 3D and moves with every hit, from what you play and from the
+song: heads flex and drums shake, cymbals wobble and ring down (harder hits move more), the hi-hat opens and closes
+(also with MIDI CC4 from a hi-hat pedal). Click a drum or cymbal to play it (near the rim = rimshot, ride bell in
+the middle), drag to turn the kit, wheel to zoom, double-click to go back to the drummer's view. Right-click to load
+your own model (.obj): see [`models/README.md`](models/README.md) for how to name its parts. It is drawn without
+the graphics card, on its own thread, so it works in every host.
+
 ## Grooves: your MIDI files
 Open **Grooves**, press **Open MIDI folder...** and pick a folder of drum grooves (.mid). Every MIDI file in it and its
 subfolders is listed (type in the filter to narrow it: "jazz fill"). Click one to hear it on the current kit (Loop on

@@ -1,4 +1,7 @@
 #include "PluginEditor.h"
+#if PERCFORGE_MODEL
+ #include "PercModel.h"
+#endif
 #if PERCFORGE_ART
  #include "PercArt.h"
 #endif
@@ -166,6 +169,22 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
     // --- pads: a drum kit you can hit ---
     kitView.onHit = [this] (int pad, float velocity) { selectPad (pad); proc.auditionPad (pad, velocity); };
     addAndMakeVisible (kitView);
+
+    // --- 3D kit ---
+    {
+        juce::PropertiesFile::Options o;
+        o.applicationName = "PercForge"; o.filenameSuffix = ".settings"; o.folderName = "PercForge";
+        o.osxLibrarySubFolder = "Application Support";
+        userSettings = std::make_unique<juce::PropertiesFile> (o);
+    }
+    kit3d.onHit = [this] (int pad, float velocity) { selectPad (pad); proc.auditionPad (pad, velocity); };
+    kit3d.padName = [this] (int pad) { return proc.getPadName (pad); };
+    kit3d.onMenu = [this] { showKit3DMenu(); };
+    addChildComponent (kit3d);
+    view3dButton.setClickingTogglesState (true);
+    view3dButton.setTooltip ("Show the kit in 3D: it moves with every hit. Right-click the 3D kit to load your own model (.obj)");
+    view3dButton.onClick = [this] { setKit3D (view3dButton.getToggleState()); };
+    addAndMakeVisible (view3dButton);
     for (int i = 0; i < perc::kNumPads; ++i)
         lastHits[(size_t) i] = proc.getHitCount (i);
 
@@ -368,6 +387,8 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
     setSize (1500, 1040);
     selectPad (0);
     setPage (pageDrum);
+    if (userSettings->getBoolValue ("kit3d", false))
+        setKit3D (true);
     showMessage ("Click a pad to hear it. Drop your own sounds into the buckets, or import a multi-hit take.");
     startTimerHz (30);
 }
@@ -453,6 +474,11 @@ void PercForgeEditor::timerCallback()
     kitView.setSelected (selectedPad);
     kitView.setLearning (learning);
     kitView.tick();
+    if (kit3d.isVisible())
+    {
+        kit3d.setHatPedal (proc.getHatPedal());
+        kit3d.tick();
+    }
 
     const auto title = "Pad " + juce::String (selectedPad + 1) + ": " + proc.getPadName (selectedPad);
     if (padTitle.getText() != title)
@@ -506,6 +532,79 @@ void PercForgeEditor::timerCallback()
     const float padGr = proc.getPadReduction (selectedPad), glueGr = proc.getGlueReduction();
     if (std::abs (padGr - shownPadGr) > 0.05f) { shownPadGr = padGr; repaint (groupRects[(size_t) perc::gStrip]); }
     if (std::abs (glueGr - shownGlueGr) > 0.05f) { shownGlueGr = glueGr; repaint (spaceRect); }
+}
+
+bool PercForgeEditor::loadKitModel()
+{
+    const juce::File own (userSettings->getValue ("kitModel"));
+    if (own.existsAsFile())
+    {
+        auto m = kit3d::loadObj (own.loadFileAsString());
+        if (m.ok()) { kit3d.setModel (std::move (m)); return true; }
+    }
+#if PERCFORGE_MODEL
+    int size = 0;
+    if (const char* data = PercModel::getNamedResource ("drumkit_obj", size))
+    {
+        auto m = kit3d::loadObj (juce::String::fromUTF8 (data, size));
+        if (m.ok()) { kit3d.setModel (std::move (m)); return true; }
+    }
+#endif
+    return false;
+}
+
+void PercForgeEditor::setKit3D (bool on)
+{
+    if (on && ! kit3d.hasModel() && ! loadKitModel())
+    {
+        // no model yet: ask for one
+        view3dButton.setToggleState (false, juce::dontSendNotification);
+        showKit3DMenu();
+        return;
+    }
+    view3dButton.setToggleState (on, juce::dontSendNotification);
+    kitView.setVisible (! on);
+    kit3d.setVisible (on);
+    userSettings->setValue ("kit3d", on);
+    userSettings->saveIfNeeded();
+}
+
+void PercForgeEditor::showKit3DMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Load 3D kit model (.obj)...");
+#if PERCFORGE_MODEL
+    m.addItem (2, "Use the built-in model", userSettings->getValue ("kitModel").isNotEmpty());
+#endif
+    m.addItem (3, "Reset the view", kit3d.hasModel());
+    m.addSeparator();
+    m.addItem (4, "Back to the drawn kit", kit3d.isVisible());
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&view3dButton), [this] (int r)
+    {
+        if (r == 1)
+        {
+            modelChooser = std::make_unique<juce::FileChooser> ("A drum kit model (Wavefront .obj): name its parts Kick, Snare, Tom1, HiHat, Crash1, Ride...",
+                                                                juce::File(), "*.obj");
+            modelChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                       [this] (const juce::FileChooser& fc)
+                                       {
+                                           const auto f = fc.getResult();
+                                           if (! f.existsAsFile()) return;
+                                           auto model = kit3d::loadObj (f.loadFileAsString());
+                                           if (! model.ok()) { showMessage ("That file has no 3D shapes PercForge can read (.obj with faces)."); return; }
+                                           int pieces = 0;
+                                           for (const auto& o : model.objects) pieces += kit3d::padsFor (o).empty() ? 0 : 1;
+                                           userSettings->setValue ("kitModel", f.getFullPathName());
+                                           userSettings->saveIfNeeded();
+                                           kit3d.setModel (std::move (model));
+                                           setKit3D (true);
+                                           showMessage ("3D kit: " + f.getFileName() + ", " + juce::String (pieces) + " pieces play pads");
+                                       });
+        }
+        else if (r == 2) { userSettings->removeValue ("kitModel"); userSettings->saveIfNeeded(); loadKitModel(); setKit3D (true); }
+        else if (r == 3) kit3d.resetView();
+        else if (r == 4) setKit3D (false);
+    });
 }
 
 void PercForgeEditor::setPage (int newPage)
@@ -642,6 +741,8 @@ void PercForgeEditor::resized()
         auto kit = padsRect.reduced (6);
         kit.removeFromTop (16);
         kitView.setBounds (kit);
+        kit3d.setBounds (kit);
+        view3dButton.setBounds (padsRect.getRight() - 52, padsRect.getY() + 2, 46, 18);
     }
     left.removeFromTop (8);
 

@@ -51,6 +51,18 @@ if(PERCFORGE_ART_FILES)
     target_compile_definitions(PercForge PRIVATE PERCFORGE_ART=1)
 endif()
 
+# the 3D kit model: the first .obj in models/ is built into the plugin (none = the 3D view asks for a file)
+file(GLOB PERCFORGE_MODEL_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/models/*.obj)
+if(PERCFORGE_MODEL_FILES)
+    list(SORT PERCFORGE_MODEL_FILES)
+    list(GET PERCFORGE_MODEL_FILES 0 PERCFORGE_MODEL_FILE)
+    configure_file(${PERCFORGE_MODEL_FILE} ${CMAKE_CURRENT_BINARY_DIR}/model/drumkit.obj COPYONLY)
+    juce_add_binary_data(PercForgeModel HEADER_NAME PercModel.h NAMESPACE PercModel SOURCES ${CMAKE_CURRENT_BINARY_DIR}/model/drumkit.obj)
+    set_target_properties(PercForgeModel PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(PercForge PRIVATE PercForgeModel)
+    target_compile_definitions(PercForge PRIVATE PERCFORGE_MODEL=1)
+endif()
+
 target_compile_definitions(PercForge PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_MP3AUDIOFORMAT=1

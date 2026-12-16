@@ -292,7 +292,7 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             engine.render (L + pos, R + pos, e.offset - pos);
             pos = e.offset;
         }
-        if (e.type == 1)      engine.hatPedal = e.value;
+        if (e.type == 1)      { engine.hatPedal = e.value; engine.hatPedalShown.store (e.value); }
         else if (e.type == 2) engine.chokeNote (e.note);
         else                  engine.noteOn (e.note, e.value);
     }

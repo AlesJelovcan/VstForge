@@ -7,6 +7,7 @@
 #include "MixerView.h"
 #include "DrumView.h"
 #include "GroovesView.h"
+#include "Kit3D.h"
 
 // One expression bucket (Ghost / Soft / Hard / Accent) for the selected pad.
 // Drop audio files on it or press "+ Add".
@@ -105,6 +106,15 @@ private:
     KitBuilderView builder;
     MixerView mixer;
     DrumView drumView;
+
+    // the kit in 3D (a model of yours or the built-in one), instead of the drawn kit
+    DrumKit3DView kit3d;
+    juce::TextButton view3dButton { "3D" };
+    std::unique_ptr<juce::FileChooser> modelChooser;
+    std::unique_ptr<juce::PropertiesFile> userSettings;
+    void setKit3D (bool on);
+    bool loadKitModel();          // the user's model if set, else the built-in one
+    void showKit3DMenu();
     GroovesView grooves;
     juce::Rectangle<int> pageRect;
     realkits::Stage shownKitStage = realkits::Stage::idle;
