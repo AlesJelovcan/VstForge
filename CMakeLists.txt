@@ -25,6 +25,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+# Memory: a JUCE compile takes about 1 GB and an LTO link several GB, so "-j$(nproc)" on a many-core machine
+# can run out of RAM. With Ninja, cap them however many jobs are asked for (override: -DFORGE_COMPILE_JOBS=...).
+set(FORGE_COMPILE_JOBS 8 CACHE STRING "Most compiles at once (Ninja)")
+set(FORGE_LINK_JOBS 2 CACHE STRING "Most links at once (Ninja)")
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS forge_compile=${FORGE_COMPILE_JOBS} forge_link=${FORGE_LINK_JOBS})
+set(CMAKE_JOB_POOL_COMPILE forge_compile)
+set(CMAKE_JOB_POOL_LINK forge_link)
+
 if(BUILD_VOXCHAIN)
     add_subdirectory(VoxChain)
 endif()

@@ -210,6 +210,8 @@ SynthForgeEditor::SynthForgeEditor (SynthForgeProcessor& p)
     setResizable (true, true);
     setResizeLimits (860, 560, 1600, 1000);
     setSize (960, 620);
+    addAndMakeVisible (zoom.button);
+    zoom.start();
     timerCallback();
     startTimerHz (15);
 }
@@ -339,7 +341,7 @@ void SynthForgeEditor::paint (juce::Graphics& g)
 void SynthForgeEditor::resized()
 {
     auto r = getLocalBounds().reduced (12);
-    r.removeFromTop (48);   // title
+    zoom.button.setBounds (r.removeFromTop (48).removeFromRight (88).withSizeKeepingCentre (88, 26));   // title row
 
     keysPlate = r.removeFromBottom (112);
     keyboard.setBounds (keysPlate.reduced (18, 14));

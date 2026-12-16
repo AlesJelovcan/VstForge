@@ -496,6 +496,8 @@ MasterForgeEditor::MasterForgeEditor (MasterForgeProcessor& p)
     }
 
     setSize (1480, 790);
+    addAndMakeVisible (zoom.button);
+    zoom.start();
     startTimerHz (30);
 }
 
@@ -554,6 +556,8 @@ void MasterForgeEditor::resized()
     presetBox.setBounds (header.removeFromRight (220).withSizeKeepingCentre (220, 28));
     header.removeFromRight (4);
     prevPreset.setBounds (header.removeFromRight (30).withSizeKeepingCentre (30, 26));
+    header.removeFromRight (12);
+    zoom.button.setBounds (header.removeFromRight (86).withSizeKeepingCentre (86, 26));
     area.removeFromTop (4);
 
     const int gap = 10;

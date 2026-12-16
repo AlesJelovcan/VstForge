@@ -407,6 +407,8 @@ VoxChainEditor::VoxChainEditor (VoxChainProcessor& p)
     addAndMakeVisible (presetBox);
 
     setSize (1320, 660);
+    addAndMakeVisible (zoom.button);
+    zoom.start();
     startTimerHz (30);
 }
 
@@ -554,6 +556,8 @@ void VoxChainEditor::resized()
     auto area = getLocalBounds().reduced (14);
     auto header = area.removeFromTop (46);
     presetBox.setBounds (header.removeFromRight (230).withSizeKeepingCentre (230, 28));
+    header.removeFromRight (12);
+    zoom.button.setBounds (header.removeFromRight (86).withSizeKeepingCentre (86, 26));
     area.removeFromTop (4);
 
     const int gap = 10, rows = (int) rowStarts.size();

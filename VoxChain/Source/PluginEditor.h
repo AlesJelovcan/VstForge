@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "UiZoom.h"
 
 // Hardware look: metal knobs with knurled skirts, LED push buttons, LCD windows for choices and values.
 class VoxLook : public juce::LookAndFeel_V4
@@ -20,6 +21,7 @@ public:
 class VoxChainEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
+    void setScaleFactor (float s) override { zoom.hostScale (s); }   // the host's display scaling, times our window size
     explicit VoxChainEditor (VoxChainProcessor&);
     ~VoxChainEditor() override;
 
@@ -101,4 +103,5 @@ private:
     juce::ComboBox presetBox;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VoxChainEditor)
+    forge::UiZoom zoom { *this, "VoxChain" };   // last: it scales the editor once everything exists
 };

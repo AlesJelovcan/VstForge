@@ -38,6 +38,7 @@ target_sources(VoxChain PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
 )
+target_include_directories(VoxChain PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)   # UiZoom.h, shared by all plugins
 
 # the reverb is PedalForge's (plain C++ headers)
 target_include_directories(VoxChain SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../PedalForge/Source)

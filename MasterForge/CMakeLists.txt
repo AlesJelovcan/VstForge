@@ -38,6 +38,7 @@ target_sources(MasterForge PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
 )
+target_include_directories(MasterForge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)   # UiZoom.h, shared by all plugins
 
 # the artwork behind the rack: the first picture in art/ is built into the plugin (none = a night sky is drawn)
 file(GLOB MASTERFORGE_ART_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/art/*.jpg ${CMAKE_CURRENT_SOURCE_DIR}/art/*.png)

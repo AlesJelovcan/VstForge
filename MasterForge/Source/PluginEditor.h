@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "UiZoom.h"
 #include "HardwareLook.h"
 #include <juce_dsp/juce_dsp.h>
 
@@ -45,6 +46,7 @@ private:
 class MasterForgeEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
+    void setScaleFactor (float s) override { zoom.hostScale (s); }   // the host's display scaling, times our window size
     explicit MasterForgeEditor (MasterForgeProcessor&);
     ~MasterForgeEditor() override;
 
@@ -112,4 +114,5 @@ private:
     float needle[2] { -60.0f, -60.0f };     // VU needles: in, out
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MasterForgeEditor)
+    forge::UiZoom zoom { *this, "MasterForge" };   // last: it scales the editor once everything exists
 };

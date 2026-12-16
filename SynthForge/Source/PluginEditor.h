@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "UiZoom.h"
 #include "HardwareLook.h"
 
 // The sound library: packs > instruments > sounds, as LED push buttons (the lit one is playing).
@@ -28,6 +29,7 @@ private:
 class SynthForgeEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
+    void setScaleFactor (float s) override { zoom.hostScale (s); }   // the host's display scaling, times our window size
     explicit SynthForgeEditor (SynthForgeProcessor&);
     ~SynthForgeEditor() override;
 
@@ -65,4 +67,5 @@ private:
     juce::Rectangle<int> libraryPlate, displayPlate, lcdArea, modelPlate, sharedPlate, keysPlate;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SynthForgeEditor)
+    forge::UiZoom zoom { *this, "SynthForge" };   // last: it scales the editor once everything exists
 };
