@@ -13,11 +13,14 @@
 // sound (the crash chokes).
 // The kit is rendered into an image (again when the size or the view changes); hits, selection, hover and names
 // are drawn over it every frame, as outlines projected from the heads.
+// A drummer (Drummer.h, the "Drummer" button) plays every hit the plugin makes: only the box around them is drawn
+// again while they move (60 times a second, until they settle), into the kit using the kit image's depth.
 
 #include <optional>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "DrumEngine.h"
 #include "Kit3D.h"
+#include "Drummer.h"
 #include "PercModel.h"
 
 namespace kitview
@@ -38,10 +41,11 @@ namespace kitview
     };
 }
 
-class DrumKitView : public juce::Component
+class DrumKitView : public juce::Component, private juce::Timer
 {
 public:
     std::function<void (int pad, float velocity01)> onHit;
+    std::function<void (bool shown)> onDrummerShown;
 
     DrumKitView()
     {
@@ -63,6 +67,43 @@ public:
         for (size_t o = 0; o < m.objs.size(); ++o) playable[o] = objectPiece[o] >= 0;
         for (int pad : kButtonPads)
             if (! inModel (pad)) buttons.push_back ({ pad, {} });
+
+        static_assert ((int) kitview::Hat == (int) perc3d::Drummer::Hat && (int) kitview::Other == (int) perc3d::Drummer::Other);
+        drummer.place (m);
+        for (const auto& p : pieces)
+            if (p.zones)
+                drummer.aim (m.objs[(size_t) p.obj], (perc3d::Drummer::PieceKind) p.spec.kind, p.spec.pad, p.spec.pad2, p.spec.pad3);
+        drummer.aimFeet (5, 20, 29);
+        drummer.update (now());
+        drummerButton.setClickingTogglesState (true);
+        drummerButton.setColour (juce::TextButton::buttonOnColourId, teal);
+        drummerButton.setToggleState (true, juce::dontSendNotification);
+        drummerButton.setTooltip ("Show a drummer who plays along with everything the kit plays");
+        drummerButton.onClick = [this]
+        {
+            setDrummerShown (drummerButton.getToggleState());
+            if (onDrummerShown) onDrummerShown (showDrummer);
+        };
+        addAndMakeVisible (drummerButton);
+    }
+    ~DrumKitView() override { stopTimer(); }
+
+    // a pad sounded (from the editor's timer): the drummer plays it
+    void strike (int pad, float velocity)
+    {
+        if (! showDrummer) return;
+        drummer.strike (pad, velocity, now());
+        if (! isTimerRunning()) startTimerHz (60);
+    }
+    void setHatPedal (float v) { drummer.setHatPedal (v); }
+    void setDrummerShown (bool on)
+    {
+        drummerButton.setToggleState (on, juce::dontSendNotification);
+        if (on == showDrummer) return;
+        showDrummer = on;
+        drummerDirty = true;
+        if (on) { drummer.update (now()); startTimerHz (60); }
+        repaint();
     }
 
     void setPadInfo (int pad, const juce::String& name, const juce::String& note, bool samples)
@@ -94,6 +135,11 @@ public:
             renderCache (px);
         drawFloorShadow (g);
         g.drawImage (cache, kitArea.toFloat());
+        if (showDrummer)
+        {
+            if (drummerDirty) renderDrummer();
+            if (drummerImage.isValid()) g.drawImage (drummerImage, drummerRect);
+        }
         drawOverlays (g);
         drawButtons (g);
         drawLabels (g);
@@ -104,6 +150,7 @@ public:
         auto r = getLocalBounds();
         buttonArea = buttons.empty() ? juce::Rectangle<int>() : r.removeFromBottom (kButtonH);
         kitArea = r;
+        drummerButton.setBounds (kitArea.getRight() - 86, kitArea.getY() + 4, 82, 22);
         // the starting view framed in the kit area; turning and zooming keep this scale and centre
         perc3d::Camera c = defaultCamera();
         c.fit (mesh(), (float) kitArea.getWidth(), (float) kitArea.getHeight());
@@ -201,6 +248,84 @@ private:
     bool cacheDraft = false, dragging = false, dragOrbit = false, moved = false;
     juce::Point<float> downPos;
     std::optional<juce::Point<float>> lastPos;
+
+    perc3d::Drummer drummer;
+    juce::TextButton drummerButton { "Drummer" };
+    bool showDrummer = true, drummerDirty = true;
+    juce::Image drummerImage;
+    juce::Rectangle<float> drummerRect;
+    std::vector<float> kitDepth;      // the kit image's depth, so the drummer is hidden where the kit is nearer
+    perc3d::Camera cacheCam;          // the camera of the kit image, in its pixels
+    int cacheW = 0, cacheH = 0;
+    float cacheDrawScale = 1.0f;
+
+    static double now() { return juce::Time::getMillisecondCounterHiRes() * 0.001; }
+
+    void timerCallback() override
+    {
+        if (! showDrummer || ! drummer.update (now())) { stopTimer(); return; }
+        // only the drummer's box (where they were and where they are) needs drawing again
+        const auto before = drummerRect;
+        drummerDirty = true;
+        const auto box = drummerBox();
+        const auto area = before.isEmpty() ? box : box.getUnion (before);
+        repaint (area.getSmallestIntegerContainer().expanded (2));
+    }
+
+    // the drummer's outline on screen, in the kit image's pixels (empty if off screen)
+    juce::Rectangle<int> drummerPixels() const
+    {
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        for (const auto& p : drummer.mesh().pos)
+        {
+            float sx, sy;
+            if (! cacheCam.project (p, sx, sy)) continue;
+            x0 = juce::jmin (x0, sx); y0 = juce::jmin (y0, sy); x1 = juce::jmax (x1, sx); y1 = juce::jmax (y1, sy);
+        }
+        if (x1 < x0) return {};
+        return juce::Rectangle<int>::leftTopRightBottom ((int) x0 - 2, (int) y0 - 2, (int) x1 + 3, (int) y1 + 3)
+                   .getIntersection ({ 0, 0, cacheW, cacheH });
+    }
+    juce::Rectangle<float> drummerBox() const
+    {
+        const auto b = drummerPixels().toFloat();
+        return { (float) kitArea.getX() + b.getX() / cacheDrawScale, (float) kitArea.getY() + b.getY() / cacheDrawScale,
+                 b.getWidth() / cacheDrawScale, b.getHeight() / cacheDrawScale };
+    }
+
+    void renderDrummer()
+    {
+        drummerDirty = false;
+        drummerImage = {};
+        drummerRect = {};
+        const auto b = drummerPixels();
+        if (b.isEmpty() || kitDepth.empty()) return;
+        auto c = cacheCam;
+        c.cx -= (float) b.getX();
+        c.cy -= (float) b.getY();
+        const perc3d::DepthMap behind { kitDepth.data(), cacheW, cacheH, b.getX(), b.getY() };
+        const int ss = dragging || (double) b.getWidth() * b.getHeight() * 4.0 > 1.5e6 ? 1 : 2;
+        std::vector<std::uint32_t> pixels;
+        perc3d::render (drummer.mesh(), c, b.getWidth(), b.getHeight(), ss, pixels, nullptr, &behind);
+        drummerImage = toImage (pixels, b.getWidth(), b.getHeight());
+        drummerRect = drummerBox();
+    }
+
+    static juce::Image toImage (const std::vector<std::uint32_t>& pixels, int w, int h)
+    {
+        juce::Image img (juce::Image::ARGB, w, h, true);
+        // both are premultiplied 0xAARRGGBB words
+        juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < h; ++y)
+        {
+            auto* line = bd.getLinePointer (y);
+            for (int x = 0; x < w; ++x)
+                if (const auto v = pixels[(size_t) y * (size_t) w + (size_t) x]; v != 0)
+                    reinterpret_cast<juce::PixelARGB*> (line + x * bd.pixelStride)
+                    ->setARGB ((juce::uint8) (v >> 24), (juce::uint8) (v >> 16), (juce::uint8) (v >> 8), (juce::uint8) v);
+        }
+        return img;
+    }
 
     const juce::Colour accent { 0xffff8a3d }, blood { 0xffd6455d }, teal { 0xff4fd1c5 };
 
@@ -343,21 +468,14 @@ private:
         c.cx = (c.cx - (float) kitArea.getX()) * drawScale;
         c.cy = (c.cy - (float) kitArea.getY()) * drawScale;
         std::vector<std::uint32_t> pixels;
-        perc3d::render (mesh(), c, rw, rh, ss, pixels);
+        perc3d::render (mesh(), c, rw, rh, ss, pixels, &kitDepth);
+        cacheCam = c;
+        cacheW = rw;
+        cacheH = rh;
+        cacheDrawScale = drawScale;
+        drummerDirty = true;
 
-        juce::Image img (juce::Image::ARGB, rw, rh, true);
-        {
-            // both are premultiplied 0xAARRGGBB words
-            juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
-            for (int y = 0; y < rh; ++y)
-            {
-                auto* line = bd.getLinePointer (y);
-                for (int x = 0; x < rw; ++x)
-                    if (const auto v = pixels[(size_t) y * (size_t) rw + (size_t) x]; v != 0)
-                        reinterpret_cast<juce::PixelARGB*> (line + x * bd.pixelStride)
-                        ->setARGB ((juce::uint8) (v >> 24), (juce::uint8) (v >> 16), (juce::uint8) (v >> 8), (juce::uint8) v);
-            }
-        }
+        const auto img = toImage (pixels, rw, rh);
         cache = (rw == w && rh == h) ? img : img.rescaled (w, h, juce::Graphics::mediumResamplingQuality);
     }
 

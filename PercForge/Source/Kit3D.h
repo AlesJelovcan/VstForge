@@ -420,12 +420,30 @@ namespace detail
     }
 }
 
+// Depth of an image rendered earlier with the same camera (1 / distance per output pixel, 0 = nothing there), so a
+// second mesh (the drummer) can be drawn into it: an output pixel (x, y) of the second render is pixel (x + ox, y + oy)
+// of this map, and a sample is hidden where the earlier image is nearer.
+struct DepthMap
+{
+    const float* z = nullptr;
+    int w = 0, h = 0, ox = 0, oy = 0;
+    float at (int x, int y) const
+    {
+        x += ox; y += oy;
+        return (x < 0 || y < 0 || x >= w || y >= h) ? 0.0f : z[(size_t) y * (size_t) w + (size_t) x];
+    }
+};
+
 // Renders the mesh into w x h premultiplied ARGB pixels (0 = nothing there), ss x ss samples per pixel.
 // The camera's f, cx, cy are in output pixels. Horizontal bands are rendered on several threads; within a band
 // the nearest triangle per sample is found first and only that one is shaded.
-inline void render (const Mesh& m, const Camera& cam, int w, int h, int ss, std::vector<std::uint32_t>& out)
+// depthOut (optional) receives the depth of each output pixel (its nearest sample); behind (optional) hides what is
+// behind an earlier render.
+inline void render (const Mesh& m, const Camera& cam, int w, int h, int ss, std::vector<std::uint32_t>& out,
+                    std::vector<float>* depthOut = nullptr, const DepthMap* behind = nullptr)
 {
     out.assign ((size_t) w * (size_t) h, 0u);
+    if (depthOut != nullptr) depthOut->assign ((size_t) std::max (0, w) * (size_t) std::max (0, h), 0.0f);
     if (m.empty() || w <= 0 || h <= 0) return;
     ss = std::max (1, ss);
     const int W = w * ss;
@@ -502,6 +520,7 @@ inline void render (const Mesh& m, const Camera& cam, int w, int h, int ss, std:
                         if (w0 < 0 || w1 < 0 || w2 < 0) continue;
                         const float iz = w0 * a.iz + w1 * b.iz + w2 * c.iz;
                         if (iz <= zbuf[idx]) continue;
+                        if (behind != nullptr && iz <= behind->at (x / ss, y / ss) * 1.0005f) continue;
                         zbuf[idx] = iz;
                         tid[idx] = s.tri;
                         q0b[idx] = w0 * a.iz / iz;
@@ -535,6 +554,14 @@ inline void render (const Mesh& m, const Camera& cam, int w, int h, int ss, std:
                 for (int x = 0; x < w; ++x)
                 {
                     std::uint32_t r = 0, g = 0, bl = 0, al = 0;
+                    if (depthOut != nullptr)
+                    {
+                        float z = 0.0f;
+                        for (int j = 0; j < ss; ++j)
+                            for (int i = 0; i < ss; ++i)
+                                z = std::max (z, zbuf[(size_t) ((y - oy0) * ss + j) * (size_t) W + (size_t) (x * ss + i)]);
+                        (*depthOut)[(size_t) y * (size_t) w + (size_t) x] = z;
+                    }
                     for (int j = 0; j < ss; ++j)
                     {
                         const std::uint32_t* row = col.data() + (size_t) ((y - oy0) * ss + j) * (size_t) W + (size_t) (x * ss);

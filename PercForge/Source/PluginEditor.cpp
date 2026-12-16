@@ -166,6 +166,8 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
     // --- pads: a drum kit you can hit ---
     kitView.onHit = [this] (int pad, float velocity) { selectPad (pad); proc.auditionPad (pad, velocity); };
     addAndMakeVisible (kitView);
+    kitView.setDrummerShown ((bool) proc.apvts.state.getProperty ("showDrummer", true));
+    kitView.onDrummerShown = [this] (bool on) { proc.apvts.state.setProperty ("showDrummer", on, nullptr); };
     for (int i = 0; i < perc::kNumPads; ++i)
         lastHits[(size_t) i] = proc.getHitCount (i);
 
@@ -448,12 +450,14 @@ void PercForgeEditor::timerCallback()
         {
             lastHits[idx] = hits;
             kitView.flash (i);
+            kitView.strike (i, proc.getHitVelocity (i));
         }
         const int note = (int) proc.apvts.getRawParameterValue (PercForgeProcessor::paramId (i, noteField))->load();
         kitView.setPadInfo (i, proc.getPadName (i), juce::MidiMessage::getMidiNoteName (note, true, true, 3), proc.padHasSamples (i));
     }
     kitView.setSelected (selectedPad);
     kitView.setLearning (learning);
+    kitView.setHatPedal (proc.getHatPedal());
     kitView.tick();
 
     const auto title = "Pad " + juce::String (selectedPad + 1) + ": " + proc.getPadName (selectedPad);

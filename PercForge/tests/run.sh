@@ -8,6 +8,8 @@ CXX="${CXX:-g++}"
 ./bin/perctest
 "$CXX" -std=c++17 -O2 -Wall -Wextra -pthread -I../Source kit3dtest.cpp -o bin/kit3dtest
 ./bin/kit3dtest
+"$CXX" -std=c++17 -O2 -Wall -Wextra -pthread -I../Source drummertest.cpp -o bin/drummertest
+./bin/drummertest
 if [[ "${1:-}" == "--full" ]]; then
     "$CXX" -std=c++17 -O1 -g -fsanitize=address,undefined -I../Source perctest.cpp -o bin/perctest_asan
     ./bin/perctest_asan >/dev/null && echo "perctest (ASan) ok"
