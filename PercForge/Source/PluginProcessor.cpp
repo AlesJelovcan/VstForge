@@ -133,6 +133,9 @@ PercForgeProcessor::PercForgeProcessor()
         setPadName (pad, perc::kitPadName (0, pad));
 
     formatManager.registerBasicFormats();
+    pluginFormats.addFormat (new juce::VST3PluginFormat());
+    for (int b = 0; b < perc::kNumBuses; ++b)
+        engine.inserts[(size_t) b] = &busPlugs[(size_t) b];
     loadMidiMap();
     startTimerHz (20);
 }
@@ -140,6 +143,12 @@ PercForgeProcessor::PercForgeProcessor()
 PercForgeProcessor::~PercForgeProcessor()
 {
     stopTimer();
+    for (auto& w : busWindows) w.reset();   // the plugins' windows go before the plugins
+    for (int b = 0; b < perc::kNumBuses; ++b)
+    {
+        engine.inserts[(size_t) b] = nullptr;
+        unloadBusPlugin (b);
+    }
     if (kitJob != nullptr)
         kitJob->stopThread (10000);
     for (auto& s : engine.sampleSets)
@@ -165,15 +174,234 @@ void PercForgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     masterGain.reset (sampleRate, 0.05);
     masterGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (masterRaw->load()));
     humanizer.prepare (sampleRate);
+    for (auto& bp : busPlugs) bp.prepare (sampleRate, samplesPerBlock);
     updateLatency();
 }
 
 // the humanizer's lookahead is latency only while it is on
+// plus the slowest bus plugin: every other bus (and the pads' room send) is delayed to stay in time with it
 void PercForgeProcessor::updateLatency()
 {
-    const int want = humOnRaw->load() > 0.5f ? (int) std::floor (humRaw[9]->load() * getSampleRate() / 1000.0) : 0;
+    int slowest = 0;
+    for (const auto& bp : busPlugs) slowest = juce::jmax (slowest, bp.latencyNow());
+    slowest = juce::jmin (slowest, perc::kMaxBusDelay - 1);
+    for (int b = 0; b < perc::kNumBuses; ++b)
+        engine.busDelay[(size_t) b].store (slowest - juce::jmin (slowest, busPlugs[(size_t) b].latencyNow()));
+    engine.sendDelay.store (slowest);
+    const int want = (humOnRaw->load() > 0.5f ? (int) std::floor (humRaw[9]->load() * getSampleRate() / 1000.0) : 0) + slowest;
     if (want != getLatencySamples())
         setLatencySamples (want);
+}
+
+// ------------------------------------------------------------------ plugins on the busses
+
+void HostedBus::prepare (double sampleRate, int blockSize, bool reprepare)
+{
+    sr = sampleRate; block = juce::jmax (32, blockSize);
+    const juce::SpinLock::ScopedLockType sl (lock);   // the audio thread uses 'buffer' under this lock too
+    if (instance != nullptr && reprepare)
+    {
+        instance->releaseResources();
+        instance->prepareToPlay (sr, block);
+        latency.store (instance->getLatencySamples());
+    }
+    const int ch = instance != nullptr ? juce::jmax (instance->getTotalNumInputChannels(), instance->getTotalNumOutputChannels()) : 2;
+    buffer.setSize (juce::jmax (2, ch), block, false, true, false);
+}
+
+bool HostedBus::processInsert (float* L, float* R, int n)
+{
+    const juce::SpinLock::ScopedTryLockType sl (lock);
+    if (! sl.isLocked() || instance == nullptr)
+        return false;
+    const int inCh = instance->getTotalNumInputChannels(), outCh = instance->getTotalNumOutputChannels();
+    const int ch = juce::jmax (1, inCh, outCh);
+    if (ch > buffer.getNumChannels())
+        return false;   // never allocate here: wait for the next prepare
+    for (int off = 0; off < n; off += block)
+    {
+        const int m = juce::jmin (block, n - off);
+        buffer.setSize (ch, m, false, false, true);
+        buffer.clear();
+        if (inCh >= 2) { buffer.copyFrom (0, 0, L + off, m); buffer.copyFrom (1, 0, R + off, m); }
+        else if (inCh == 1) { buffer.copyFrom (0, 0, L + off, m, 0.5f); buffer.addFrom (0, 0, R + off, m, 0.5f); }
+        instance->processBlock (buffer, midi);
+        midi.clear();
+        if (outCh >= 2) { std::copy (buffer.getReadPointer (0), buffer.getReadPointer (0) + m, L + off);
+                          std::copy (buffer.getReadPointer (1), buffer.getReadPointer (1) + m, R + off); }
+        else if (outCh == 1) { std::copy (buffer.getReadPointer (0), buffer.getReadPointer (0) + m, L + off);
+                               std::copy (buffer.getReadPointer (0), buffer.getReadPointer (0) + m, R + off); }
+    }
+    latency.store (instance->getLatencySamples());
+    return true;
+}
+
+juce::Array<juce::File> PercForgeProcessor::findBusPlugins() const
+{
+    juce::Array<juce::File> found;
+    const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    juce::Array<juce::File> dirs;
+   #if JUCE_WINDOWS
+    dirs.add (juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory).getChildFile ("Common Files").getChildFile ("VST3"));
+    dirs.add (juce::File::getSpecialLocation (juce::File::windowsLocalAppData).getChildFile ("Programs").getChildFile ("Common").getChildFile ("VST3"));
+   #elif JUCE_MAC
+    dirs.add (juce::File ("/Library/Audio/Plug-Ins/VST3"));
+    dirs.add (home.getChildFile ("Library/Audio/Plug-Ins/VST3"));
+   #else
+    dirs.add (home.getChildFile (".vst3")); dirs.add (juce::File ("/usr/lib/vst3")); dirs.add (juce::File ("/usr/local/lib/vst3"));
+   #endif
+    for (const auto& dir : dirs)
+        if (dir.isDirectory())
+            for (const auto& f : dir.findChildFiles (juce::File::findFilesAndDirectories, false, "*.vst3"))
+                if (! f.getFileName().containsIgnoreCase ("PercForge"))   // never load ourselves
+                    found.add (f);
+    std::sort (found.begin(), found.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareIgnoreCase (b.getFileName()) < 0; });
+    return found;
+}
+
+juce::String PercForgeProcessor::loadBusPlugin (int bus, const juce::File& vst3, const juce::MemoryBlock* state)
+{
+    if (vst3.getFileName().containsIgnoreCase ("PercForge"))
+        return "PercForge can't load itself onto its own bus";
+    juce::OwnedArray<juce::PluginDescription> types;
+    for (auto* format : pluginFormats.getFormats())
+        if (format->fileMightContainThisPluginType (vst3.getFullPathName()))
+            format->findAllTypesForFile (types, vst3.getFullPathName());
+    if (types.isEmpty())
+        return vst3.getFileName() + ": couldn't read the plugin";
+    for (auto* t : types)                       // prefer an effect over an instrument
+        if (! t->isInstrument)
+            return loadBusPlugin (bus, *t, state);
+    return loadBusPlugin (bus, *types[0], state);
+}
+
+juce::String PercForgeProcessor::loadBusPlugin (int bus, const juce::PluginDescription& desc, const juce::MemoryBlock* state)
+{
+    jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
+    if (! juce::isPositiveAndBelow (bus, perc::kNumBuses)) return "No such bus";
+    // In the LV2 build JUCE runs its own message thread: closing a project with a hosted JUCE plugin can then hang
+    // (the same trouble PedalForge's FX Loop had), so only the VST3 PercForge hosts.
+    if (! canHostPlugins())
+        return "Plugins on the busses work in the VST3 PercForge: load that one instead of the LV2";
+    auto& bp = busPlugs[(size_t) bus];
+    juce::String error;
+    const double sr = getSampleRate() > 0 ? getSampleRate() : 48000.0;
+    const int bs = juce::jmax (32, getBlockSize() > 0 ? getBlockSize() : 512);
+    auto inst = pluginFormats.createPluginInstance (desc, sr, bs, error);
+    if (inst == nullptr)
+        return error.isNotEmpty() ? error : juce::String ("Couldn't load ") + desc.name;
+
+    juce::AudioProcessor::BusesLayout stereo;   // ask for stereo in/out if the plugin can do it
+    stereo.inputBuses.add (juce::AudioChannelSet::stereo());
+    stereo.outputBuses.add (juce::AudioChannelSet::stereo());
+    if (inst->getBusCount (true) == 1 && inst->getBusCount (false) == 1 && inst->checkBusesLayoutSupported (stereo))
+        inst->setBusesLayout (stereo);
+    inst->prepareToPlay (sr, bs);
+    if (state != nullptr && state->getSize() > 0)
+        inst->setStateInformation (state->getData(), (int) state->getSize());
+
+    busWindows[(size_t) bus].reset();
+    {
+        const juce::ScopedLock stl (bp.stateLock);
+        const juce::SpinLock::ScopedLockType sl (bp.lock);
+        std::swap (bp.instance, inst);
+        bp.latency.store (bp.instance->getLatencySamples());
+    }
+    bp.prepare (sr, bs, false);   // already prepared above (sizes the buffer for its channels)
+    if (inst != nullptr) inst->releaseResources();   // the previous plugin, freed at the end of this scope
+    bp.desc = desc;
+    bp.loaded.store (true);
+    updateLatency();
+    return {};
+}
+
+void PercForgeProcessor::unloadBusPlugin (int bus)
+{
+    if (! juce::isPositiveAndBelow (bus, perc::kNumBuses)) return;
+    auto& bp = busPlugs[(size_t) bus];
+    busWindows[(size_t) bus].reset();
+    std::unique_ptr<juce::AudioPluginInstance> old;
+    {
+        const juce::ScopedLock stl (bp.stateLock);
+        const juce::SpinLock::ScopedLockType sl (bp.lock);
+        bp.loaded.store (false);
+        std::swap (old, bp.instance);
+        bp.latency.store (0);
+    }
+    if (old != nullptr) old->releaseResources();   // destroyed at the end of this function, outside the locks
+    bp.desc = {};
+    bp.bypassed.store (false);
+    updateLatency();
+}
+
+void PercForgeProcessor::showBusPluginWindow (int bus)
+{
+    auto& bp = busPlugs[(size_t) bus];
+    if (bp.instance == nullptr)
+        return;
+    auto& w = busWindows[(size_t) bus];
+    if (w == nullptr)
+    {
+        auto* ed = bp.instance->createEditorIfNeeded();
+        if (ed == nullptr)
+            ed = new juce::GenericAudioProcessorEditor (*bp.instance);
+        w = std::make_unique<BusPluginWindow> (juce::String (perc::busName (bus)) + " bus: " + bp.desc.name, ed);
+    }
+    w->setVisible (true);
+    w->toFront (true);
+}
+
+// saved with the project: which plugin, on or off, and its settings
+juce::ValueTree PercForgeProcessor::saveBusPlugs()
+{
+    {
+        const juce::ScopedLock pl (pendingLock);
+        if (pendingBusPlugs.isValid())
+            return pendingBusPlugs.createCopy();   // not loaded yet: keep what the project had
+    }
+    juce::ValueTree t ("BUSPLUGS");
+    for (int b = 0; b < perc::kNumBuses; ++b)
+    {
+        auto& bp = busPlugs[(size_t) b];
+        const juce::ScopedLock stl (bp.stateLock);
+        if (bp.instance == nullptr) continue;
+        juce::ValueTree e ("P");
+        e.setProperty ("bus", b, nullptr);
+        e.setProperty ("on", ! bp.bypassed.load(), nullptr);
+        if (auto xml = bp.desc.createXml())
+            e.setProperty ("desc", xml->toString (juce::XmlElement::TextFormat().singleLine()), nullptr);
+        juce::MemoryBlock mb;
+        bp.instance->getStateInformation (mb);
+        e.setProperty ("state", mb.toBase64Encoding(), nullptr);
+        t.appendChild (e, nullptr);
+    }
+    return t;
+}
+
+void PercForgeProcessor::restoreBusPlugs (const juce::ValueTree& tree)
+{
+    std::array<bool, perc::kNumBuses> wanted {};
+    for (const auto& e : tree)
+    {
+        const int b = e.getProperty ("bus", -1);
+        if (! juce::isPositiveAndBelow (b, perc::kNumBuses)) continue;
+        juce::PluginDescription desc;
+        if (auto xml = juce::parseXML (e.getProperty ("desc").toString()))
+            desc.loadFromXml (*xml);
+        juce::MemoryBlock mb;
+        mb.fromBase64Encoding (e.getProperty ("state").toString());
+        const auto err = loadBusPlugin (b, desc, &mb);
+        if (err.isEmpty())
+        {
+            busPlugs[(size_t) b].bypassed.store (! (bool) e.getProperty ("on", true));
+            wanted[(size_t) b] = true;
+        }
+        else
+            juce::Logger::outputDebugString ("[PercForge] " + juce::String (perc::busName (b)) + " bus plugin: " + err);
+    }
+    for (int b = 0; b < perc::kNumBuses; ++b)
+        if (! wanted[(size_t) b] && hasBusPlugin (b)) unloadBusPlugin (b);
+    updateLatency();
 }
 
 void PercForgeProcessor::syncParams()
@@ -337,6 +565,16 @@ perc::HumanRole PercForgeProcessor::humanRole (const perc::Humanizer::Event& e) 
 
 void PercForgeProcessor::timerCallback()
 {
+    {
+        // bus plugins of a project that was opened on another thread: plugins are created on this one
+        juce::ValueTree pending;
+        {
+            const juce::ScopedLock pl (pendingLock);
+            std::swap (pending, pendingBusPlugs);
+        }
+        if (pending.isValid())
+            restoreBusPlugs (pending);
+    }
     updateLatency();
     // finish MIDI learn
     // finish MIDI learn: the note heard now plays that pad (a MIDI map entry; the pad keeps its own note too)
@@ -1348,6 +1586,9 @@ void PercForgeProcessor::getStateInformation (juce::MemoryBlock& destData)
             kitTree.setProperty ("s" + juce::String (s), kitChoice[(size_t) s], nullptr);
     state.appendChild (kitTree, nullptr);
 
+    state.removeChild (state.getChildWithName ("BUSPLUGS"), nullptr);
+    state.appendChild (saveBusPlugs(), nullptr);
+
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -1363,6 +1604,19 @@ void PercForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
     tree.removeChild (tree.getChildWithName ("SAMPLES"), nullptr);
     const auto kitTree = tree.getChildWithName ("KIT").createCopy();
     tree.removeChild (tree.getChildWithName ("KIT"), nullptr);
+    auto plugs = tree.getChildWithName ("BUSPLUGS").createCopy();
+    tree.removeChild (tree.getChildWithName ("BUSPLUGS"), nullptr);
+    if (! plugs.isValid()) plugs = juce::ValueTree ("BUSPLUGS");   // an older project: no plugins on the busses
+    if (juce::MessageManager::existsAndIsCurrentThread())
+    {
+        { const juce::ScopedLock pl (pendingLock); pendingBusPlugs = {}; }
+        restoreBusPlugs (plugs);
+    }
+    else
+    {
+        const juce::ScopedLock pl (pendingLock);
+        pendingBusPlugs = plugs;
+    }
     for (int s = 0; s < realkits::kNumSlots; ++s)
         kitChoice[(size_t) s] = kitTree.getProperty ("s" + juce::String (s)).toString();
     fullKit = (bool) kitTree.getProperty ("full", false);

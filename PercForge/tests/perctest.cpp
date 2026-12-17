@@ -324,6 +324,95 @@ static void testBussesAndStereo()
     for (auto* e : { e1.get(), e2.get(), e3.get(), e4.get(), e5.get() }) e->sampleSets[10].store (nullptr);
 }
 
+// Plugins on the busses (BusInsert): they run after the bus's EQ/compressor, a bus with a plugin keeps running when
+// silent (tape hiss, tails), and the latency compensation delays keep every bus in time with the slowest plugin.
+struct FakeDelayPlugin : BusInsert
+{
+    int d = 300; bool on = true; float hiss = 0.0f;
+    std::vector<float> l = std::vector<float> (4096, 0.0f), r = std::vector<float> (4096, 0.0f);
+    int pos = 0;
+    bool inUse() const override { return on; }
+    bool processInsert (float* L, float* R, int n) override
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            l[(size_t) pos] = L[i]; r[(size_t) pos] = R[i];
+            const int rd = (pos - d + 4096) % 4096;
+            L[i] = l[(size_t) rd] + hiss; R[i] = r[(size_t) rd] + hiss;
+            pos = (pos + 1) % 4096;
+        }
+        return true;
+    }
+};
+
+static void testBusPlugins()
+{
+    const double sr = 48000.0;
+    auto smp = std::make_shared<Sample>();
+    smp->sampleRate = sr;
+    for (int i = 0; i < (int) sr / 2; ++i) smp->data.push_back (0.3f * std::sin (kTwoPi * 440.0f * (float) i / (float) sr));
+    SampleSet set; set.buckets[2].push_back (smp);
+    auto make = [&]
+    {
+        auto e = std::make_unique<Engine>();
+        e->prepare (sr);
+        for (int p : { 10, 11 })
+        {
+            auto& pp = e->pads[(size_t) p];   // sample-only pads
+            pp.note = p == 10 ? 49 : 57; pp.synthLevel = 0.0f; pp.sampleLevel = 1.0f; pp.drive = 0.0f; pp.velSens = 0.0f;
+            pp.bodyLevel = 0.0f; pp.toneLevel = 0.0f; pp.noiseLevel = 0.0f; pp.click = 0.0f; pp.space = 0.0f;
+            pp.bus = p == 10 ? 4 : 1;
+            e->sampleSets[(size_t) p].store (&set);
+        }
+        return e;
+    };
+    // the first sample where a pad (alone) is heard
+    auto onset = [&] (Engine& e, int note)
+    {
+        std::vector<float> L (8192, 0.0f), R (8192, 0.0f);
+        e.noteOn (note, 0.8f);
+        for (int pos = 0; pos < 8192; pos += 256) e.render (L.data() + pos, R.data() + pos, 256);
+        for (int i = 0; i < 8192; ++i) if (std::abs (L[(size_t) i]) > 1e-4f) return i;
+        return -1;
+    };
+    FakeDelayPlugin plug;
+
+    auto e1 = make();
+    e1->inserts[4] = &plug;
+    const int late = onset (*e1, 49);
+    check (std::abs (late - 300) <= 2, "a plugin on the cymbal bus runs (its 300-sample delay heard)", late);
+
+    // compensation as the processor sets it: the other busses wait for the slowest plugin
+    auto e2 = make();
+    FakeDelayPlugin plug2;
+    e2->inserts[4] = &plug2;
+    for (int b = 0; b < kNumBuses; ++b) e2->busDelay[(size_t) b].store (b == 4 ? 0 : 300);
+    e2->sendDelay.store (300);
+    const int cym = onset (*e2, 49);
+    auto e3 = make();
+    FakeDelayPlugin plug3;
+    e3->inserts[4] = &plug3;
+    for (int b = 0; b < kNumBuses; ++b) e3->busDelay[(size_t) b].store (b == 4 ? 0 : 300);
+    const int snare = onset (*e3, 57);
+    check (std::abs (cym - snare) <= 2, "other busses wait for the plugin's latency (onset difference)", std::abs (cym - snare));
+
+    // turned off: straight through
+    auto e4 = make();
+    FakeDelayPlugin off; off.on = false;
+    e4->inserts[4] = &off;
+    check (onset (*e4, 49) <= 2, "a plugin turned off passes the bus straight through");
+
+    // a bus with a plugin keeps running without hits (a tape machine's hiss is heard)
+    auto e5 = make();
+    FakeDelayPlugin tape; tape.hiss = 0.001f;
+    e5->inserts[4] = &tape;
+    std::vector<float> L (2048, 0.0f), R (2048, 0.0f);
+    e5->render (L.data(), R.data(), 2048);
+    check (std::abs (L[1000]) > 0.0005f, "a bus plugin runs while the bus is silent", L[1000]);
+    for (auto* e : { e1.get(), e2.get(), e3.get(), e4.get(), e5.get() })
+        for (int p : { 10, 11 }) e->sampleSets[(size_t) p].store (nullptr);
+}
+
 // Drum shape: hold, low / high cut, punch / sustain, and the Drum page's preview
 static void testShape()
 {
@@ -686,6 +775,7 @@ int main()
     testStrip();
     testEngine();
     testBussesAndStereo();
+    testBusPlugins();
     testShape();
     testMics();
     testGroovePlayer();

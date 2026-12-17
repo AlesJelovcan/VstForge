@@ -2,6 +2,8 @@
 // The mixer page: one channel per group bus (Kick, Snare, Toms, Hats, Cymbals, Perc). Each pad goes to one bus
 // (the "Bus" knob of its channel strip); a bus has its own EQ, compressor, room send, pan and level, then the glue
 // compressor and master follow. Same signal flow as a drummer's desk: close mics -> group -> mix bus.
+// Each bus can also take a plugin (VST3: an outboard compressor, tape, a TONE3000 capture ...), after its own EQ and
+// compressor, like an insert on a desk.
 
 #include "PluginProcessor.h"
 #include "HardwareLook.h"
@@ -48,6 +50,14 @@ public:
             r.onClick = [this, b] { proc.resetBus (b); };
             addAndMakeVisible (r);
         }
+        for (int b = 0; b < perc::kNumBuses; ++b)
+        {
+            auto& pb = plugButtons[(size_t) b];
+            pb.getProperties().set ("noLed", true);
+            pb.onClick = [this, b] { showPluginMenu (b); };
+            addAndMakeVisible (pb);
+        }
+        updatePluginButtons();
         presetButton.getProperties().set ("noLed", true);
         presetButton.setTooltip ("Reset the whole mixer, or start from a mix (all six busses and Glue)");
         presetButton.onClick = [this]
@@ -80,6 +90,7 @@ public:
             l << (l.isEmpty() ? "" : ", ") << proc.getPadName (pad).upToFirstOccurrenceOf (" (", false, false);
         }
         if (lists != padLists) { padLists = lists; changed = true; }
+        updatePluginButtons();
         if (changed) repaint();
     }
 
@@ -132,7 +143,7 @@ public:
         area.removeFromTop (4);
         const int colW = area.getWidth() / perc::kNumBuses;
         // knob layout per column: EQ 2x2, compressor 3+2, then room / pan / level
-        const int top = area.getY() + 62;
+        const int top = area.getY() + 88;   // under the pad list and the plugin button
         const int bottom = area.getBottom() - 36;
         const int knobH = juce::jlimit (52, 80, (bottom - top - 3 * 22 - 160) / 5);
         const int step = knobH + 6;   // room between a value and the next label
@@ -144,6 +155,7 @@ public:
             auto col = area.removeFromLeft (colW).reduced (3, 0);
             columns[(size_t) b] = col;
             resetButtons[(size_t) b].setBounds (col.getRight() - 50, col.getY() + 3, 46, 16);
+            plugButtons[(size_t) b].setBounds (col.getX() + 6, col.getY() + 60, col.getWidth() - 12, 22);
             auto inner = col.reduced (4, 0);
             auto place = [&] (int k, int x, int y, int w, int h)
             {
@@ -174,6 +186,86 @@ public:
     }
 
 private:
+    void updatePluginButtons()
+    {
+        for (int b = 0; b < perc::kNumBuses; ++b)
+        {
+            auto& pb = plugButtons[(size_t) b];
+            juce::String text = "+ Plug-in", tip = "Put a plugin on this bus (a compressor, tape, a TONE3000 capture ...): "
+                                                     "it comes after the bus's EQ and compressor";
+            if (proc.hasBusPlugin (b))
+            {
+                const bool on = proc.isBusPluginOn (b);
+                text = proc.getBusPluginName (b) + (on ? "" : " (off)");
+                tip = "Click: open it, turn it off, swap or remove it";
+                const int lat = proc.getBusPluginLatency (b);
+                if (on && lat > 0)
+                    tip << ". It delays the sound by " << lat << " samples; the other busses wait for it, so the kit stays together";
+            }
+            if (pb.getButtonText() != text) pb.setButtonText (text);
+            if (pb.getTooltip() != tip) pb.setTooltip (tip);
+            pb.setColour (juce::TextButton::textColourOffId, proc.hasBusPlugin (b) && proc.isBusPluginOn (b) ? busColour (b) : Colours::dimText);
+        }
+    }
+
+    void loadPlugin (int b, const juce::File& f)
+    {
+        const auto err = proc.loadBusPlugin (b, f);
+        if (err.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't load the plugin", err);
+        else
+            proc.showBusPluginWindow (b);   // most need a choice first (TONE3000: which capture)
+        updatePluginButtons();
+    }
+
+    void showPluginMenu (int b)
+    {
+        juce::PopupMenu m;
+        if (! proc.canHostPlugins())
+        {
+            m.addItem (1, "Plugins on the busses work in the VST3 PercForge (this is the LV2)", false);
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&plugButtons[(size_t) b]));
+            return;
+        }
+        found = proc.findBusPlugins();
+        juce::PopupMenu list;
+        for (int i = 0; i < found.size(); ++i)
+            list.addItem (100 + i, found[i].getFileNameWithoutExtension());
+        if (found.isEmpty())
+            list.addItem (2, "No VST3 plugins found in the usual folders", false);
+        list.addSeparator();
+        list.addItem (99, "Other file...");
+        if (proc.hasBusPlugin (b))
+        {
+            m.addItem (10, "Open " + proc.getBusPluginName (b));
+            m.addItem (11, proc.isBusPluginOn (b) ? "Turn it off (bypass)" : "Turn it on");
+            m.addSubMenu ("Replace with", list);
+            m.addSeparator();
+            m.addItem (12, "Remove");
+        }
+        else
+            m = list;
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&plugButtons[(size_t) b]),
+                         [this, b] (int id)
+        {
+            if (id == 10) proc.showBusPluginWindow (b);
+            else if (id == 11) proc.setBusPluginOn (b, ! proc.isBusPluginOn (b));
+            else if (id == 12) proc.unloadBusPlugin (b);
+            else if (id >= 100 && id - 100 < found.size()) loadPlugin (b, found[id - 100]);
+            else if (id == 99)
+            {
+                chooser = std::make_unique<juce::FileChooser> ("Choose a VST3 plugin", juce::File(), "*.vst3");
+                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                          | juce::FileBrowserComponent::canSelectDirectories,   // a .vst3 is a folder on Linux and macOS
+                                      [this, b] (const juce::FileChooser& fc)
+                                      {
+                                          if (fc.getResult() != juce::File()) loadPlugin (b, fc.getResult());
+                                      });
+            }
+            updatePluginButtons();
+        });
+    }
+
     static juce::Colour colourFor (int k)
     {
         if (k < 4) return Colours::tone;          // EQ
@@ -194,6 +286,9 @@ private:
     std::array<juce::TextButton, perc::kNumBuses> resetButtons { juce::TextButton ("Reset"), juce::TextButton ("Reset"), juce::TextButton ("Reset"),
                                                                  juce::TextButton ("Reset"), juce::TextButton ("Reset"), juce::TextButton ("Reset") };
     std::array<std::array<Cell, PercForgeProcessor::kNumBusSpecs>, perc::kNumBuses> cells;
+    std::array<juce::TextButton, perc::kNumBuses> plugButtons;
+    juce::Array<juce::File> found;   // the plugin list of the open menu
+    std::unique_ptr<juce::FileChooser> chooser;
     std::array<juce::Rectangle<int>, perc::kNumBuses> columns;
     std::array<float, perc::kNumBuses> shownGr {};
     std::array<juce::String, perc::kNumBuses> padLists;

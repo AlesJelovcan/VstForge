@@ -11,6 +11,45 @@
 #include "Presets.h"
 #include <map>
 
+// A plugin on a mixer bus (an outboard compressor, a tape machine, a TONE3000 capture ...). The audio thread only ever
+// *tries* the lock, so loading or swapping a plugin can never stall the audio: meanwhile the bus passes straight through.
+class HostedBus : public perc::BusInsert
+{
+public:
+    bool inUse() const override { return loaded.load() && ! bypassed.load(); }
+    bool processInsert (float* L, float* R, int n) override;
+    void prepare (double sampleRate, int blockSize, bool reprepare = true);
+    int latencyNow() const { return inUse() ? latency.load() : 0; }
+
+    juce::SpinLock lock;
+    juce::CriticalSection stateLock;   // reading/writing the plugin's settings and swapping it (not the audio)
+    std::unique_ptr<juce::AudioPluginInstance> instance;
+    std::atomic<int> latency { 0 };
+    std::atomic<bool> loaded { false }, bypassed { false };
+    double sr = 48000.0;
+    int block = 512;
+    juce::PluginDescription desc;   // message thread
+private:
+    juce::AudioBuffer<float> buffer;
+    juce::MidiBuffer midi;
+};
+
+// The bus plugin's own window
+class BusPluginWindow : public juce::DocumentWindow
+{
+public:
+    BusPluginWindow (const juce::String& title, juce::AudioProcessorEditor* editor)
+        : juce::DocumentWindow (title, juce::Colours::black, juce::DocumentWindow::closeButton)
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (editor, true);
+        setResizable (editor->isResizable(), false);
+        centreWithSize (getWidth(), getHeight());
+        setVisible (true);
+    }
+    void closeButtonPressed() override { setVisible (false); }
+};
+
 class PercForgeProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
@@ -57,6 +96,19 @@ public:
     };
     static juce::String busParamId (int bus, const char* id) { return "bus" + juce::String (bus) + "_" + id; }
     float getBusReduction (int b) const { return engine.busReduction[(size_t) b].load(); }
+
+    // ---- a plugin on each bus (message thread). VST3 only; the LV2 PercForge doesn't host (see the .cpp).
+    juce::Array<juce::File> findBusPlugins() const;   // VST3 plugins in the usual folders
+    juce::String loadBusPlugin (int bus, const juce::File& vst3, const juce::MemoryBlock* state = nullptr);   // error text
+    juce::String loadBusPlugin (int bus, const juce::PluginDescription& desc, const juce::MemoryBlock* state = nullptr);
+    void unloadBusPlugin (int bus);
+    void showBusPluginWindow (int bus);
+    bool hasBusPlugin (int bus) const { return busPlugs[(size_t) bus].loaded.load(); }
+    juce::String getBusPluginName (int bus) const { return busPlugs[(size_t) bus].desc.name; }
+    int getBusPluginLatency (int bus) const { return busPlugs[(size_t) bus].latency.load(); }
+    bool isBusPluginOn (int bus) const { return ! busPlugs[(size_t) bus].bypassed.load(); }
+    void setBusPluginOn (int bus, bool on) { busPlugs[(size_t) bus].bypassed.store (! on); updateLatency(); }
+    bool canHostPlugins() const { return wrapperType != wrapperType_LV2; }
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     // ---- presets and resets (Presets.h), message thread ----
@@ -193,6 +245,13 @@ private:
     using PadSamples = std::array<std::vector<LoadedSample>, perc::kNumBuckets>;
 
     void timerCallback() override;
+    std::array<HostedBus, perc::kNumBuses> busPlugs;
+    std::array<std::unique_ptr<BusPluginWindow>, perc::kNumBuses> busWindows;
+    juce::AudioPluginFormatManager pluginFormats;
+    juce::ValueTree pendingBusPlugs;   // from a project, loaded on the message thread (timer) when it came on another
+    juce::CriticalSection pendingLock;
+    void restoreBusPlugs (const juce::ValueTree& tree);
+    juce::ValueTree saveBusPlugs();
 
     // the background job that downloads, unpacks and decodes a real kit; the result is put onto the pads
     // by the timer, on the message thread

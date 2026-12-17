@@ -211,7 +211,15 @@ The **Mixer** page has six busses like a drummer's desk: Kick, Snare, Toms, Hats
 bus (the **Bus** knob on its channel strip; the usual one by default). Each bus has a 3-band EQ (low shelf, sweepable
 mid, high shelf), a compressor (threshold, ratio, attack, release, makeup, gain reduction meter), a Room send into the
 Space, pan and a level fader. Then everything goes through Glue (bus compressor) and Master.
-Signal flow: pad -> its strip (EQ + compressor) -> bus -> Space / Glue -> Master.
+Signal flow: pad -> its strip (EQ + compressor) -> bus (EQ, compressor, **plug-in**) -> Space / Glue -> Master.
+
+**A plugin on a bus.** Under each bus name, **+ Plug-in** puts any VST3 effect on that bus, after the bus's own EQ and
+compressor, like an outboard insert on a desk: a compressor, a tape machine, TONE3000 with an outboard or tape capture.
+The menu lists the VST3s in your plugin folders (**Other file...** for one elsewhere). Its window opens when it loads;
+click the button again to open it, turn it off, swap or remove it. Which plugin and its settings are saved with the
+project. If a plugin delays the sound (lookahead), the other busses wait for it and PercForge tells the host, so the
+kit stays together. Plugins on busses work in the **VST3** PercForge, not the LV2 one (hosting plugins inside an LV2
+can hang when the project closes, as with PedalForge's FX Loop).
 
 ## Multi-hit takes: one recording, a whole velocity-layered drum
 Record one drum many times, soft to hard (10 to 100 hits, a little space between them), then press

@@ -117,6 +117,17 @@ struct PadParams
 
 // ---------------------------------------------------------------- group busses
 constexpr int kNumBuses = 6;
+
+// A plugin loaded on a group bus (the processor hosts it; the engine only calls it). It runs after the bus's own EQ
+// and compressor, before its level, pan and room send.
+struct BusInsert
+{
+    virtual ~BusInsert() = default;
+    virtual bool inUse() const = 0;                          // loaded and on: the bus keeps running even when silent
+    virtual bool processInsert (float* L, float* R, int n) = 0;   // false = passed straight through this time
+};
+// Hosted plugins can delay their bus (lookahead): every other path is delayed to match, up to this many samples
+constexpr int kMaxBusDelay = 1 << 15;
 inline const char* busName (int b)
 {
     static const char* n[kNumBuses] { "Kick", "Snare", "Toms", "Hats", "Cymbals", "Perc" };
@@ -1104,6 +1115,11 @@ public:
     std::atomic<float> glueReduction { 0.0f };
     float hatPedal = 0.0f;   // 0 = pedal up (open) .. 1 = pedal down (closed), from MIDI CC4
     float micLevelDb[3] { 0.0f, 0.0f, 0.0f };   // the whole kit's close / overhead / room mic levels (Full packs)
+    // plugins on the busses (set once by the processor) and the delays that keep every path in time with the
+    // slowest one: per bus (after its plugin), and the pads' direct room send (processor sets them, message thread)
+    std::array<BusInsert*, kNumBuses> inserts {};
+    std::array<std::atomic<int>, kNumBuses> busDelay {};
+    std::atomic<int> sendDelay { 0 };
 
     void prepare (double sampleRate)
     {
@@ -1116,6 +1132,7 @@ public:
         for (auto& st : busStrips) st.prepare (sampleRate);
         glueComp.prepare (sampleRate);
         lastGlue = -1.0f;
+        for (auto& d : delays) d.prepare();
     }
 
     void noteOn (int note, float velocity)
@@ -1222,7 +1239,9 @@ public:
             for (int b = 0; b < kNumBuses; ++b)
             {
                 auto& st = busStrips[(size_t) b];
-                if (! busUsed[b] && st.settled())
+                BusInsert* ins = inserts[(size_t) b];
+                const bool plugged = ins != nullptr && ins->inUse();
+                if (! busUsed[b] && st.settled() && ! plugged && delays[(size_t) b].silent())
                 {
                     busReduction[(size_t) b].store (0.0f, std::memory_order_relaxed);
                     continue;
@@ -1234,6 +1253,9 @@ public:
                 sp.compRelease = bp.compRelease; sp.compMakeup = bp.compMakeup;
                 st.update (sp);
                 st.process (busL[b], busR[b], c);
+                if (plugged)
+                    ins->processInsert (busL[b], busR[b], c);
+                delays[(size_t) b].process (busL[b], busR[b], c, busDelay[(size_t) b].load (std::memory_order_relaxed));
                 const float g = dbToGain (bp.level), pan = std::clamp (bp.pan, -1.0f, 1.0f);
                 const float gl = g * (pan > 0.0f ? 1.0f - pan : 1.0f), gr = g * (pan < 0.0f ? 1.0f + pan : 1.0f);
                 for (int i = 0; i < c; ++i)
@@ -1244,6 +1266,8 @@ public:
                 }
                 busReduction[(size_t) b].store (st.reductionDb(), std::memory_order_relaxed);
             }
+            // the pads' direct sends were added before the busses: delay them like a bus without a plugin
+            delays[kNumBuses].process (sendL, sendR, c, sendDelay.load (std::memory_order_relaxed), true);
             reverb.process (sendL, sendR, L, R, c, spaceLevel * 0.6f);
             if (glueComp.active())
                 glueComp.process (L, R, c);
@@ -1327,6 +1351,38 @@ private:
     bool busUsed[kNumBuses] {};
     Compressor glueComp;
     float lastGlue = -1.0f;
+
+    // a stereo delay line for latency compensation; 0 samples = straight through
+    struct Delay
+    {
+        std::vector<float> l, r;
+        int pos = 0, quiet = 0;   // quiet = samples since the last non-zero input (to skip a silent bus)
+        void prepare() { l.assign (kMaxBusDelay, 0.0f); r.assign (kMaxBusDelay, 0.0f); pos = 0; quiet = kMaxBusDelay; }
+        bool silent() const { return quiet >= kMaxBusDelay; }
+        // 'mixed' = the input was summed into a buffer that also holds other signal (always run)
+        void process (float* L, float* R, int n, int d, bool mixed = false)
+        {
+            if (l.empty()) return;
+            d = std::clamp (d, 0, kMaxBusDelay - 1);
+            bool any = mixed;
+            for (int i = 0; i < n && ! any; ++i) any = L[i] != 0.0f || R[i] != 0.0f;
+            quiet = any ? 0 : std::min (kMaxBusDelay, quiet + n);
+            if (d == 0)
+            {
+                // keep the line filled, so a later delay starts from real history instead of a gap
+                for (int i = 0; i < n; ++i) { l[(size_t) pos] = L[i]; r[(size_t) pos] = R[i]; pos = (pos + 1) % kMaxBusDelay; }
+                return;
+            }
+            for (int i = 0; i < n; ++i)
+            {
+                l[(size_t) pos] = L[i]; r[(size_t) pos] = R[i];
+                const int rd = (pos - d + kMaxBusDelay) % kMaxBusDelay;
+                L[i] = l[(size_t) rd]; R[i] = r[(size_t) rd];
+                pos = (pos + 1) % kMaxBusDelay;
+            }
+        }
+    };
+    std::array<Delay, kNumBuses + 1> delays;   // the busses, then the pads' room send
 };
 
 // One hit of one pad rendered offline, for drawing what Attack, Hold, Length, the cuts, Punch / Sustain and the
