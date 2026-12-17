@@ -23,7 +23,7 @@ juce_add_plugin(SynthForge
     COMPANY_NAME                "SynthForge"
     PLUGIN_MANUFACTURER_CODE    Snfg
     PLUGIN_CODE                 Sfg1
-    FORMATS                     VST3 LV2 AU Standalone   # AU is skipped automatically off macOS
+    FORMATS                     VST3 LV2 AU AAX Standalone   # AU on macOS only, AAX on Windows/macOS only (JUCE skips them elsewhere)
     LV2URI                      "https://github.com/blenderislove/VstForge/SynthForge"
     PRODUCT_NAME                "SynthForge"
     IS_SYNTH                    TRUE

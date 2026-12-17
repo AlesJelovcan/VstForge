@@ -10,6 +10,10 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
 - Ninja job pools cap parallel work (`FORGE_COMPILE_JOBS`=8, `FORGE_LINK_JOBS`=2): `-j$(nproc)` on 32 threads ran out of RAM.
 - `CMAKE_MSVC_RUNTIME_LIBRARY` = static, so Windows builds need no redistributable. Keep it.
 - `.github/workflows/build.yml`: engine tests + Windows/Linux builds, uploads `plugins-<OS>` artifacts.
+- Formats: VST3 LV2 AU AAX Standalone. AAX uses the SDK bundled in JUCE 8.0.4 (GPLv3 option; AAX builds are GPLv3),
+  is built on Windows/macOS only (JUCE skips it on Linux) and lands unsigned in `AAX-unsigned/`: Pro Tools needs a
+  PACE wraptool signature (owner's Avid/PACE account + iLok). The AAX manufacturer id = each plugin's
+  PLUGIN_MANUFACTURER_CODE until a registered id is chosen; never change those codes (VST3 ids, saved sessions).
 - `VoxChain/Source`: `VoxEngine.h` (all DSP, plain C++, real-time safe; reuses PedalForge's `pedal::Reverb`,
   `DelayLine`, `SmoothRandom` via the include path, so changing those changes VoxChain too), processor (parameters, presets in the plugin's own menu, not host programs: REAPER sent the program number back and undid them; mono fold-down; sidechain bus "Follow" for Tune), editor
   (hardware-look modules, meters; the first picture in `VoxChain/art/` is built in as the backdrop, none = a

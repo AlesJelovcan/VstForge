@@ -107,7 +107,10 @@ release. Engine tests: `PedalForge/tests/run.sh`, `VoxChain/tests/run.sh`, `Mast
 ## Licence
 
 Free and open source under the [GNU AGPLv3](LICENSE): use it, share it, change it; if you share a changed version,
-share its source too. Built with [JUCE](https://juce.com) (AGPLv3). The Faces skin fonts have their own free
+share its source too. Built with [JUCE](https://juce.com) (AGPLv3). The Pro Tools (AAX) builds also use the AAX SDK
+that comes with JUCE, under its GPLv3 option, so those builds are shared under GPLv3 (version 3 only). Pro Tools loads
+AAX plugins only after they are signed with PACE's free signing tools (Avid developer account + a USB iLok); the
+GitHub builds are unsigned (folder `AAX-unsigned`). The Faces skin fonts have their own free
 licences ([`PedalForge/skins/Faces/fonts`](PedalForge/skins/Faces/fonts)). The Faces drawings and the painting behind
 VoxChain ([`VoxChain/art`](VoxChain/art)) are my own artwork.
 

@@ -23,7 +23,7 @@ juce_add_plugin(VoxChain
     COMPANY_NAME                "VoxChain"
     PLUGIN_MANUFACTURER_CODE    Voxc
     PLUGIN_CODE                 Vxc1
-    FORMATS                     VST3 LV2 AU Standalone   # AU is skipped automatically off macOS
+    FORMATS                     VST3 LV2 AU AAX Standalone   # AU on macOS only, AAX on Windows/macOS only (JUCE skips them elsewhere)
     LV2URI                      "https://github.com/voxchain/voxchain"
     PRODUCT_NAME                "VoxChain"
     IS_SYNTH                    FALSE

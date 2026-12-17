@@ -23,7 +23,7 @@ juce_add_plugin(MasterForge
     COMPANY_NAME                "MasterForge"
     PLUGIN_MANUFACTURER_CODE    Mstf
     PLUGIN_CODE                 Msf1
-    FORMATS                     VST3 LV2 AU Standalone   # AU is skipped automatically off macOS
+    FORMATS                     VST3 LV2 AU AAX Standalone   # AU on macOS only, AAX on Windows/macOS only (JUCE skips them elsewhere)
     LV2URI                      "https://github.com/masterforge/masterforge"
     PRODUCT_NAME                "MasterForge"
     IS_SYNTH                    FALSE

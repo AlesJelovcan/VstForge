@@ -33,7 +33,7 @@ juce_add_plugin(PercForge
     COMPANY_NAME                "PercForge"
     PLUGIN_MANUFACTURER_CODE    Prcf
     PLUGIN_CODE                 Pfg1
-    FORMATS                     VST3 LV2 AU Standalone   # AU is skipped automatically off macOS
+    FORMATS                     VST3 LV2 AU AAX Standalone   # AU on macOS only, AAX on Windows/macOS only (JUCE skips them elsewhere)
     LV2URI                      "https://github.com/percforge/percforge"
     PRODUCT_NAME                "PercForge"
     IS_SYNTH                    TRUE

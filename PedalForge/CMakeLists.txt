@@ -27,7 +27,7 @@ juce_add_plugin(PedalForge
     COMPANY_NAME                "PedalForge"
     PLUGIN_MANUFACTURER_CODE    Pdlf
     PLUGIN_CODE                 Pdf1
-    FORMATS                     VST3 LV2 AU Standalone
+    FORMATS                     VST3 LV2 AU AAX Standalone   # AU on macOS only, AAX on Windows/macOS only (JUCE skips them elsewhere)
     LV2URI                      "https://github.com/pedalforge/pedalforge"
     PRODUCT_NAME                "PedalForge"
     IS_SYNTH                    FALSE
