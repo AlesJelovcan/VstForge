@@ -90,19 +90,108 @@ int main (int argc, char** argv)
     const float U = dr.units();
     std::printf ("drummer: %.2f kit units per metre, seat at (%.2f %.2f %.2f)\n", U, dr.seatPoint().x, dr.seatPoint().y, dr.seatPoint().z);
 
-    // camera and kit picture, for the frames and the timing of a drawn frame
-    const int w = 960, h = 600;
-    Camera cam;
-    cam.target = (kit.lo + kit.hi) * 0.5f;
-    cam.dist = 1.9f * len (kit.hi - kit.lo);
-    cam.yaw = argc > 4 ? (float) std::atof (argv[3]) : 0.3f;
-    cam.pitch = argc > 4 ? (float) std::atof (argv[4]) : 0.45f;
-    cam.fit (kit, (float) w, (float) h);
-    std::vector<std::uint32_t> kitPx, drPx;
-    std::vector<float> depth;
-    render (kit, cam, w, h, 2, kitPx, &depth);
+    // feet: which foot plays each kick of a pattern (R/L), checked against what a drummer would do
+    {
+        int footBad = 0;
+        auto feet = [&] (const char* name, std::vector<double> times, const char* want)
+        {
+            Drummer d;
+            d.place (kit);
+            d.aim (kit.objs[(size_t) kit.findObject ("Kick")], Drummer::Kick, 0);
+            std::string got;
+            for (double t : times) { d.strike (0, 0.8f, t); got += d.lastKickWasLeft() ? 'L' : 'R'; }
+            const bool ok = got == want;
+            footBad += ok ? 0 : 1;
+            std::printf ("  feet %-28s %s%s\n", name, got.c_str(), ok ? "" : ("   (want " + std::string (want) + ")").c_str());
+        };
+        auto grid = [] (double start, double step, int n) { std::vector<double> v; for (int i = 0; i < n; ++i) v.push_back (start + i * step); return v; };
+        feet ("rock 8ths at 120", grid (0, 0.25, 8), "RRRRRRRR");
+        feet ("16ths at 120 (125 ms)", grid (0, 0.125, 8), "RRLRLRLR");
+        feet ("16ths at 180 (83 ms)", grid (0, 60.0 / 180 / 4, 8), "RRLRLRLR");
+        feet ("gallop at 170: both feet", { 0, 0.176, 0.264, 0.353, 0.529, 0.617, 0.706, 0.882 }, "RRRLRLRL");
+        feet ("one quick pair (x.x. then xx)", { 0, 0.25, 0.5, 0.6, 1.0, 1.25 }, "RRRRRR");
+        auto run = grid (0, 0.083, 6);
+        for (double t : grid (1.0, 0.25, 3)) run.push_back (t);
+        for (double t : grid (2.0, 0.083, 4)) run.push_back (t);
+        feet ("run, 8ths, run", run, "RRLRLRRRRRRLR");
 
-    const char* frames = argc > 2 && std::strcmp (argv[1], "--frames") == 0 ? argv[2] : nullptr;
+        // with the kicks known in advance (the Grooves preview): a run starts at its first kick, and the left foot is
+        // on the second pedal before it
+        auto feetAhead = [&] (const char* name, std::vector<double> times, const char* want)
+        {
+            Drummer d;
+            d.place (kit);
+            d.aim (kit.objs[(size_t) kit.findObject ("Kick")], Drummer::Kick, 0);
+            std::string got;
+            auto expect = [&] (double now)
+            {
+                std::vector<double> ahead;
+                for (double t : times)
+                    if (t > now - 0.1 && t < now + 0.8) ahead.push_back (t - now);
+                d.expectKicks (now, ahead.data(), (int) ahead.size());
+            };
+            for (double t : times) { expect (t); d.strike (0, 0.8f, t); got += d.lastKickWasLeft() ? 'L' : 'R'; }
+            const bool ok = got == want;
+            footBad += ok ? 0 : 1;
+            std::printf ("  feet ahead %-22s %s%s\n", name, got.c_str(), ok ? "" : ("   (want " + std::string (want) + ")").c_str());
+        };
+        feetAhead ("rock 8ths at 120", grid (0, 0.25, 8), "RRRRRRRR");
+        feetAhead ("16ths at 120", grid (0, 0.125, 8), "RLRLRLRL");
+        feetAhead ("one quick pair", { 0, 0.25, 0.5, 0.6, 1.0, 1.25 }, "RRRRRR");
+        feetAhead ("run, 8ths, run", run, "RLRLRLRRRRLRL");
+        {
+            Drummer d;
+            d.place (kit);
+            d.aim (kit.objs[(size_t) kit.findObject ("Kick")], Drummer::Kick, 0);
+            d.update (0.0);
+            const auto run16 = grid (1.0, 0.1, 6);
+            for (double now = 0.5; now < 0.999; now += 1.0 / 30)
+            {
+                std::vector<double> ahead;
+                for (double t : run16) if (t < now + 0.8) ahead.push_back (t - now);
+                d.expectKicks (now, ahead.data(), (int) ahead.size());
+                d.update (now);
+            }
+            const bool ok = d.leftFootOnKick() > 0.8f;
+            footBad += ok ? 0 : 1;
+            std::printf ("  left foot on the second pedal before a run: %.2f%s\n", d.leftFootOnKick(), ok ? "" : "   (want > 0.8)");
+        }
+        if (footBad){ std::printf ("drummer: FAILED (feet)\n"); return 1; }
+    }
+
+    // the views: the free camera (yaw pitch), or --multicam: the four close-ups in a 2 x 2 grid; --unlit: flat colours
+    const int w = 960, h = 600;
+    bool multicam = false, unlit = false;
+    std::vector<const char*> pos;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strcmp (argv[i], "--multicam") == 0) multicam = true;
+        else if (std::strcmp (argv[i], "--unlit") == 0) unlit = true;
+        else pos.push_back (argv[i]);
+    }
+    struct View { Camera cam; int x, y, w, h; std::vector<std::uint32_t> kitPx; std::vector<float> depth; };
+    std::vector<View> views;
+    if (multicam)
+    {
+        const auto shots = dr.closeUps (kit);
+        for (int i = 0; i < 4; ++i)
+            views.push_back ({ Drummer::shotCamera (shots[(size_t) i], (float) (w / 2), (float) (h / 2)), (i % 2) * (w / 2), (i / 2) * (h / 2), w / 2, h / 2, {}, {} });
+    }
+    else
+    {
+        Camera cam;
+        cam.target = (kit.lo + kit.hi) * 0.5f;
+        cam.dist = 1.9f * len (kit.hi - kit.lo);
+        cam.yaw = pos.size() > 2 ? (float) std::atof (pos[2]) : 0.3f;
+        cam.pitch = pos.size() > 3 ? (float) std::atof (pos[3]) : 0.45f;
+        cam.fit (kit, (float) w, (float) h);
+        views.push_back ({ cam, 0, 0, w, h, {}, {} });
+    }
+    for (auto& v : views)
+        render (kit, v.cam, v.w, v.h, 2, v.kitPx, &v.depth, nullptr, unlit);
+    std::vector<std::uint32_t> drPx;
+
+    const char* frames = pos.size() > 1 && std::strcmp (pos[0], "--frames") == 0 ? pos[1] : nullptr;
     const auto ev = groove();
     const double fps = 30.0, end = ev.back().t + 1.5;
     size_t next = 0;
@@ -125,14 +214,14 @@ int main (int argc, char** argv)
         buildMs += std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
         if (! finite (dr.mesh())) { std::printf ("  not finite at %.2f s\n", now); return 1; }
         for (int hnd = 0; hnd < 2; ++hnd)
-            if (dr.stickReach (hnd) > 0.41f * 1.25f) { ++bad; std::printf ("  hand %d: the stick slides %.0f cm out of the hand (%.2f s)\n", hnd, (dr.stickReach (hnd) - 0.41f) * 100, now); }
+            if (dr.stickReach (hnd) > 0.31f * 1.25f) { ++bad; std::printf ("  hand %d: the stick slides %.0f cm out of the hand (%.2f s)\n", hnd, (dr.stickReach (hnd) - 0.31f) * 100, now); }
         if (hitNow)
         {
             // every hand hit of this frame: one of the tips is on it
             for (size_t k = next; k-- > 0 && ev[k].t > now - 1.0 / fps;)
             {
                 const int pad = ev[k].pad;
-                if (pad == 0) { if (dr.kickPedalAngle() > 0.1f) { ++bad; std::printf ("  kick pedal up at a hit (%.2f s)\n", now); } continue; }
+                if (pad == 0) { if ((dr.lastKickWasLeft() ? dr.leftKickPedalAngle() : dr.kickPedalAngle()) > 0.1f) { ++bad; std::printf ("  kick pedal up at a hit (%.2f s)\n", now); } continue; }
                 if (pad == 29 || pad == 5) continue;
                 float best = 1e9f;
                 for (int hnd = 0; hnd < 2; ++hnd)
@@ -143,46 +232,57 @@ int main (int argc, char** argv)
         }
         if (frames != nullptr || f == 40)
         {
-            // only the drummer's box is drawn each frame, behind the kit where the kit is nearer
-            float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
-            for (const auto& p : dr.mesh().pos)
+            std::vector<float> rgb ((size_t) w * h * 3);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                {
+                    float* c = &rgb[((size_t) y * w + x) * 3];
+                    c[0] = 0.07f + 0.05f * (float) y / (float) h; c[1] = 0.06f; c[2] = 0.09f;
+                }
+            auto over = [&] (int x, int y, std::uint32_t v)   // premultiplied "over"
             {
-                float sx, sy;
-                if (! cam.project (p, sx, sy)) continue;
-                x0 = std::min (x0, sx); y0 = std::min (y0, sy); x1 = std::max (x1, sx); y1 = std::max (y1, sy);
+                float* c = &rgb[((size_t) y * w + x) * 3];
+                const float a = (float) (v >> 24) / 255.0f;
+                c[0] = c[0] * (1 - a) + (float) ((v >> 16) & 255) / 255.0f;
+                c[1] = c[1] * (1 - a) + (float) ((v >> 8) & 255) / 255.0f;
+                c[2] = c[2] * (1 - a) + (float) (v & 255) / 255.0f;
+            };
+            drawMs = 0;
+            for (const auto& v : views)
+            {
+                for (int y = 0; y < v.h; ++y)
+                    for (int x = 0; x < v.w; ++x) over (v.x + x, v.y + y, v.kitPx[(size_t) y * v.w + x]);
+                // only the drummer's box is drawn each frame, behind the kit where the kit is nearer
+                float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                for (const auto& p : dr.mesh().pos)
+                {
+                    float sx, sy;
+                    if (! v.cam.project (p, sx, sy)) continue;
+                    x0 = std::min (x0, sx); y0 = std::min (y0, sy); x1 = std::max (x1, sx); y1 = std::max (y1, sy);
+                }
+                const int bx = std::max (0, (int) x0 - 2), by = std::max (0, (int) y0 - 2);
+                const int bw = std::min (v.w, (int) x1 + 3) - bx, bh = std::min (v.h, (int) y1 + 3) - by;
+                if (bw <= 0 || bh <= 0) continue;
+                Camera c2 = v.cam;
+                c2.cx -= (float) bx; c2.cy -= (float) by;
+                const DepthMap dm { v.depth.data(), v.w, v.h, bx, by };
+                t0 = std::chrono::steady_clock::now();
+                render (dr.mesh(), c2, bw, bh, 2, drPx, nullptr, &dm, unlit);
+                drawMs += std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
+                for (int y = 0; y < bh; ++y)
+                    for (int x = 0; x < bw; ++x) over (v.x + bx + x, v.y + by + y, drPx[(size_t) y * bw + x]);
             }
-            const int bx = std::max (0, (int) x0 - 2), by = std::max (0, (int) y0 - 2);
-            const int bw = std::min (w, (int) x1 + 3) - bx, bh = std::min (h, (int) y1 + 3) - by;
-            Camera c2 = cam;
-            c2.cx -= (float) bx; c2.cy -= (float) by;
-            const DepthMap dm { depth.data(), w, h, bx, by };
-            t0 = std::chrono::steady_clock::now();
-            if (bw > 0 && bh > 0) render (dr.mesh(), c2, bw, bh, 2, drPx, nullptr, &dm);
-            drawMs = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
             if (frames != nullptr)
             {
                 char name[512];
                 std::snprintf (name, sizeof name, "%s/f%04d.ppm", frames, nframes++);
                 std::ofstream o (name, std::ios::binary);
                 o << "P6\n" << w << " " << h << "\n255\n";
-                for (int y = 0; y < h; ++y)
-                    for (int x = 0; x < w; ++x)
-                    {
-                        // backdrop, then the kit, then the drummer (premultiplied "over")
-                        float r = 0.07f + 0.05f * (float) y / (float) h, g = 0.06f, b = 0.09f;
-                        auto over = [&] (std::uint32_t v)
-                        {
-                            const float a = (float) (v >> 24) / 255.0f;
-                            r = r * (1 - a) + (float) ((v >> 16) & 255) / 255.0f;
-                            g = g * (1 - a) + (float) ((v >> 8) & 255) / 255.0f;
-                            b = b * (1 - a) + (float) (v & 255) / 255.0f;
-                        };
-                        over (kitPx[(size_t) y * w + x]);
-                        if (x >= bx && y >= by && x < bx + bw && y < by + bh) over (drPx[(size_t) (y - by) * bw + (x - bx)]);
-                        const unsigned char c[3] { (unsigned char) std::min (255.0f, r * 255), (unsigned char) std::min (255.0f, g * 255),
-                                                   (unsigned char) std::min (255.0f, b * 255) };
-                        o.write ((const char*) c, 3);
-                    }
+                for (float c : rgb)
+                {
+                    const unsigned char u = (unsigned char) std::min (255.0f, c * 255);
+                    o.write ((const char*) &u, 1);
+                }
             }
         }
         (void) moved;

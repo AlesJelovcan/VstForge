@@ -15,6 +15,8 @@
 // are drawn over it every frame, as outlines projected from the heads.
 // A drummer (Drummer.h, the "Drummer" button) plays every hit the plugin makes: only the box around them is drawn
 // again while they move (60 times a second, until they settle), into the kit using the kit image's depth.
+// "Multicam" splits the view into four fixed close-ups (Drummer::closeUps: feet, toms, snare, hi-hat), each with its
+// own kit image; "Unlit" draws every part in its flat colour. Both are state properties (kitMulticam, kitUnlit).
 
 #include <optional>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -46,6 +48,7 @@ class DrumKitView : public juce::Component, private juce::Timer
 public:
     std::function<void (int pad, float velocity01)> onHit;
     std::function<void (bool shown)> onDrummerShown;
+    std::function<void()> onViewChanged;   // Multicam or Unlit was switched
 
     DrumKitView()
     {
@@ -85,6 +88,26 @@ public:
             if (onDrummerShown) onDrummerShown (showDrummer);
         };
         addAndMakeVisible (drummerButton);
+        shots = drummer.closeUps (m);
+        auto toggle = [this] (juce::TextButton& b, const char* tip, std::function<void()> click)
+        {
+            b.setClickingTogglesState (true);
+            b.setColour (juce::TextButton::buttonOnColourId, teal);
+            b.setTooltip (tip);
+            b.onClick = std::move (click);
+            addAndMakeVisible (b);
+        };
+        toggle (multicamButton, "Four cameras: the feet, the toms, the snare and the hi-hat (off: one camera you can turn)", [this]
+        {
+            setMulticam (multicamButton.getToggleState());
+            if (onViewChanged) onViewChanged();
+        });
+        toggle (unlitButton, "Draw the kit and the drummer in flat colours, without light", [this]
+        {
+            setUnlit (unlitButton.getToggleState());
+            if (onViewChanged) onViewChanged();
+        });
+        views.resize (1);
     }
     ~DrumKitView() override { stopTimer(); }
 
@@ -96,13 +119,41 @@ public:
         if (! isTimerRunning()) startTimerHz (60);
     }
     void setHatPedal (float v) { drummer.setHatPedal (v); }
+    // the kicks coming up (seconds from now, sorted), from the Grooves preview
+    void expectKicks (const std::vector<double>& fromNow)
+    {
+        if (fromNow.empty() && ! expecting) return;
+        expecting = ! fromNow.empty();
+        drummer.expectKicks (now(), fromNow.data(), (int) fromNow.size());
+        if (expecting && showDrummer && ! isTimerRunning()) startTimerHz (60);
+    }
     void setDrummerShown (bool on)
     {
         drummerButton.setToggleState (on, juce::dontSendNotification);
         if (on == showDrummer) return;
         showDrummer = on;
-        drummerDirty = true;
+        for (auto& v : views) v.drDirty = true;
         if (on) { drummer.update (now()); startTimerHz (60); }
+        repaint();
+    }
+    bool isMulticam() const { return multicam; }
+    bool isUnlit() const { return unlit; }
+    void setMulticam (bool on)
+    {
+        multicamButton.setToggleState (on, juce::dontSendNotification);
+        if (on == multicam) return;
+        multicam = on;
+        views.clear();
+        views.resize (on ? shots.size() : 1);
+        resized();
+        repaint();
+    }
+    void setUnlit (bool on)
+    {
+        unlitButton.setToggleState (on, juce::dontSendNotification);
+        if (on == unlit) return;
+        unlit = on;
+        for (auto& v : views) v.cache = {};
         repaint();
     }
 
@@ -124,25 +175,41 @@ public:
         bool any = false;
         for (auto& f : flashLevel)
             if (f > 0.0f) { f = juce::jmax (0.0f, f - 0.12f); any = true; }
-        if (! dragging && cacheDraft) { cache = {}; any = true; }
+        for (auto& v : views)
+            if (! dragging && v.cacheDraft) { v.cache = {}; any = true; }
         if (any) repaint();
     }
 
     void paint (juce::Graphics& g) override
     {
         const float px = g.getInternalContext().getPhysicalPixelScaleFactor();
-        if (! cache.isValid() || std::abs (px - cacheScale) > 0.01f)
-            renderCache (px);
-        drawFloorShadow (g);
-        g.drawImage (cache, kitArea.toFloat());
-        if (showDrummer)
+        for (auto& v : views)
         {
-            if (drummerDirty) renderDrummer();
-            if (drummerImage.isValid()) g.drawImage (drummerImage, drummerRect);
+            if (! g.clipRegionIntersects (v.area)) continue;
+            juce::Graphics::ScopedSaveState save (g);
+            g.reduceClipRegion (v.area);
+            if (! v.cache.isValid() || std::abs (px - v.cacheScale) > 0.01f)
+                renderCache (v, px);
+            if (! multicam) drawFloorShadow (g, v.cam);
+            g.drawImage (v.cache, v.area.toFloat());
+            if (showDrummer)
+            {
+                if (v.drDirty) renderDrummer (v);
+                if (v.drImage.isValid()) g.drawImage (v.drImage, v.drRect);
+            }
+            drawOverlays (g, v.cam);
+            if (multicam)
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.55f));
+                g.drawRect (v.area, 1);
+                g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+                g.setColour (juce::Colours::white.withAlpha (0.8f));
+                g.drawText (v.title, v.area.reduced (8, 5), juce::Justification::topLeft);
+            }
         }
-        drawOverlays (g);
         drawButtons (g);
-        drawLabels (g);
+        if (! multicam) drawLabels (g, views[0].cam);
+        drawHoverName (g);
     }
 
     void resized() override
@@ -151,10 +218,33 @@ public:
         buttonArea = buttons.empty() ? juce::Rectangle<int>() : r.removeFromBottom (kButtonH);
         kitArea = r;
         drummerButton.setBounds (kitArea.getRight() - 86, kitArea.getY() + 4, 82, 22);
+        multicamButton.setBounds (drummerButton.getBounds().translated (0, 26));
+        unlitButton.setBounds (multicamButton.getBounds().translated (0, 26));
         // the starting view framed in the kit area; turning and zooming keep this scale and centre
         perc3d::Camera c = defaultCamera();
         c.fit (mesh(), (float) kitArea.getWidth(), (float) kitArea.getHeight());
         baseF = c.f; baseCx = c.cx; baseCy = c.cy;
+        if (multicam)
+        {
+            // 2 x 2 close-ups, their cameras in this component's pixels
+            const int hw = kitArea.getWidth() / 2, hh = kitArea.getHeight() / 2;
+            for (size_t i = 0; i < views.size(); ++i)
+            {
+                auto& v = views[i];
+                v.area = { kitArea.getX() + (int) (i % 2) * hw, kitArea.getY() + (int) (i / 2) * hh,
+                           i % 2 == 0 ? hw : kitArea.getWidth() - hw, i / 2 == 0 ? hh : kitArea.getHeight() - hh };
+                v.title = shots[i].name;
+                v.cam = perc3d::Drummer::shotCamera (shots[i], (float) v.area.getWidth(), (float) v.area.getHeight());
+                v.cam.cx += (float) v.area.getX();
+                v.cam.cy += (float) v.area.getY();
+                v.cache = {};
+            }
+        }
+        else
+        {
+            views[0].area = kitArea;
+            views[0].cache = {};
+        }
         updateCamera();
         layoutButtons();
     }
@@ -171,24 +261,25 @@ public:
             dragOrbit = kitArea.contains (e.position.toInt());   // empty space: turn the kit
             return;
         }
-        dragOrbit = true;   // right / middle: turn on drag, play on release
+        dragOrbit = true;   // right / middle: turn on drag, play on release (the close-ups don't turn)
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (! dragOrbit) return;
         if (! moved && e.position.getDistanceFrom (downPos) < 4.0f) return;
         moved = true;
+        if (multicam) return;
         dragging = true;
         const auto d = e.position - lastDrag (e);
         yaw -= d.x * 0.008f;
         pitch = juce::jlimit (0.05f, 1.45f, pitch + d.y * 0.006f);
         updateCamera();
-        cache = {};
+        views[0].cache = {};
         repaint();
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (dragging) { dragging = false; cache = {}; repaint(); }
+        if (dragging) { dragging = false; views[0].cache = {}; repaint(); }
         else if (dragOrbit && ! moved && (e.mods.isPopupMenu() || e.mods.isRightButtonDown()))
             if (const auto h = hitTest (e.position, true); h.pad >= 0 && onHit)   // a right-click: the chokes
                 onHit (h.pad, h.velocity);
@@ -197,17 +288,18 @@ public:
     }
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        if (hitTest (e.position, false).pad >= 0) return;
+        if (multicam || hitTest (e.position, false).pad >= 0) return;
         yaw = kYaw; pitch = kPitch; zoom = 1.0f;
         updateCamera();
-        cache = {};
+        views[0].cache = {};
         repaint();
     }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
     {
+        if (multicam) return;
         zoom = juce::jlimit (0.6f, 2.5f, zoom * std::exp (w.deltaY * 0.6f));
         updateCamera();
-        cache = {};
+        views[0].cache = {};
         repaint();
     }
     void mouseMove (const juce::MouseEvent& e) override
@@ -240,75 +332,96 @@ private:
     std::vector<Button> buttons;
     int selected = 0, learning = -1, hover = -1;
 
-    perc3d::Camera cam;
+    // one view (the free camera) or four close-ups; each has its own kit image and drummer image
+    struct View
+    {
+        juce::Rectangle<int> area;
+        perc3d::Camera cam;               // in this component's pixels
+        const char* title = "";
+        juce::Image cache;
+        float cacheScale = 0.0f;
+        bool cacheDraft = false;
+        std::vector<float> depth;         // the kit image's depth, so the drummer is hidden where the kit is nearer
+        perc3d::Camera cacheCam;          // the camera of the kit image, in its pixels
+        int cacheW = 0, cacheH = 0;
+        float cacheDrawScale = 1.0f;
+        juce::Image drImage;
+        juce::Rectangle<float> drRect;
+        bool drDirty = true;
+    };
+    std::vector<View> views;
+    std::array<perc3d::Drummer::Shot, 4> shots {};
+    bool multicam = false, unlit = false;
+    juce::TextButton multicamButton { "Multicam" }, unlitButton { "Unlit" };
+
     float yaw = kYaw, pitch = kPitch, zoom = 1.0f, baseF = 500.0f, baseCx = 0, baseCy = 0;
     juce::Rectangle<int> kitArea, buttonArea;
-    juce::Image cache;
-    float cacheScale = 0.0f;
-    bool cacheDraft = false, dragging = false, dragOrbit = false, moved = false;
+    bool dragging = false, dragOrbit = false, moved = false;
     juce::Point<float> downPos;
     std::optional<juce::Point<float>> lastPos;
 
+    perc3d::Camera cam;   // the free camera
     perc3d::Drummer drummer;
     juce::TextButton drummerButton { "Drummer" };
-    bool showDrummer = true, drummerDirty = true;
-    juce::Image drummerImage;
-    juce::Rectangle<float> drummerRect;
-    std::vector<float> kitDepth;      // the kit image's depth, so the drummer is hidden where the kit is nearer
-    perc3d::Camera cacheCam;          // the camera of the kit image, in its pixels
-    int cacheW = 0, cacheH = 0;
-    float cacheDrawScale = 1.0f;
+    bool showDrummer = true, expecting = false;
 
     static double now() { return juce::Time::getMillisecondCounterHiRes() * 0.001; }
 
     void timerCallback() override
     {
         if (! showDrummer || ! drummer.update (now())) { stopTimer(); return; }
-        // only the drummer's box (where they were and where they are) needs drawing again
-        const auto before = drummerRect;
-        drummerDirty = true;
-        const auto box = drummerBox();
-        const auto area = before.isEmpty() ? box : box.getUnion (before);
-        repaint (area.getSmallestIntegerContainer().expanded (2));
+        // only the drummer's box (where they were and where they are) needs drawing again, in each view
+        for (auto& v : views)
+        {
+            const auto before = v.drRect;
+            v.drDirty = true;
+            const auto box = drummerBox (v);
+            const auto area = before.isEmpty() ? box : box.getUnion (before);
+            if (! area.isEmpty())
+                repaint (area.getSmallestIntegerContainer().expanded (2).getIntersection (v.area));
+        }
     }
 
-    // the drummer's outline on screen, in the kit image's pixels (empty if off screen)
-    juce::Rectangle<int> drummerPixels() const
+    // the drummer's outline on screen, in the view's kit image pixels (empty if off screen)
+    juce::Rectangle<int> drummerPixels (const View& v) const
     {
         float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
         for (const auto& p : drummer.mesh().pos)
         {
             float sx, sy;
-            if (! cacheCam.project (p, sx, sy)) continue;
+            if (! v.cacheCam.project (p, sx, sy)) continue;
             x0 = juce::jmin (x0, sx); y0 = juce::jmin (y0, sy); x1 = juce::jmax (x1, sx); y1 = juce::jmax (y1, sy);
         }
         if (x1 < x0) return {};
+        x0 = juce::jmax (x0, -1.0f); y0 = juce::jmax (y0, -1.0f);   // a close-up camera can be very near a part of them
+        x1 = juce::jmin (x1, (float) v.cacheW + 1.0f); y1 = juce::jmin (y1, (float) v.cacheH + 1.0f);
         return juce::Rectangle<int>::leftTopRightBottom ((int) x0 - 2, (int) y0 - 2, (int) x1 + 3, (int) y1 + 3)
-                   .getIntersection ({ 0, 0, cacheW, cacheH });
+                   .getIntersection ({ 0, 0, v.cacheW, v.cacheH });
     }
-    juce::Rectangle<float> drummerBox() const
+    juce::Rectangle<float> drummerBox (const View& v) const
     {
-        const auto b = drummerPixels().toFloat();
-        return { (float) kitArea.getX() + b.getX() / cacheDrawScale, (float) kitArea.getY() + b.getY() / cacheDrawScale,
-                 b.getWidth() / cacheDrawScale, b.getHeight() / cacheDrawScale };
+        const auto b = drummerPixels (v).toFloat();
+        return { (float) v.area.getX() + b.getX() / v.cacheDrawScale, (float) v.area.getY() + b.getY() / v.cacheDrawScale,
+                 b.getWidth() / v.cacheDrawScale, b.getHeight() / v.cacheDrawScale };
     }
 
-    void renderDrummer()
+    void renderDrummer (View& v)
     {
-        drummerDirty = false;
-        drummerImage = {};
-        drummerRect = {};
-        const auto b = drummerPixels();
-        if (b.isEmpty() || kitDepth.empty()) return;
-        auto c = cacheCam;
+        v.drDirty = false;
+        v.drImage = {};
+        v.drRect = {};
+        const auto b = drummerPixels (v);
+        if (b.isEmpty() || v.depth.empty()) return;
+        auto c = v.cacheCam;
         c.cx -= (float) b.getX();
         c.cy -= (float) b.getY();
-        const perc3d::DepthMap behind { kitDepth.data(), cacheW, cacheH, b.getX(), b.getY() };
-        const int ss = dragging || (double) b.getWidth() * b.getHeight() * 4.0 > 1.5e6 ? 1 : 2;
+        const perc3d::DepthMap behind { v.depth.data(), v.cacheW, v.cacheH, b.getX(), b.getY() };
+        // four views are drawn every frame: one sample per pixel there
+        const int ss = multicam || dragging || (double) b.getWidth() * b.getHeight() * 4.0 > 1.5e6 ? 1 : 2;
         std::vector<std::uint32_t> pixels;
-        perc3d::render (drummer.mesh(), c, b.getWidth(), b.getHeight(), ss, pixels, nullptr, &behind);
-        drummerImage = toImage (pixels, b.getWidth(), b.getHeight());
-        drummerRect = drummerBox();
+        perc3d::render (drummer.mesh(), c, b.getWidth(), b.getHeight(), ss, pixels, nullptr, &behind, unlit);
+        v.drImage = toImage (pixels, b.getWidth(), b.getHeight());
+        v.drRect = drummerBox (v);
     }
 
     static juce::Image toImage (const std::vector<std::uint32_t>& pixels, int w, int h)
@@ -376,6 +489,7 @@ private:
         // zoom about the middle of the kit area
         cam.cx = (float) kitArea.getX() + (float) kitArea.getWidth() * 0.5f + (baseCx - (float) kitArea.getWidth() * 0.5f) * zoom;
         cam.cy = (float) kitArea.getY() + (float) kitArea.getHeight() * 0.5f + (baseCy - (float) kitArea.getHeight() * 0.5f) * zoom;
+        if (! multicam && ! views.empty()) views[0].cam = cam;
     }
     juce::Point<float> lastDrag (const juce::MouseEvent& e)
     {
@@ -418,8 +532,12 @@ private:
             if (b.r.contains (screen)) return { b.pad, 0.85f };
         if (! kitArea.contains (screen.toInt()) || mesh().empty())
             return {};
+        const View* view = nullptr;
+        for (const auto& v : views)
+            if (v.area.contains (screen.toInt())) view = &v;
+        if (view == nullptr) return {};
         perc3d::V3 o, d;
-        cam.ray (screen.x, screen.y, o, d);
+        view->cam.ray (screen.x, screen.y, o, d);
         const auto h = mesh().pick (o, d, &playable);
         if (h.obj < 0 || objectPiece[(size_t) h.obj] < 0)
             return {};
@@ -450,36 +568,37 @@ private:
     }
 
     // ================================================================== the rendered kit
-    void renderCache (float px)
+    void renderCache (View& v, float px)
     {
-        cacheScale = px;
-        const int w = juce::jmax (1, juce::roundToInt ((float) kitArea.getWidth() * px));
-        const int h = juce::jmax (1, juce::roundToInt ((float) kitArea.getHeight() * px));
+        v.cacheScale = px;
+        const auto area = v.area;
+        const int w = juce::jmax (1, juce::roundToInt ((float) area.getWidth() * px));
+        const int h = juce::jmax (1, juce::roundToInt ((float) area.getHeight() * px));
         // while turning: one sample per pixel at up to 1x, so it keeps up; at rest: supersampled
         const float drawScale = dragging ? juce::jmin (px, 1.0f) : px;
-        const int rw = juce::jmax (1, juce::roundToInt ((float) kitArea.getWidth() * drawScale));
-        const int rh = juce::jmax (1, juce::roundToInt ((float) kitArea.getHeight() * drawScale));
+        const int rw = juce::jmax (1, juce::roundToInt ((float) area.getWidth() * drawScale));
+        const int rh = juce::jmax (1, juce::roundToInt ((float) area.getHeight() * drawScale));
         const double samples = (double) rw * rh;
         const int ss = dragging ? 1 : samples * 9 <= 2.5e6 ? 3 : samples * 4 <= 4.0e6 ? 2 : 1;
-        cacheDraft = dragging;
+        v.cacheDraft = dragging;
 
-        auto c = cam;
+        auto c = v.cam;
         c.f *= drawScale;
-        c.cx = (c.cx - (float) kitArea.getX()) * drawScale;
-        c.cy = (c.cy - (float) kitArea.getY()) * drawScale;
+        c.cx = (c.cx - (float) area.getX()) * drawScale;
+        c.cy = (c.cy - (float) area.getY()) * drawScale;
         std::vector<std::uint32_t> pixels;
-        perc3d::render (mesh(), c, rw, rh, ss, pixels, &kitDepth);
-        cacheCam = c;
-        cacheW = rw;
-        cacheH = rh;
-        cacheDrawScale = drawScale;
-        drummerDirty = true;
+        perc3d::render (mesh(), c, rw, rh, ss, pixels, &v.depth, nullptr, unlit);
+        v.cacheCam = c;
+        v.cacheW = rw;
+        v.cacheH = rh;
+        v.cacheDrawScale = drawScale;
+        v.drDirty = true;
 
         const auto img = toImage (pixels, rw, rh);
-        cache = (rw == w && rh == h) ? img : img.rescaled (w, h, juce::Graphics::mediumResamplingQuality);
+        v.cache = (rw == w && rh == h) ? img : img.rescaled (w, h, juce::Graphics::mediumResamplingQuality);
     }
 
-    void drawFloorShadow (juce::Graphics& g) const
+    void drawFloorShadow (juce::Graphics& g, const perc3d::Camera& cam) const
     {
         const auto& m = mesh();
         if (m.empty()) return;
@@ -502,7 +621,7 @@ private:
 
     // ================================================================== zones (screen paths, projected from the heads)
     // the part of a head between radii r0 and r1 (in head radii); half = 0 all round, 1 the drummer's side, -1 the far side
-    juce::Path ring (const Piece& p, float r0, float r1, int half = 0) const
+    juce::Path ring (const perc3d::Camera& cam, const Piece& p, float r0, float r1, int half = 0) const
     {
         const auto& d = p.disk;
         const auto toward = perc3d::norm (perc3d::V3 { 0, 0, -1 } - d.normal * -d.normal.z);
@@ -541,7 +660,7 @@ private:
         return path;
     }
 
-    juce::Path zone (int pad) const
+    juce::Path zone (const perc3d::Camera& cam, int pad) const
     {
         for (const auto& b : buttons)
             if (b.pad == pad) { juce::Path z; z.addRoundedRectangle (b.r, 4.0f); return z; }
@@ -552,37 +671,37 @@ private:
             switch (s.kind)
             {
                 case Snare:
-                    if (pad == s.pad)  return ring (p, 0.0f, 0.82f);
-                    if (pad == s.pad2) return ring (p, 0.82f, 1.1f, 1);
-                    if (pad == s.pad3) return ring (p, 0.82f, 1.1f, -1);
+                    if (pad == s.pad)  return ring (cam, p, 0.0f, 0.82f);
+                    if (pad == s.pad2) return ring (cam, p, 0.82f, 1.1f, 1);
+                    if (pad == s.pad3) return ring (cam, p, 0.82f, 1.1f, -1);
                     break;
                 case Drum:
-                    if (pad == s.pad)  return ring (p, 0.0f, 0.86f);
-                    if (pad == s.pad2) return ring (p, 0.86f, 1.1f);
+                    if (pad == s.pad)  return ring (cam, p, 0.0f, 0.86f);
+                    if (pad == s.pad2) return ring (cam, p, 0.86f, 1.1f);
                     break;
                 case Hat:
-                    if (pad == s.pad)  return ring (p, 0.0f, 0.4f);
-                    if (pad == s.pad2) return ring (p, 0.4f, 0.72f);
-                    if (pad == s.pad3) return ring (p, 0.72f, 1.04f);
+                    if (pad == s.pad)  return ring (cam, p, 0.0f, 0.4f);
+                    if (pad == s.pad2) return ring (cam, p, 0.4f, 0.72f);
+                    if (pad == s.pad3) return ring (cam, p, 0.72f, 1.04f);
                     break;
                 case Ride:
-                    if (pad == s.pad2) return ring (p, 0.0f, 0.22f);
-                    if (pad == s.pad)  return ring (p, 0.22f, 0.8f);
-                    if (pad == s.pad3) return ring (p, 0.8f, 1.04f);
+                    if (pad == s.pad2) return ring (cam, p, 0.0f, 0.22f);
+                    if (pad == s.pad)  return ring (cam, p, 0.22f, 0.8f);
+                    if (pad == s.pad3) return ring (cam, p, 0.8f, 1.04f);
                     break;
                 case Kick:
                 case Cymbal:
                 case Other:
-                    if (pad == s.pad || pad == s.pad2) return ring (p, 0.0f, 1.02f);
+                    if (pad == s.pad || pad == s.pad2) return ring (cam, p, 0.0f, 1.02f);
                     break;
             }
         }
         return {};
     }
 
-    void outline (juce::Graphics& g, int pad, juce::Colour c, float width) const
+    void outline (juce::Graphics& g, const perc3d::Camera& cam, int pad, juce::Colour c, float width) const
     {
-        auto z = zone (pad);
+        auto z = zone (cam, pad);
         if (z.isEmpty()) return;
         juce::Path dashed;
         const float dashes[] { 8.0f, 5.0f };
@@ -591,20 +710,20 @@ private:
         g.fillPath (dashed);
     }
 
-    void drawOverlays (juce::Graphics& g) const
+    void drawOverlays (juce::Graphics& g, const perc3d::Camera& cam) const
     {
         for (int pad = 0; pad < perc::kNumPads; ++pad)
             if (const float fl = flashLevel[(size_t) pad]; fl > 0.0f)
             {
-                const auto z = zone (pad);
+                const auto z = zone (cam, pad);
                 g.setColour (juce::Colours::white.withAlpha (0.45f * fl));
                 g.fillPath (z);
                 g.setColour (teal.withAlpha (0.8f * fl));
                 g.strokePath (z, juce::PathStrokeType (2.0f));
             }
-        if (hover >= 0) outline (g, hover, juce::Colours::white.withAlpha (0.65f), 2.0f);
-        if (learning >= 0) outline (g, learning, blood, 3.0f);
-        else if (selected >= 0) outline (g, selected, accent, 2.5f);
+        if (hover >= 0) outline (g, cam, hover, juce::Colours::white.withAlpha (0.65f), 2.0f);
+        if (learning >= 0) outline (g, cam, learning, blood, 3.0f);
+        else if (selected >= 0) outline (g, cam, selected, accent, 2.5f);
     }
 
     void drawButtons (juce::Graphics& g) const
@@ -629,7 +748,7 @@ private:
     }
 
     // ================================================================== labels (screen pixels, so they stay readable)
-    void drawLabels (juce::Graphics& g) const
+    void drawLabels (juce::Graphics& g, const perc3d::Camera& cam) const
     {
         const float fs = juce::jlimit (10.0f, 14.0f, (float) kitArea.getHeight() / 26.0f);
         for (const auto& p : pieces)
@@ -645,9 +764,14 @@ private:
             const float w = juce::jmax (60.0f, juce::jmin (140.0f, p.disk.radius * cam.f / perc3d::len (c - cam.eye) * 2.2f));
             label (g, info[(size_t) p.spec.pad], { sx - w * 0.5f, sy - fs, w, fs * 2.0f }, fs);
         }
-        // the pad under the mouse, spelled out (also the rims, chokes, bell and hi-hat zones)
+    }
+
+    // the pad under the mouse, spelled out (also the rims, chokes, bell and hi-hat zones)
+    void drawHoverName (juce::Graphics& g) const
+    {
         if (hover < 0)
             return;
+        const float fs = juce::jlimit (10.0f, 14.0f, (float) kitArea.getHeight() / 26.0f);
         auto r = getLocalBounds().toFloat().removeFromTop (fs + 8.0f).reduced (4.0f, 0.0f);
         g.setColour (juce::Colours::black.withAlpha (0.6f));
         r = r.withWidth (juce::jmin (r.getWidth(), 300.0f));

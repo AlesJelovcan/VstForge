@@ -7,7 +7,8 @@
 // Hands: the snare and the pieces on the drummer's left take the left hand, the hi-hat (crossed), the ride and the
 // pieces on the right the right hand, the toms the hand that is free; a hand that has just played gives the next
 // hit to the other one. Feet: the kick pedal (right), the hi-hat pedal (left: down for closed, up for open), and a
-// second kick pedal the left foot moves over to while the left kick (pad 29) plays.
+// second kick pedal the left foot moves over to while the left kick (pad 29) plays, or for fast kicks (kick(); with
+// the kicks known in advance, expectKicks, the foot gets there before the run).
 // Sizes are in metres times U, the kit's units per metre, found from the bass drum (22", radius 0.28 m) and the
 // snare's height.
 
@@ -155,9 +156,12 @@ public:
         switch (t.limb)
         {
             case None: return;
-            case RightFoot: rightFoot = { now, v }; nod = { now, 0.5f * v }; return;
-            case LeftKick:  leftKick = { now, v }; usedLeftKick = true; return;
-            case HatFoot:   hatChick = { now, v }; hatClosed = 1.0f; return;
+            case RightFoot: kick (now, v); return;
+            case LeftKick:  leftKick = { now, v }; usedLeftKick = true; lastKickT = now; lastKickLeft = true; return;
+            case HatFoot:
+                hatClosed = 1.0f;
+                if (now - leftKick.t >= kLeftFootStays && leftOnKick < 0.5f) hatChick = { now, v };   // the left foot is on the kick: the hat just stays closed
+                return;
             case RightHand: case LeftHand: case EitherHand: break;
         }
         auto busy = [&] (const Hand& h) { return now - h.lastHit < (h.lastPad == pad ? 0.045 : 0.07); };
@@ -173,6 +177,45 @@ public:
         h.lastPad = pad;
         h.vel = v;
         if (v > 0.75f) nod = { now, 0.35f * v };
+    }
+
+    // Double kick: kicks faster than one foot plays alternate between the feet. A run starts at the third kick in a
+    // row less than 170 ms apart (16ths above ~90 BPM; a single quick pair, like a gallop, stays on the right foot),
+    // its first kicks are on the right foot, and it lasts while the kicks stay under 200 ms apart.
+    // With kicks known in advance (expectKicks) a run starts at its first kick instead.
+    void kick (double now, float v)
+    {
+        const double gap = now - lastKickT;
+        if (doubleRun && gap > 0.2) doubleRun = false;
+        quickKicks = gap < 0.17 ? quickKicks + 1 : 0;
+        // the next two kicks after this one, if they are known
+        double n1 = -1.0, n2 = -1.0;
+        for (int i = 0; i < nAhead; ++i)
+            if (ahead[(size_t) i] > now + 0.04) { if (n1 < 0) n1 = ahead[(size_t) i]; else { n2 = ahead[(size_t) i]; break; } }
+        const bool runAhead = n1 > 0 && n1 - now < 0.17 && (quickKicks >= 1 || (n2 > 0 && n2 - n1 < 0.17));
+        bool left = doubleRun && ! lastKickLeft;
+        if (! doubleRun && (quickKicks >= 2 || runAhead))
+        {
+            doubleRun = true;
+            // seen coming: this is the run's first kick, on the right foot; found late: the next foot takes it
+            left = runAhead && quickKicks == 0 ? false : ! lastKickLeft;
+        }
+        lastKickT = now;
+        lastKickLeft = left;
+        if (left) { leftKick = { now, v }; usedLeftKick = true; }
+        else { rightFoot = { now, v }; nod = { now, 0.5f * v }; }
+    }
+    bool lastKickWasLeft() const { return lastKickLeft; }   // for tests
+    float leftFootOnKick() const { return leftOnKick; }       // 0 on the hi-hat pedal .. 1 on the second kick pedal
+
+    // the kicks coming up, in seconds from now (sorted), from what the Grooves preview plays: a run's first kick goes
+    // on the right foot and the left foot is on the second pedal before the run starts. Call again with none when
+    // nothing is known.
+    void expectKicks (double now, const double* fromNow, int n)
+    {
+        nAhead = std::min (n, (int) ahead.size());
+        for (int i = 0; i < nAhead; ++i) ahead[(size_t) i] = now + fromNow[i];
+        if (nAhead > 0 && runComing (now)) lastEvent = now;   // wake up to move the foot over
     }
 
     // the hi-hat pedal from MIDI CC4 (0 up/open .. 1 down/closed); only a change moves the foot
@@ -198,11 +241,51 @@ public:
 
     const Mesh& mesh() const { return m; }
 
+    // Fixed close-up cameras (the kit view's "Multicam"): the feet, the toms, the snare, the hi-hat. The camera
+    // orbits `target` like the free one (yaw 0 = from behind the drummer, + = from their left); radius = how much
+    // around the target fills the view.
+    struct Shot { const char* name; V3 target; float yaw, pitch, radius; };
+    std::array<Shot, 4> closeUps (const Mesh& kit) const
+    {
+        auto centre = [&] (const char* name, V3 fallback)
+        {
+            const int o = find (kit, name);
+            return o < 0 ? fallback : kit.objs[(size_t) o].playDisk (false).centre;
+        };
+        const V3 snare = centre ("snare", homeL);
+        const int t1 = find (kit, "tom1"), t2 = find (kit, "tom2");
+        const V3 tomA = centre ("tom1", snare + V3 { 0.1f * U, 0.25f * U, 0.25f * U });
+        const V3 toms = t1 >= 0 && t2 >= 0 ? (tomA + centre ("tom2", tomA)) * 0.5f : tomA;
+        const float tomSpread = t1 >= 0 && t2 >= 0 ? 0.5f * len (centre ("tom2", tomA) - tomA) : 0.0f;
+        const int hh = find (kit, "hihat");
+        const V3 hat = hh >= 0 ? (kit.objs[(size_t) hh].lo + kit.objs[(size_t) hh].hi) * 0.5f : homeR;
+        const V3 feet = (kickHeel + hatHeel) * 0.5f + up() * (0.16f * U) + fwd() * (0.06f * U);
+        return { Shot { "Feet", feet - up() * (0.05f * U), 2.0f, 0.22f, 0.50f * U },
+                 Shot { "Toms", toms + up() * (0.05f * U), 0.15f, 0.95f, tomSpread + 0.26f * U },
+                 Shot { "Snare", snare, 1.3f, 0.75f, 0.30f * U },
+                 Shot { "Hi-hat", hat + up() * (0.04f * U), 1.75f, 0.45f, 0.30f * U } };
+    }
+    // a camera for a shot in a w x h view
+    static Camera shotCamera (const Shot& s, float w, float h)
+    {
+        Camera c;
+        c.target = s.target;
+        c.yaw = s.yaw;
+        c.pitch = s.pitch;
+        c.f = 1.5f * std::max (w, h);   // a long lens: close-ups without the distortion of a wide one
+        c.dist = c.f * s.radius / (0.45f * std::max (1.0f, std::min (w, h)));
+        c.update();
+        c.cx = w * 0.5f;
+        c.cy = h * 0.5f;
+        return c;
+    }
+
     // the tip of a hand's stick and the foot angle of the kick pedal, for tests
     V3 stickTip (int hand) const { return tips[(size_t) hand]; }
     float stickReach (int hand) const { return len (P.tip[(size_t) hand] - P.hand[(size_t) hand]) / U; }   // metres
     V3 targetOf (int pad) const { return targets[(size_t) pad].point; }
     float kickPedalAngle() const { return kickAngle; }
+    float leftKickPedalAngle() const { return kick2Angle; }
     float hatPedalAngle() const { return hatFootAngle; }
 
 private:
@@ -214,6 +297,12 @@ private:
     std::array<Hand, 2> hands {};   // 0 right, 1 left
     Event rightFoot, leftKick, hatChick, nod;
     bool usedLeftKick = false, placed = false, posed = false;
+    static constexpr double kLeftFootStays = 1.4;   // seconds the left foot stays on the second pedal after its last kick
+    double lastKickT = -100.0;
+    std::array<double, 24> ahead {};   // expected kick times
+    int nAhead = 0;
+    bool lastKickLeft = false, doubleRun = false;
+    int quickKicks = 0;
     float hatClosed = 1.0f, lastCc = -1.0f;
     double lastEvent = -100.0, lastUpdate = 0.0;
 
@@ -229,6 +318,7 @@ private:
     static V3 fwd() { return { 0, 0, 1 }; }
     static V3 right() { return { -1, 0, 0 }; }   // the drummer faces +z, so their right hand is at -x
     static constexpr float kPi = 3.14159265f;
+    static constexpr float kStickFront = 0.31f;   // metres of stick in front of the hand
     static float deg (float d) { return d * kPi / 180.0f; }
 
     static int find (const Mesh& kit, const char* name)
@@ -262,11 +352,25 @@ private:
         V3 headFwd;
     } P;
 
+    // a run of three or more quick kicks starts within the next half second
+    bool runComing (double now) const
+    {
+        for (int i = 0; i + 2 < nAhead; ++i)
+        {
+            const double t = ahead[(size_t) i];
+            if (t < now - 0.02) continue;
+            if (t - now > 0.5) break;
+            if (ahead[(size_t) i + 1] - t < 0.17 && ahead[(size_t) i + 2] - ahead[(size_t) i + 1] < 0.17) return true;
+        }
+        return false;
+    }
+
     float hatTargetAngle() const { return deg (3.0f + 20.0f * (1.0f - hatClosed)); }
 
     void pose (double now, float dt)
     {
-        const float a = 0.29f * U, b = 0.27f * U, stick = 0.41f * U;
+        // a 41 cm stick is held about a quarter of the way up: 31 cm in front of the hand, the butt behind it
+        const float a = 0.29f * U, b = 0.27f * U, stick = kStickFront * U;
         auto smooth = [&] (float tau) { return 1.0f - std::exp (-dt / tau); };
 
         // the feet: pedal angle up from the floor (heel down), 3 degrees = pressed
@@ -278,7 +382,7 @@ private:
         };
         kickAngle = pedal (rightFoot, 22.0f);
         kick2Angle = pedal (leftKick, 22.0f);
-        const float lk = now - leftKick.t < 1.4 ? 1.0f : 0.0f;
+        const float lk = now - leftKick.t < kLeftFootStays || runComing (now) ? 1.0f : 0.0f;
         leftOnKick += (lk - leftOnKick) * smooth (lk > leftOnKick ? 0.04f : 0.35f);
         {
             float target = hatTargetAngle();
@@ -319,9 +423,10 @@ private:
             const float over = len (d) - 0.86f * (a + b);
             if (over > 0) lean = lean + norm ({ d.x, 0.0f, d.z }) * over;
         }
-        const float lmax = 0.36f * U;
+        // a drummer sits up straight: upright at rest, at most about 8 degrees toward a far cymbal (the shoulder
+        // and the stick sliding in the hand make up the rest of the reach)
+        const float lmax = 0.07f * U;
         if (len (lean) > lmax) lean = norm (lean) * lmax;
-        lean = lean + fwd() * (0.07f * U);   // sitting up, a little forward
         torsoLean = torsoLean + (lean - torsoLean) * smooth (len (lean) > len (torsoLean) ? 0.03f : 0.2f);
 
         // body
@@ -336,7 +441,7 @@ private:
             P.shoulder[i] = P.chest + sideL * ((i == 0 ? -1.0f : 1.0f) * 0.19f * U) - spine * (0.03f * U);
         P.neck = P.chest + spine * (0.07f * U);
         P.headFwd = norm (tilt (fwd(), up() * -1.0f, deg (14.0f) + nodNow * 0.5f));
-        P.head = P.neck + spine * (0.11f * U) + P.headFwd * (0.02f * U);
+        P.head = P.neck + spine * (0.11f * U) + P.headFwd * (0.005f * U);
 
         // arms: two bones, elbows out and down
         for (int i = 0; i < 2; ++i)
@@ -354,7 +459,8 @@ private:
             const V3 ax = norm (d);
             const float along = (a * a - b * b + dl * dl) / (2.0f * dl);
             const float hgt = std::sqrt (std::max (0.0f, a * a - along * along));
-            const V3 pole0 = norm (sideL * (i == 0 ? -1.0f : 1.0f) + up() * -0.9f + fwd() * -0.2f);
+            // the elbow hangs down beside the body, a little out (not winged out at hand height, nor behind the back)
+            const V3 pole0 = norm (sideL * ((i == 0 ? -1.0f : 1.0f) * 0.35f) + up() * -1.0f + fwd() * -0.1f);
             const V3 pole = norm (pole0 - ax * dot (pole0, ax));
             P.elbow[i] = s + ax * along + pole * hgt;
             P.hand[i] = hnd;
@@ -546,7 +652,7 @@ private:
             capsule (P.elbow[i], P.hand[i], 0.04f * U, 0.032f * U, Skin);
             capsule (P.hand[i], P.hand[i] + up() * (0.001f * U), 0.042f * U, 0.042f * U, Skin, 8);
             const V3 dir = norm (P.tip[i] - P.hand[i]);
-            capsule (P.hand[i] - dir * (0.06f * U), P.tip[i], 0.0085f * U, 0.006f * U, Stick, 6);
+            capsule (P.hand[i] - dir * ((0.41f - kStickFront) * U), P.tip[i], 0.0085f * U, 0.006f * U, Stick, 6);
         }
     }
 };

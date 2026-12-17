@@ -168,6 +168,13 @@ PercForgeEditor::PercForgeEditor (PercForgeProcessor& p)
     addAndMakeVisible (kitView);
     kitView.setDrummerShown ((bool) proc.apvts.state.getProperty ("showDrummer", true));
     kitView.onDrummerShown = [this] (bool on) { proc.apvts.state.setProperty ("showDrummer", on, nullptr); };
+    kitView.setMulticam ((bool) proc.apvts.state.getProperty ("kitMulticam", false));
+    kitView.setUnlit ((bool) proc.apvts.state.getProperty ("kitUnlit", false));
+    kitView.onViewChanged = [this]
+    {
+        proc.apvts.state.setProperty ("kitMulticam", kitView.isMulticam(), nullptr);
+        proc.apvts.state.setProperty ("kitUnlit", kitView.isUnlit(), nullptr);
+    };
     for (int i = 0; i < perc::kNumPads; ++i)
         lastHits[(size_t) i] = proc.getHitCount (i);
 
@@ -458,6 +465,26 @@ void PercForgeEditor::timerCallback()
     kitView.setSelected (selectedPad);
     kitView.setLearning (learning);
     kitView.setHatPedal (proc.getHatPedal());
+    {
+        // the kicks the Grooves preview plays next (pad 1 and the second kick's notes), so the drummer's left foot
+        // gets to the second pedal before a fast run
+        std::vector<double> ahead;
+        if (const auto seq = proc.playingGroove(); seq != nullptr && seq->length > 0.0)
+        {
+            const int k1 = (int) proc.apvts.getRawParameterValue (PercForgeProcessor::paramId (0, noteField))->load();
+            const int k2 = (int) proc.apvts.getRawParameterValue (PercForgeProcessor::paramId (29, noteField))->load();
+            const double pos = proc.groovePlayer.position();
+            for (const auto& e : seq->events)
+            {
+                if (e.note != k1 && e.note != k2) continue;
+                double d = e.time - pos;
+                if (d < -0.1) d += seq->length;   // the next pass of the loop
+                if (d >= -0.1 && d < 0.8) ahead.push_back (d);
+            }
+            std::sort (ahead.begin(), ahead.end());
+        }
+        kitView.expectKicks (ahead);
+    }
     kitView.tick();
 
     const auto title = "Pad " + juce::String (selectedPad + 1) + ": " + proc.getPadName (selectedPad);
