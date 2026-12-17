@@ -106,9 +106,11 @@ jobs:
           Then rescan plugins in your DAW (REAPER: Options > Preferences > Plug-ins > VST > Re-scan).
           TXT
           ls -R dist | head -50
-          # artifact zips drop permissions and symlinks, which breaks macOS bundles: ship a tarball there
+          # artifact zips drop permissions and symlinks, which breaks macOS bundles: ship tarballs there, one per format
           if [[ "$RUNNER_OS" == "macOS" ]]; then
-            tar -czf plugins-macOS.tar.gz -C dist . && rm -rf dist/* && mv plugins-macOS.tar.gz dist/
+            .github/pack.sh dist mac-packs plugins-macOS tar
+            (cd dist && tar -czf ../mac-packs/plugins-macOS-REAPER-scripts.tar.gz REAPER-scripts)
+            rm -rf dist/* && mv mac-packs/* dist/
           fi
 
       - uses: actions/upload-artifact@v4
@@ -126,18 +128,30 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Pack one file per platform
+      - name: Pack one file per platform and format
         run: |
-          mkdir release
+          mkdir -p release
+          # Windows / Linux: VST3, LV2, AAX (unsigned), Standalone, each its own zip
           for os in Windows Linux; do
-            [[ -d "artifacts/plugins-$os" ]] && (cd "artifacts/plugins-$os" && zip -qr "../../release/VstForge-${GITHUB_REF_NAME}-$os.zip" .)
+            [[ -d "artifacts/plugins-$os" ]] && .github/pack.sh "artifacts/plugins-$os" release "VstForge-${GITHUB_REF_NAME}-$os" zip
           done
-          if [[ -f artifacts/plugins-macOS/plugins-macOS.tar.gz ]]; then
-            cp artifacts/plugins-macOS/plugins-macOS.tar.gz "release/VstForge-${GITHUB_REF_NAME}-macOS.tar.gz"
-          fi
+          # macOS: the build already made one tarball per format
+          for f in artifacts/plugins-macOS/plugins-macOS-*.tar.gz; do
+            [[ -f "$f" ]] || continue
+            [[ "$f" == *REAPER-scripts* ]] && continue
+            cp "$f" "release/VstForge-${GITHUB_REF_NAME}-macOS-${f##*/plugins-macOS-}"
+          done
+          # the REAPER scripts are the same everywhere: one zip
+          for os in Windows Linux; do
+            if [[ -d "artifacts/plugins-$os/REAPER-scripts" ]]; then
+              (cd "artifacts/plugins-$os" && zip -qr "../../release/VstForge-${GITHUB_REF_NAME}-REAPER-scripts.zip" REAPER-scripts)
+              break
+            fi
+          done
           ls -l release
       - uses: softprops/action-gh-release@v2
         with:

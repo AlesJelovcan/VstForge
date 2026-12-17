@@ -9,7 +9,9 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
 - `PLUGINS_INSTALL_AFTER_BUILD` (ON) copies results into ~/.vst3, ~/.lv2. CI sets it OFF.
 - Ninja job pools cap parallel work (`FORGE_COMPILE_JOBS`=8, `FORGE_LINK_JOBS`=2): `-j$(nproc)` on 32 threads ran out of RAM.
 - `CMAKE_MSVC_RUNTIME_LIBRARY` = static, so Windows builds need no redistributable. Keep it.
-- `.github/workflows/build.yml`: engine tests + Windows/Linux builds, uploads `plugins-<OS>` artifacts.
+- `.github/workflows/build.yml`: engine tests + Windows/Linux/macOS builds, uploads `plugins-<OS>` artifacts; a pushed
+  `v*` tag publishes a release with one archive per OS and format (`.github/pack.sh`: VST3, LV2, AU, AAX-unsigned,
+  Standalone; macOS packs tarballs in its build job) + one REAPER-scripts zip.
 - Formats: VST3 LV2 AU AAX Standalone. AAX uses the SDK bundled in JUCE 8.0.4 (GPLv3 option; AAX builds are GPLv3),
   is built on Windows/macOS only (JUCE skips it on Linux) and lands unsigned in `AAX-unsigned/`: Pro Tools needs a
   PACE wraptool signature (owner's Avid/PACE account + iLok). The AAX manufacturer id = each plugin's

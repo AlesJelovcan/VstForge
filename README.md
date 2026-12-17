@@ -50,8 +50,10 @@ do), a 6-bus mixer, and a Grooves page for your MIDI files. [More](PercForge/REA
 
 ## Download
 
-Get the zip for your system from **[Releases](../../releases)** and copy the plugins into place, then rescan
-plugins in your DAW (REAPER: Options > Preferences > Plug-ins > VST > Re-scan).
+Get the file for your system and plugin format from **[Releases](../../releases)**, one per format, e.g.
+`VstForge-v1.6.0-Windows-VST3.zip` (most DAWs), `-LV2`, `-AU` (macOS: Logic, GarageBand), `-AAX-unsigned` (Pro Tools,
+loads only once signed, see Licence), `-Standalone`, plus `VstForge-...-REAPER-scripts.zip`. Copy the plugins into
+place, then rescan plugins in your DAW (REAPER: Options > Preferences > Plug-ins > VST > Re-scan).
 
 | System | VST3 goes into | Also |
 |---|---|---|
