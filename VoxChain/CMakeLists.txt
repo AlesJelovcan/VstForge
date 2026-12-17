@@ -9,6 +9,10 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # copy the finished plugins into your plugin folders (~/.vst3, ~/.lv2 ...). CI builds switch this off.
 option(PLUGINS_INSTALL_AFTER_BUILD "Copy built plugins into the system plugin folders" ON)
 
+# A VST3 plugin can be loaded into it (common/PluginSlot.h). Like PedalForge's FX Loop, this has to be a
+# directory-level definition: a target-level one wasn't enough there.
+add_compile_definitions(JUCE_PLUGINHOST_VST3=1)
+
 # JUCE is downloaded the first time you configure (once, shared when building from the top folder)
 include(FetchContent)
 FetchContent_Declare(

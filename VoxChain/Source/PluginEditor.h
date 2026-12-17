@@ -103,5 +103,8 @@ private:
     juce::ComboBox presetBox;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VoxChainEditor)
+    // the loaded VST3 plugin (PluginSlot.h): its name, lit while on; click for the menu
+    juce::TextButton plugButton;
+    void updatePlugButton();
     forge::UiZoom zoom { *this, "VoxChain" };   // last: it scales the editor once everything exists
 };

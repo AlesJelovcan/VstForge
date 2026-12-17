@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "MasterEngine.h"
+#include "PluginSlot.h"
 
 class MasterForgeProcessor : public juce::AudioProcessor
 {
@@ -41,6 +42,8 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
     mf::Engine engine;
+    // a VST3 plugin before MasterForge (tape, an outboard compressor, TONE3000 ...) or after it
+    forge::PluginSlot plug;
 
 private:
     std::array<std::atomic<float>*, mf::kNumParams> raw {};

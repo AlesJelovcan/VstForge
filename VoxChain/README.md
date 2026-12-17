@@ -52,6 +52,12 @@ singer would). Works on mono and stereo tracks, and with a mic that arrives on o
 button) and give it 4 track channels; on the guide/guitar/keys track add a send to the vocal track, to
 channels 3/4. Then set Tune → Follow to Melody or Chords.
 
+## A plugin of your own (+ Plug-in)
+**+ Plug-in** (top right) loads any VST3 into VoxChain: an outboard compressor, a tape machine, TONE3000 with a capture.
+Its window opens when it loads. Click the button again to open it, put it **before** the vocal chain (default) or
+**after** it, turn it off, swap or remove it. It's saved with the project; if it delays the sound, the host is told.
+Works in the **VST3** VoxChain only (hosting plugins inside an LV2 can hang when the project closes).
+
 ## Build
 
 Ready-made plugins for Windows, macOS and Linux are on the

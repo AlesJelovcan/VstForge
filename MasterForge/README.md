@@ -39,6 +39,13 @@ Same hardware look as VoxChain: metal knobs, LED buttons, LCD windows and needle
 rack is built in from `MasterForge/art/` (the first picture there). Put a different picture there and rebuild to
 change it; with no picture a night sky is drawn.
 
+## A plugin of your own (+ Plug-in)
+**+ Plug-in** (top right) loads any VST3 into MasterForge: tape, an outboard compressor, TONE3000 with a capture.
+Its window opens when it loads. Click the button again to open it, move it, turn it off, swap or remove it. It sits
+**before** MasterForge by default, so the limiter still guards the ceiling; **after** puts it last (then nothing guards
+the ceiling). Saved with the project; its latency is added to MasterForge's and reported to the host. Works in the
+**VST3** MasterForge only (hosting plugins inside an LV2 can hang when the project closes).
+
 ## Latency
 About 3.6 ms (oversampling + the limiter looking ahead). It is the same whatever is switched on, and the plugin
 reports it to the host, so REAPER keeps everything in time.

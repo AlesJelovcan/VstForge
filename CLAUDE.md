@@ -82,6 +82,9 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
   `HardwareLook.h` = a copy of VoxChain's `VoxLook` (keep the two looks in step); backdrop from `MasterForge/art/`.
   Param ids are stored in sessions: never rename/remove, append at the end of `P`/`kSpecs`.
   `MasterForge/tests/run.sh` (engine tests, `--full` + sanitizers, `--render [mix.wav]` presets/clicks/aliasing).
+- `common/PluginSlot.h`: one hosted VST3 (load/unload, window, menu, save/restore as a `PLUGIN` state child, before/after
+  choice, latency report via `onChange`); used by VoxChain and MasterForge (`plug`, the header's **+ Plug-in** button).
+  Their CMakeLists have the directory-level JUCE_PLUGINHOST_VST3=1 too; LV2 builds refuse to host (`canHost`).
 - `reaper/`: `Keep odd/even notes in MIDI selection.lua`. (The old humanizer JSFX now lives inside PercForge.)
 
 ## Build / test

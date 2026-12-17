@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
 #include "VoxEngine.h"
+#include "PluginSlot.h"
 
 class VoxChainProcessor : public juce::AudioProcessor
 {
@@ -43,6 +44,8 @@ public:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     juce::AudioProcessorValueTreeState apvts;
     vox::Meters& meters() { return engine.meters; }
+    // a VST3 plugin before or after the vocal chain (an outboard compressor, a tape machine, TONE3000 ...)
+    forge::PluginSlot plug;
 
 private:
     float getParam (const char* id) const { return apvts.getRawParameterValue (id)->load(); }

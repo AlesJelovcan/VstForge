@@ -182,6 +182,12 @@ VoxChainProcessor::VoxChainProcessor()
                         .withInput  ("Follow", juce::AudioChannelSet::stereo(), true)),   // sidechain: the track Tune follows (on by default: REAPER may never switch it on)
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
+    plug.ownName = "VoxChain";
+    plug.windowTitle = "VoxChain plug-in";
+    plug.beforeText = "Before the vocal chain";
+    plug.afterText = "After the vocal chain";
+    plug.canHost = wrapperType != wrapperType_LV2;   // LV2 hosts can hang on closing the project (see PluginSlot.h)
+    plug.onChange = [this] { setLatencySamples (plug.latencyNow()); };
 }
 
 bool VoxChainProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -203,6 +209,8 @@ void VoxChainProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     monoRight.assign ((size_t) juce::jmax (1, samplesPerBlock), 0.0f);
     engine.prepare (sampleRate);
+    plug.prepare (sampleRate, samplesPerBlock);
+    setLatencySamples (plug.latencyNow());
 }
 
 float VoxChainProcessor::getDelayTimeMs()
@@ -314,9 +322,13 @@ void VoxChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     const auto params = currentParams();
     float* L = main.getWritePointer (0);
+    const bool plugAfter = plug.after.load();
     if (main.getNumChannels() > 1)
     {
-        engine.process (L, main.getWritePointer (1), numSamples, params, sideL, sideR);
+        float* R = main.getWritePointer (1);
+        if (! plugAfter) plug.process (L, R, numSamples);
+        engine.process (L, R, numSamples, params, sideL, sideR);
+        if (plugAfter) plug.process (L, R, numSamples);
         return;
     }
 
@@ -325,8 +337,10 @@ void VoxChainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     {
         const int n = juce::jmin ((int) monoRight.size(), numSamples - start);
         std::copy (L + start, L + start + n, monoRight.data());
+        if (! plugAfter) plug.process (L + start, monoRight.data(), n);
         engine.process (L + start, monoRight.data(), n, params,
                         sideL != nullptr ? sideL + start : nullptr, sideR != nullptr ? sideR + start : nullptr);
+        if (plugAfter) plug.process (L + start, monoRight.data(), n);
         for (int i = 0; i < n; ++i)
             L[start + i] = 0.5f * (L[start + i] + monoRight[(size_t) i]);
     }
@@ -369,6 +383,8 @@ void VoxChainProcessor::loadPreset (int index)
 void VoxChainProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
+    state.removeChild (state.getChildWithName ("PLUGIN"), nullptr);
+    state.appendChild (plug.save(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -377,7 +393,13 @@ void VoxChainProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        {
+            auto tree = juce::ValueTree::fromXml (*xml);
+            const auto plugTree = tree.getChildWithName ("PLUGIN").createCopy();   // invalid in older sessions: none
+            tree.removeChild (tree.getChildWithName ("PLUGIN"), nullptr);
+            apvts.replaceState (tree);
+            plug.restore (plugTree);
+        }
 }
 
 juce::AudioProcessorEditor* VoxChainProcessor::createEditor() { return new VoxChainEditor (*this); }

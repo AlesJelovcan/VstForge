@@ -114,5 +114,8 @@ private:
     float needle[2] { -60.0f, -60.0f };     // VU needles: in, out
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MasterForgeEditor)
+    // the loaded VST3 plugin (PluginSlot.h): its name, lit while on; click for the menu
+    juce::TextButton plugButton;
+    void updatePlugButton();
     forge::UiZoom zoom { *this, "MasterForge" };   // last: it scales the editor once everything exists
 };

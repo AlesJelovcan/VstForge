@@ -478,6 +478,10 @@ MasterForgeEditor::MasterForgeEditor (MasterForgeProcessor& p)
     presetBox.setTooltip ("Starting points by style. Every knob can be changed afterwards.");
     presetBox.setColour (juce::ComboBox::textColourId, Colours::limiter);
     addAndMakeVisible (presetBox);
+    plugButton.setClickingTogglesState (false);
+    plugButton.onClick = [this] { proc.plug.showMenu (plugButton, [this] { updatePlugButton(); }); };
+    addAndMakeVisible (plugButton);
+    updatePlugButton();
     auto step = [this] (int d)
     {
         const int n = proc.getNumPrograms();
@@ -558,6 +562,8 @@ void MasterForgeEditor::resized()
     prevPreset.setBounds (header.removeFromRight (30).withSizeKeepingCentre (30, 26));
     header.removeFromRight (12);
     zoom.button.setBounds (header.removeFromRight (86).withSizeKeepingCentre (86, 26));
+    header.removeFromRight (8);
+    plugButton.setBounds (header.removeFromRight (180).withSizeKeepingCentre (180, 26));
     area.removeFromTop (4);
 
     const int gap = 10;
@@ -636,8 +642,21 @@ void MasterForgeEditor::renderBackdrop()
         plate (g, s.area.toFloat(), s.title, s.colour, screw);
 }
 
+void MasterForgeEditor::updatePlugButton()
+{
+    const auto text = proc.plug.buttonText();
+    if (plugButton.getButtonText() != text) plugButton.setButtonText (text);
+    plugButton.setToggleState (proc.plug.isLoaded() && proc.plug.isOn(), juce::dontSendNotification);
+    juce::String tip = proc.plug.isLoaded() ? "Click: open it, move it, turn it off, swap or remove it"
+                                            : "Load a VST3 plugin before MasterForge (or after it): tape, an outboard compressor, a TONE3000 capture ...";
+    if (proc.plug.isLoaded() && proc.plug.latencySamples() > 0)
+        tip << ". It delays the sound by " << proc.plug.latencySamples() << " samples (the host makes up for it)";
+    if (plugButton.getTooltip() != tip) plugButton.setTooltip (tip);
+}
+
 void MasterForgeEditor::timerCallback()
 {
+    updatePlugButton();
     spectrum.update();
 
     auto& m = proc.engine.meters;
