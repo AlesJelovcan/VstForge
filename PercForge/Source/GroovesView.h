@@ -6,6 +6,7 @@
 #include "PluginProcessor.h"
 #include "HardwareLook.h"
 #include "BeatGen.h"
+#include "TriggerView.h"
 
 // Reads a MIDI file: every track's note-ons in seconds, the length rounded up to whole bars
 inline std::shared_ptr<perc::GrooveSeq> loadGroove (const juce::File& f)
@@ -102,8 +103,9 @@ private:
 class GroovesView : public juce::Component, private juce::ListBoxModel
 {
 public:
-    explicit GroovesView (PercForgeProcessor& p) : proc (p)
+    explicit GroovesView (PercForgeProcessor& p) : proc (p), trigStrip (p)
     {
+        addAndMakeVisible (trigStrip);
         juce::PropertiesFile::Options o;
         o.applicationName = "PercForge";
         o.filenameSuffix = ".settings";
@@ -218,6 +220,7 @@ public:
 
     void tick()
     {
+        trigStrip.tick();
         const bool playing = proc.groovePlayer.nowPlaying() != nullptr;
         playButton.setButtonText (playing ? "Stop" : "Play");
         if (playing || wasPlaying)
@@ -274,6 +277,8 @@ public:
                 k.slider.setBounds (cell);
             }
         }
+        r.removeFromTop (6);
+        trigStrip.setBounds (r.removeFromTop (88));
         r.removeFromTop (8);
         auto top = r.removeFromTop (28);
         filesTab.setBounds (top.removeFromLeft (130).reduced (0, 2));
@@ -1230,6 +1235,7 @@ private:
     };
     std::array<HumKnob, PercForgeProcessor::kHumanSpecs.size()> humKnobs;
     juce::Rectangle<int> humRect;
+    TriggerStrip trigStrip;
     GrooveDragHandle dragHandle;
     juce::String savedMessage;
     juce::ToggleButton autoPlay { "Play on click" }, keepPlaying { "Keep playing when closed" };

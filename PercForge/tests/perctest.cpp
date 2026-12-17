@@ -2,6 +2,7 @@
 // PercForge engine tests: multi-hit detection, channel strip, glue, velocity-aware sample picking.
 // Plain g++, no JUCE:  PercForge/tests/run.sh
 #include "DrumEngine.h"
+#include "Trigger.h"
 #include "MultiHit.h"
 #include "Grooves.h"
 #include "Humanizer.h"
@@ -411,6 +412,77 @@ static void testBusPlugins()
     check (std::abs (L[1000]) > 0.0005f, "a bus plugin runs while the bus is silent", L[1000]);
     for (auto* e : { e1.get(), e2.get(), e3.get(), e4.get(), e5.get() })
         for (int p : { 10, 11 }) e->sampleSets[(size_t) p].store (nullptr);
+
+    // separate outputs: the cymbal bus on its own output, the snare bus on the main one
+    auto e6 = make();
+    std::vector<float> mL (4096, 0.0f), mR (4096, 0.0f), oL (4096, 0.0f), oR (4096, 0.0f);
+    Engine::Outs outs;
+    outs.L[4] = oL.data(); outs.R[4] = oR.data();
+    e6->noteOn (49, 0.8f);
+    for (int pos = 0; pos < 4096; pos += 256) e6->render (mL.data() + pos, mR.data() + pos, 256, &outs);
+    double mainE = 0, ownE = 0;
+    for (int i = 0; i < 4096; ++i) { mainE += mL[(size_t) i] * mL[(size_t) i]; ownE += oL[(size_t) i] * oL[(size_t) i]; }
+    check (mainE < 1e-12 && ownE > 1.0, "a bus on its own output: heard there, not on the main one", ownE);
+    std::fill (oL.begin(), oL.end(), 0.0f); std::fill (mL.begin(), mL.end(), 0.0f);
+    e6->noteOn (57, 0.8f);
+    for (int pos = 0; pos < 4096; pos += 256) e6->render (mL.data() + pos, mR.data() + pos, 256, &outs);
+    double mainS = 0; for (float v : mL) mainS += v * v;
+    check (mainS > 1.0, "the other busses stay on the main output", mainS);
+    for (int p : { 10, 11 }) e6->sampleSets[(size_t) p].store (nullptr);
+}
+
+// Drum replacement: hits found in a recorded track (noise bursts that ring), on time, with velocity in order, a ghost
+// note under the threshold ignored, the ring never firing twice, and close hits at the same level all found
+static void testTrigger()
+{
+    const double sr = 48000.0;
+    struct H { double t; float amp; };
+    const std::vector<H> hits { { 0.10, 0.8f }, { 0.35, 0.4f }, { 0.60, 0.1f }, { 0.85, 0.02f /* ghost under -24 dB */ },
+                                { 1.10, 0.6f }, { 1.19, 0.6f }, { 1.28, 0.6f }, { 1.37, 0.6f } };   // 90 ms apart, same level
+    const int n = (int) (sr * 1.7);
+    std::vector<float> x ((size_t) n, 0.0f);
+    Rng r { 777 };
+    for (const auto& h : hits)
+    {
+        const int s0 = (int) (h.t * sr);
+        for (int i = 0; i < (int) (0.25 * sr) && s0 + i < n; ++i)
+        {
+            const float t = (float) i / (float) sr;
+            const float body = std::sin (kTwoPi * 190.0f * t) * 0.7f + (r.next() * 2.0f - 1.0f) * 0.3f;
+            x[(size_t) (s0 + i)] += h.amp * body * std::exp (-t / 0.035f) * std::min (1.0f, (float) i / 24.0f);
+        }
+    }
+    TriggerLane lane;
+    lane.prepare (sr);
+    TriggerParams p;
+    p.pad = 1;
+    std::vector<std::pair<int, float>> found;
+    TriggerLane::Hit out[16];
+    for (int pos = 0; pos < n; pos += 256)
+    {
+        const int m = std::min (256, n - pos);
+        const int c = lane.process (x.data() + pos, m, p, out, 16);
+        for (int i = 0; i < c; ++i) found.push_back ({ pos + out[i].offset, out[i].velocity });
+    }
+    check (found.size() == 7, "trigger: 7 hits found (the ghost under the threshold is not)", (double) found.size());
+    double worst = 0;
+    const int expect[] { 0, 1, 2, 4, 5, 6, 7 };
+    for (size_t i = 0; i < found.size() && i < 7; ++i)
+        worst = std::max (worst, std::abs (found[i].first / sr - hits[(size_t) expect[i]].t) * 1000.0);
+    check (worst < 3.0, "trigger: every hit within 3 ms (worst, ms)", worst);
+    if (found.size() >= 3)
+        check (found[0].second > found[1].second && found[1].second > found[2].second, "trigger: louder hits get higher velocity");
+    p.dynamics = 0.0f;
+    lane.reset();
+    found.clear();
+    for (int pos = 0; pos < n; pos += 256)
+    {
+        const int c = lane.process (x.data() + pos, std::min (256, n - pos), p, out, 16);
+        for (int i = 0; i < c; ++i) found.push_back ({ pos + out[i].offset, out[i].velocity });
+    }
+    bool same = ! found.empty();
+    for (auto& f : found) same = same && std::abs (f.second - 0.8f) < 1e-4f;
+    check (same, "trigger: Dynamics at 0 = every hit at the same velocity");
 }
 
 // Drum shape: hold, low / high cut, punch / sustain, and the Drum page's preview
@@ -776,6 +848,7 @@ int main()
     testEngine();
     testBussesAndStereo();
     testBusPlugins();
+    testTrigger();
     testShape();
     testMics();
     testGroovePlayer();

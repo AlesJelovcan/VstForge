@@ -1183,9 +1183,15 @@ public:
         hitCounter[(size_t) p].fetch_add (1);
     }
 
-    // Adds into L/R (caller clears them)
-    void render (float* L, float* R, int n)
+    // Separate outputs: each bus and the room can go to its own pair instead of the main L/R (nullptr = main).
+    // Index kNumBuses is the room (Space). The glue compressor works on the main output only.
+    static constexpr int kNumOuts = kNumBuses + 1;
+    struct Outs { float* L[kNumOuts] {}; float* R[kNumOuts] {}; };
+
+    // Adds into L/R and the routed outputs (caller clears them)
+    void render (float* L, float* R, int n, const Outs* outs = nullptr)
     {
+        int off = 0;   // how far into the routed outputs this chunk starts
         if (std::abs (spaceSize - lastSize) > 1e-6f || std::abs (spaceDark - lastDark) > 1e-6f)
         {
             reverb.setParams (spaceSize, spaceDark);
@@ -1258,21 +1264,27 @@ public:
                 delays[(size_t) b].process (busL[b], busR[b], c, busDelay[(size_t) b].load (std::memory_order_relaxed));
                 const float g = dbToGain (bp.level), pan = std::clamp (bp.pan, -1.0f, 1.0f);
                 const float gl = g * (pan > 0.0f ? 1.0f - pan : 1.0f), gr = g * (pan < 0.0f ? 1.0f + pan : 1.0f);
+                float* oL = L;
+                float* oR = R;
+                if (outs != nullptr && outs->L[b] != nullptr) { oL = outs->L[b] + off; oR = outs->R[b] + off; }
                 for (int i = 0; i < c; ++i)
                 {
                     const float l = busL[b][i] * gl, r = busR[b][i] * gr;
-                    L[i] += l; R[i] += r;
+                    oL[i] += l; oR[i] += r;
                     sendL[i] += l * bp.room; sendR[i] += r * bp.room;
                 }
                 busReduction[(size_t) b].store (st.reductionDb(), std::memory_order_relaxed);
             }
             // the pads' direct sends were added before the busses: delay them like a bus without a plugin
             delays[kNumBuses].process (sendL, sendR, c, sendDelay.load (std::memory_order_relaxed), true);
-            reverb.process (sendL, sendR, L, R, c, spaceLevel * 0.6f);
+            if (outs != nullptr && outs->L[kNumBuses] != nullptr)
+                reverb.process (sendL, sendR, outs->L[kNumBuses] + off, outs->R[kNumBuses] + off, c, spaceLevel * 0.6f);
+            else
+                reverb.process (sendL, sendR, L, R, c, spaceLevel * 0.6f);
             if (glueComp.active())
                 glueComp.process (L, R, c);
             glueReduction.store (glueComp.reductionDb(), std::memory_order_relaxed);
-            L += c; R += c; n -= c;
+            L += c; R += c; n -= c; off += c;
         }
     }
 

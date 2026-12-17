@@ -9,6 +9,7 @@
 #include "Grooves.h"
 #include "Humanizer.h"
 #include "Presets.h"
+#include "Trigger.h"
 #include <map>
 
 // A plugin on a mixer bus (an outboard compressor, a tape machine, a TONE3000 capture ...). The audio thread only ever
@@ -109,6 +110,19 @@ public:
     bool isBusPluginOn (int bus) const { return ! busPlugs[(size_t) bus].bypassed.load(); }
     void setBusPluginOn (int bus, bool on) { busPlugs[(size_t) bus].bypassed.store (! on); updateLatency(); }
     bool canHostPlugins() const { return wrapperType != wrapperType_LV2; }
+
+    // ---- separate outputs: k = bus (0..5) or the room (6). Own = its own stereo output instead of the main one.
+    void setOwnOutput (int k, bool on);
+    bool getOwnOutput (int k) const { return ownOutput[(size_t) k].load(); }
+    bool isOwnOutputLive (int k) const { return outLive[(size_t) k].load(); }   // the host uses that output
+    static int outputNumber (int k) { return 2 + k; }   // as the host counts its outputs (1 = main)
+
+    // ---- drum replacement: lanes of the Trigger input (params "trig<lane><Pad|Thresh|Retrig|Dyn>")
+    static constexpr int kNumTrigLanes = 2;
+    static juce::String trigId (int lane, const char* what) { return "trig" + juce::String (lane + 1) + what; }
+    bool hasTriggerInput() const { return getBusCount (true) > 0; }
+    bool isTriggerInputOn() const { return getBusCount (true) > 0 && getBus (true, 0)->isEnabled(); }
+    float getTriggerLevel (int lane) const { return trigLanes[(size_t) lane].level.load(); }
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     // ---- presets and resets (Presets.h), message thread ----
@@ -245,6 +259,7 @@ private:
     using PadSamples = std::array<std::vector<LoadedSample>, perc::kNumBuckets>;
 
     void timerCallback() override;
+    static BusesProperties makeBuses();
     std::array<HostedBus, perc::kNumBuses> busPlugs;
     std::array<std::unique_ptr<BusPluginWindow>, perc::kNumBuses> busWindows;
     juce::AudioPluginFormatManager pluginFormats;
@@ -310,6 +325,15 @@ private:
     void loadMidiMap();
     std::atomic<int> learnedNote { -1 };
     juce::AudioBuffer<float> scratch;
+    juce::AudioBuffer<float> outScratch;   // the separate outputs before the master level (sized in prepareToPlay)
+    std::vector<float> gainScratch;
+    std::array<std::atomic<bool>, perc::Engine::kNumOuts> ownOutput {}, outLive {};
+    void loadOwnOutputs();
+    int collectTriggers (juce::AudioBuffer<float>& buffer, int numSamples);
+    std::array<perc::TriggerLane, kNumTrigLanes> trigLanes;
+    std::array<std::array<std::atomic<float>*, 4>, kNumTrigLanes> trigRaw {};
+    struct TrigHit { int offset = 0, pad = 0; float velocity = 0.0f; };
+    std::array<TrigHit, 64> trigFound;
     juce::SmoothedValue<float> masterGain;
     int currentKit = 0;
     juce::Random random;

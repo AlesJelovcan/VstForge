@@ -58,6 +58,17 @@ public:
             addAndMakeVisible (pb);
         }
         updatePluginButtons();
+        // separate outputs: each bus, and the room, can go to its own output (to mix the drums in the host)
+        for (int k = 0; k < perc::Engine::kNumOuts; ++k)
+        {
+            auto& ob = outButtons[(size_t) k];
+            ob.setClickingTogglesState (true);
+            ob.setToggleState (proc.getOwnOutput (k), juce::dontSendNotification);
+            ob.setColour (juce::TextButton::buttonOnColourId, k < perc::kNumBuses ? busColour (k) : Colours::motion);
+            ob.onClick = [this, k] { proc.setOwnOutput (k, outButtons[(size_t) k].getToggleState()); updateOutButtons(); };
+            addAndMakeVisible (ob);
+        }
+        updateOutButtons();
         presetButton.getProperties().set ("noLed", true);
         presetButton.setTooltip ("Reset the whole mixer, or start from a mix (all six busses and Glue)");
         presetButton.onClick = [this]
@@ -91,6 +102,7 @@ public:
         }
         if (lists != padLists) { padLists = lists; changed = true; }
         updatePluginButtons();
+        updateOutButtons();
         if (changed) repaint();
     }
 
@@ -139,7 +151,11 @@ public:
     void resized() override
     {
         auto area = getLocalBounds().reduced (4);
-        presetButton.setBounds (area.removeFromTop (26).removeFromLeft (170).reduced (0, 2));
+        {
+            auto row = area.removeFromTop (26);
+            presetButton.setBounds (row.removeFromLeft (170).reduced (0, 2));
+            outButtons[(size_t) perc::kNumBuses].setBounds (row.removeFromRight (190).reduced (0, 2));   // the room
+        }
         area.removeFromTop (4);
         const int colW = area.getWidth() / perc::kNumBuses;
         // knob layout per column: EQ 2x2, compressor 3+2, then room / pan / level
@@ -155,7 +171,8 @@ public:
             auto col = area.removeFromLeft (colW).reduced (3, 0);
             columns[(size_t) b] = col;
             resetButtons[(size_t) b].setBounds (col.getRight() - 50, col.getY() + 3, 46, 16);
-            plugButtons[(size_t) b].setBounds (col.getX() + 6, col.getY() + 60, col.getWidth() - 12, 22);
+            plugButtons[(size_t) b].setBounds (col.getX() + 6, col.getY() + 60, col.getWidth() - 12 - 58, 22);
+            outButtons[(size_t) b].setBounds (col.getRight() - 6 - 54, col.getY() + 60, 54, 22);
             auto inner = col.reduced (4, 0);
             auto place = [&] (int k, int x, int y, int w, int h)
             {
@@ -205,6 +222,30 @@ private:
             if (pb.getButtonText() != text) pb.setButtonText (text);
             if (pb.getTooltip() != tip) pb.setTooltip (tip);
             pb.setColour (juce::TextButton::textColourOffId, proc.hasBusPlugin (b) && proc.isBusPluginOn (b) ? busColour (b) : Colours::dimText);
+        }
+    }
+
+    void updateOutButtons()
+    {
+        for (int k = 0; k < perc::Engine::kNumOuts; ++k)
+        {
+            auto& ob = outButtons[(size_t) k];
+            const bool own = proc.getOwnOutput (k);
+            if (ob.getToggleState() != own) ob.setToggleState (own, juce::dontSendNotification);
+            const juce::String n = PercForgeProcessor::outputNumber (k) > 0 ? juce::String (PercForgeProcessor::outputNumber (k)) : "";
+            const juce::String what = k < perc::kNumBuses ? juce::String ("the ") + perc::busName (k) + " bus" : juce::String ("the room (Space)");
+            juce::String text = own ? "Out " + n : "Main";
+            if (k == perc::kNumBuses) text = own ? "Room: own output " + n : "Room: main output";
+            juce::String tip = own ? what + " plays on PercForge's output " + n + " (stereo), not on the main one"
+                                   : "Click: send " + what + " to its own output " + n + ", to mix it on its own track in the host";
+            if (own && ! proc.isOwnOutputLive (k))
+            {
+                text << " (off)";
+                tip << ". The host isn't using that output yet, so it still plays on the main one: in REAPER, open the plugin's "
+                       "output pins and route output " << n << " to its own track";
+            }
+            if (ob.getButtonText() != text) ob.setButtonText (text);
+            if (ob.getTooltip() != tip) ob.setTooltip (tip);
         }
     }
 
@@ -287,6 +328,7 @@ private:
                                                                  juce::TextButton ("Reset"), juce::TextButton ("Reset"), juce::TextButton ("Reset") };
     std::array<std::array<Cell, PercForgeProcessor::kNumBusSpecs>, perc::kNumBuses> cells;
     std::array<juce::TextButton, perc::kNumBuses> plugButtons;
+    std::array<juce::TextButton, perc::Engine::kNumOuts> outButtons;
     juce::Array<juce::File> found;   // the plugin list of the open menu
     std::unique_ptr<juce::FileChooser> chooser;
     std::array<juce::Rectangle<int>, perc::kNumBuses> columns;

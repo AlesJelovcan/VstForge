@@ -104,11 +104,38 @@ juce::AudioProcessorValueTreeState::ParameterLayout PercForgeProcessor::createLa
     for (const auto& h : kHumanSpecs)
         global (h.id, h.name, h.lo, h.hi, h.def, h.unit, 2);
 
+    // Drum replacement (the Trigger input): two lanes, the input's left and right channel. Pad 0 = off, so old
+    // sessions don't change.
+    for (int l = 0; l < kNumTrigLanes; ++l)
+    {
+        const String n = "Trigger " + String (l + 1) + " ";
+        params.push_back (std::make_unique<AudioParameterInt> (ParameterID { trigId (l, "Pad"), 2 }, n + "Pad", 0, perc::kNumPads, 0,
+            AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return v == 0 ? String ("Off") : "Pad " + String (v); })));
+        global (trigId (l, "Thresh").toRawUTF8(), (n + "Threshold").toRawUTF8(), -60.0f, 0.0f, -24.0f, "dB", 2);
+        global (trigId (l, "Retrig").toRawUTF8(), (n + "Retrigger").toRawUTF8(), 5.0f, 200.0f, 30.0f, "ms", 2);
+        global (trigId (l, "Dyn").toRawUTF8(), (n + "Dynamics").toRawUTF8(), 0.0f, 1.0f, 1.0f, "", 2);
+    }
+
     return { params.begin(), params.end() };
 }
 
+// Main out, then one stereo output per bus and one for the room (the Mixer's Out buttons pick which bus uses its own).
+// The Trigger input (drum replacement from recorded audio) only where the format takes an input on an instrument:
+// not AU (a music device has no input) and not AAX.
+juce::AudioProcessor::BusesProperties PercForgeProcessor::makeBuses()
+{
+    auto b = BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true);
+    for (int i = 0; i < perc::kNumBuses; ++i)
+        b = b.withOutput (juce::String (perc::busName (i)) + " out", juce::AudioChannelSet::stereo(), true);
+    b = b.withOutput ("Room out", juce::AudioChannelSet::stereo(), true);
+    const auto type = juce::PluginHostType::getPluginLoadedAs();
+    if (type != juce::AudioProcessor::wrapperType_AudioUnit && type != juce::AudioProcessor::wrapperType_AAX)
+        b = b.withInput ("Trigger", juce::AudioChannelSet::stereo(), true);
+    return b;
+}
+
 PercForgeProcessor::PercForgeProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor (makeBuses()),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
     for (int pad = 0; pad < perc::kNumPads; ++pad)
@@ -123,6 +150,10 @@ PercForgeProcessor::PercForgeProcessor()
     micRaw[1] = apvts.getRawParameterValue ("micOH");
     micRaw[2] = apvts.getRawParameterValue ("micRoom");
     humOnRaw = apvts.getRawParameterValue ("humOn");
+    static const char* const trigWhat[4] { "Pad", "Thresh", "Retrig", "Dyn" };
+    for (int l = 0; l < kNumTrigLanes; ++l)
+        for (int k = 0; k < 4; ++k)
+            trigRaw[(size_t) l][(size_t) k] = apvts.getRawParameterValue (trigId (l, trigWhat[k]));
     for (size_t i = 0; i < kHumanSpecs.size(); ++i)
         humRaw[i] = apvts.getRawParameterValue (kHumanSpecs[i].id);
     for (int b = 0; b < perc::kNumBuses; ++b)
@@ -164,16 +195,27 @@ PercForgeProcessor::~PercForgeProcessor()
 bool PercForgeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto out = layouts.getMainOutputChannelSet();
-    return out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo();
+    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
+        return false;
+    for (int i = 1; i < layouts.outputBuses.size(); ++i)   // the separate outputs: stereo, or switched off by the host
+        if (! layouts.outputBuses[i].isDisabled() && layouts.outputBuses[i] != juce::AudioChannelSet::stereo())
+            return false;
+    for (const auto& in : layouts.inputBuses)              // the trigger input: mono, stereo or off
+        if (! in.isDisabled() && in != juce::AudioChannelSet::mono() && in != juce::AudioChannelSet::stereo())
+            return false;
+    return true;
 }
 
 void PercForgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate);
     scratch.setSize (2, juce::jmax (1, samplesPerBlock));
+    outScratch.setSize (2 * perc::Engine::kNumOuts, juce::jmax (1, samplesPerBlock));
+    gainScratch.assign ((size_t) juce::jmax (1, samplesPerBlock), 1.0f);
     masterGain.reset (sampleRate, 0.05);
     masterGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (masterRaw->load()));
     humanizer.prepare (sampleRate);
+    for (auto& t : trigLanes) t.prepare (sampleRate);
     for (auto& bp : busPlugs) bp.prepare (sampleRate, samplesPerBlock);
     updateLatency();
 }
@@ -428,11 +470,14 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 {
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
+    // the trigger input is read before the buffer is cleared (input and output share channels)
+    const int trigHits = collectTriggers (buffer, numSamples);
     buffer.clear();
 
     if (scratch.getNumSamples() < numSamples)
         scratch.setSize (2, numSamples, false, false, true);
     scratch.clear();
+
 
     syncParams();
 
@@ -442,6 +487,37 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
     float* L = scratch.getWritePointer (0);
     float* R = scratch.getWritePointer (1);
+
+    // Separate outputs: a bus (or the room) set to its own output goes there when the host uses that output;
+    // otherwise it stays on the main output, so nothing goes silent.
+    perc::Engine::Outs outs;
+    bool anyOwn = false;
+    const bool roomy = outScratch.getNumSamples() >= numSamples && (int) gainScratch.size() >= numSamples;
+    for (int k = 0; k < perc::Engine::kNumOuts; ++k)
+    {
+        const int busIndex = k + 1;
+        bool live = false;
+        if (roomy && ownOutput[(size_t) k].load() && busIndex < getBusCount (false))
+            if (auto* bus = getBus (false, busIndex); bus != nullptr && bus->isEnabled() && bus->getNumberOfChannels() == 2)
+                live = true;
+        outLive[(size_t) k].store (live);
+        if (live)
+        {
+            outs.L[k] = outScratch.getWritePointer (2 * k);
+            outs.R[k] = outScratch.getWritePointer (2 * k + 1);
+            juce::FloatVectorOperations::clear (outs.L[k], numSamples);
+            juce::FloatVectorOperations::clear (outs.R[k], numSamples);
+            anyOwn = true;
+        }
+    }
+    auto renderTo = [&] (int from, int count)
+    {
+        if (! anyOwn) { engine.render (L + from, R + from, count); return; }
+        perc::Engine::Outs o = outs;
+        for (int k = 0; k < perc::Engine::kNumOuts; ++k)
+            if (o.L[k] != nullptr) { o.L[k] += from; o.R[k] += from; }
+        engine.render (L + from, R + from, count, &o);
+    };
 
     bool songPlaying = false;
     if (auto* ph = getPlayHead())
@@ -511,36 +587,101 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         humanizer.reset();
     }
 
+    // hits found in the Trigger input (already played by a person: not humanized)
+    for (int i = 0; i < trigHits && ne < (int) evs.size(); ++i)
+        evs[(size_t) ne++] = { trigFound[(size_t) i].offset, 3, trigFound[(size_t) i].pad, trigFound[(size_t) i].velocity };
+    if (trigHits > 0)
+        std::stable_sort (evs.begin(), evs.begin() + ne, [] (const Ev& x, const Ev& y) { return x.offset < y.offset; });
+
     int pos = 0;
     for (int i = 0; i < ne; ++i)
     {
         const auto& e = evs[(size_t) i];
         if (e.offset > pos)
         {
-            engine.render (L + pos, R + pos, e.offset - pos);
+            renderTo (pos, e.offset - pos);
             pos = e.offset;
         }
         if (e.type == 1)      { engine.hatPedal = e.value; engine.hatPedalShown.store (e.value); }
         else if (e.type == 2) engine.chokeNote (e.note);
+        else if (e.type == 3) engine.triggerPad (e.note, e.value);
         else                  engine.noteOn (e.note, e.value);
     }
     if (pos < numSamples)
-        engine.render (L + pos, R + pos, numSamples - pos);
+        renderTo (pos, numSamples - pos);
 
     engine.publishSampleUse();
 
     masterGain.setTargetValue (juce::Decibels::decibelsToGain (masterRaw->load()));
-    const bool stereo = buffer.getNumChannels() > 1;
-    float* outL = buffer.getWritePointer (0);
-    float* outR = stereo ? buffer.getWritePointer (1) : nullptr;
+    auto mainOut = getBusBuffer (buffer, false, 0);   // the other channels belong to the separate outputs
+    if (mainOut.getNumChannels() == 0) return;
+    const bool stereo = mainOut.getNumChannels() > 1;
+    float* outL = mainOut.getWritePointer (0);
+    float* outR = stereo ? mainOut.getWritePointer (1) : nullptr;
     for (int i = 0; i < numSamples; ++i)
     {
         const float g = masterGain.getNextValue();
+        if (anyOwn) gainScratch[(size_t) i] = g;
         const float l = std::tanh (L[i] * g);
         const float r = std::tanh (R[i] * g);
         if (stereo) { outL[i] = l; outR[i] = r; }
         else        { outL[i] = 0.5f * (l + r); }
     }
+    // the separate outputs get the same master level and soft limit as the main one
+    if (anyOwn)
+        for (int k = 0; k < perc::Engine::kNumOuts; ++k)
+            if (outs.L[k] != nullptr)
+            {
+                auto bus = getBusBuffer (buffer, false, k + 1);
+                float* dl = bus.getWritePointer (0);
+                float* dr = bus.getWritePointer (1);
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    const float g = gainScratch[(size_t) i];
+                    dl[i] = std::tanh (outs.L[k][i] * g);
+                    dr[i] = std::tanh (outs.R[k][i] * g);
+                }
+            }
+    (void) trigHits;
+}
+
+// Drum replacement: the hits in the Trigger input's channels (lane 1 = left / mono, lane 2 = right)
+int PercForgeProcessor::collectTriggers (juce::AudioBuffer<float>& buffer, int numSamples)
+{
+    if (getBusCount (true) == 0 || ! getBus (true, 0)->isEnabled())
+        return 0;
+    auto in = getBusBuffer (buffer, true, 0);
+    int found = 0;
+    for (int l = 0; l < kNumTrigLanes && l < in.getNumChannels(); ++l)
+    {
+        perc::TriggerParams tp;
+        tp.pad = (int) trigRaw[(size_t) l][0]->load() - 1;
+        tp.threshDb = trigRaw[(size_t) l][1]->load();
+        tp.retrigMs = trigRaw[(size_t) l][2]->load();
+        tp.dynamics = trigRaw[(size_t) l][3]->load();
+        std::array<perc::TriggerLane::Hit, 32> hits;
+        const int c = trigLanes[(size_t) l].process (in.getReadPointer (l), numSamples, tp, hits.data(), (int) hits.size());
+        for (int i = 0; i < c && found < (int) trigFound.size(); ++i)
+            trigFound[(size_t) found++] = { hits[(size_t) i].offset, tp.pad, hits[(size_t) i].velocity };
+    }
+    return found;
+}
+
+// ---- separate outputs (message thread): saved as the state property "busOut" ("0101000": the busses, then the room)
+void PercForgeProcessor::setOwnOutput (int k, bool on)
+{
+    if (! juce::isPositiveAndBelow (k, perc::Engine::kNumOuts)) return;
+    ownOutput[(size_t) k].store (on);
+    juce::String flags;
+    for (const auto& o : ownOutput) flags << (o.load() ? "1" : "0");
+    apvts.state.setProperty ("busOut", flags, nullptr);
+}
+
+void PercForgeProcessor::loadOwnOutputs()
+{
+    const auto flags = apvts.state.getProperty ("busOut", "").toString();
+    for (int k = 0; k < perc::Engine::kNumOuts; ++k)
+        ownOutput[(size_t) k].store (flags[k] == '1');
 }
 
 // which humanize group a note belongs to: the group bus of the first pad it plays (General MIDI ride notes count as hats,
@@ -1622,6 +1763,7 @@ void PercForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
     fullKit = (bool) kitTree.getProperty ("full", false);
     apvts.replaceState (tree);
     loadMidiMap();
+    loadOwnOutputs();
 
     for (auto& pad : sampleModel)
         for (auto& b : pad)

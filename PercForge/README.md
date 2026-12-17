@@ -206,12 +206,28 @@ added to the map ("Custom"); the drum keeps its own note, so grooves and the bea
 - **Humanize:** **Presets** under the HUMANIZE switch (Subtle studio, Live rock, Laid back, Pushing, Jazz, Sloppy...).
 All of these go through the DAW like knob moves, so undo and automation see them.
 
+## Trigger from audio (drum replacement)
+On the **Grooves** page: PercForge plays a pad on every hit of a recorded drum track, with the velocity of how hard it
+was hit. Send the track into PercForge's input (in REAPER: a send from the snare track to the PercForge track, channels
+1/2): the left channel (or a mono track) is **Lane 1**, the right channel **Lane 2**, so a kick and a snare can be
+replaced at once. For each lane pick the **pad**, then set **Threshold** with the meter (the red mark: below your
+softest real hit, above the bleed of the other drums), **Retrigger** (raise it if one hit plays twice, lower it for fast
+rolls) and **Dynamics** (0 = every hit the same velocity). Hits come out at most about 3 ms after the original. Works
+in the VST3 and LV2 PercForge (AU and AAX instruments have no audio input).
+
 ## Mixer: group busses
 The **Mixer** page has six busses like a drummer's desk: Kick, Snare, Toms, Hats, Cymbals, Perc. Every pad goes to one
 bus (the **Bus** knob on its channel strip; the usual one by default). Each bus has a 3-band EQ (low shelf, sweepable
 mid, high shelf), a compressor (threshold, ratio, attack, release, makeup, gain reduction meter), a Room send into the
 Space, pan and a level fader. Then everything goes through Glue (bus compressor) and Master.
 Signal flow: pad -> its strip (EQ + compressor) -> bus (EQ, compressor, **plug-in**) -> Space / Glue -> Master.
+
+**Separate outputs (mix the drums in your DAW).** PercForge has 8 stereo outputs: 1 = main, 2 = Kick, 3 = Snare,
+4 = Toms, 5 = Hats, 6 = Cymbals, 7 = Perc, 8 = Room (Space). The **Main / Out n** button under each bus name (and
+**Room: ...** at the top) sends that bus to its own output instead of the main one. In REAPER: on the PercForge track
+open the plugin's output pins (the "2 in 16 out" button), make the track 16 channels, then create a track per output
+and send channels 3/4, 5/6 ... to them. An output the host doesn't use shows "(off)" and keeps playing on the main
+output, so nothing goes silent. Glue works on the main output only; Master and the soft limit work on every output.
 
 **A plugin on a bus.** Under each bus name, **+ Plug-in** puts any VST3 effect on that bus, after the bus's own EQ and
 compressor, like an outboard insert on a desk: a compressor, a tape machine, TONE3000 with an outboard or tape capture.
