@@ -772,6 +772,57 @@ static void testBeatGen()
         crashes = crashes && countIn (16.0, 16.01, { kCrash, kCrash2, kChina }) == 1 && countIn (0.0, 0.01, { kCrash, kCrash2, kChina }) == 1;
         if (! (fills && crashes)) { std::printf ("   style %s\n", st[(size_t) i].name); fills = crashes = true; inside = false; }
     }
+    // the same groove for several bars, a variation bar every 2nd bar, triplet fills over a straight beat
+    {
+        using namespace beatgen;
+        auto barHits = [] (const std::vector<Hit>& g, int bar)
+        {
+            std::vector<std::pair<long, int>> v;
+            for (const auto& x : g)
+                if (x.beat >= bar * 4.0 + 0.01 && x.beat < bar * 4.0 + 4.0)   // (beat 1 may hold a crash)
+                    v.push_back ({ std::lround ((x.beat - bar * 4.0) * 1000.0), x.note });
+            return v;
+        };
+        Settings d;
+        d.style = 0; d.bars = 8; d.fillEvery = 4; d.variation = 0.9f; d.seed = 3; d.crashStart = false;
+        d.diceEvery = 4;
+        const auto g = generate (d);
+        const bool same = barHits (g, 1) == barHits (g, 2) && barHits (g, 0) == barHits (g, 1) && barHits (g, 5) == barHits (g, 6);
+        check (same, "beat generator: 'same groove for 4 bars' repeats bars 1-3 (and 6-7)");
+        d.varyEvery = 2;
+        const auto gv = generate (d);
+        check (barHits (gv, 0) == barHits (gv, 2) && barHits (gv, 1) != barHits (gv, 0),
+               "beat generator: a variation bar every 2nd bar, the others the same");
+        int differ = 0;
+        for (uint32_t seed = 1; seed <= 20; ++seed)
+        {
+            Settings e = d; e.diceEvery = 1; e.varyEvery = 0; e.seed = seed;
+            const auto ge = generate (e);
+            differ += barHits (ge, 1) != barHits (ge, 2) ? 1 : 0;
+        }
+        check (differ >= 10, "beat generator: a new dice every bar still changes bar to bar", differ);
+        // triplet fills over the straight Rock beat: fill hits on thirds of a beat
+        int tripletHits = 0, fillsSeen = 0;
+        for (uint32_t seed = 1; seed <= 12; ++seed)
+        {
+            Settings t; t.style = 0; t.bars = 4; t.fillEvery = 4; t.fillLength = 1; t.fillFeel = 2; t.seed = seed;
+            bool any = false;
+            for (const auto& x : generate (t))
+                if (x.beat >= 14.0 && x.beat < 16.0)
+                {
+                    const double f = (x.beat - std::floor (x.beat)) * 3.0;
+                    if (std::abs (f - std::round (f)) < 1e-6 && std::abs (x.beat - std::round (x.beat)) > 1e-6) { ++tripletHits; any = true; }
+                }
+            fillsSeen += any ? 1 : 0;
+        }
+        check (fillsSeen == 12, "beat generator: 'Triplets' fills play triplets over a straight beat", fillsSeen);
+        // songs keep the new settings; an older song text (9 fields) still reads
+        Settings a; a.diceEvery = 2; a.varyEvery = 4; a.fillFeel = 2;
+        const auto back = songFromText (songToText ({ a }));
+        check (back.size() == 1 && back[0].diceEvery == 2 && back[0].varyEvery == 4 && back[0].fillFeel == 2, "beat generator: song text keeps dice / variation bar / fill feel");
+        const auto old = songFromText ("0 4 4 1 0.300 0.000 0 1 5;");
+        check (old.size() == 1 && old[0].diceEvery == 1 && old[0].varyEvery == 0, "beat generator: an older song text reads with each bar its own dice");
+    }
     check (inside, "beat generator: every style, hits inside the groove", (double) st.size());
     check (sameSeed, "beat generator: same seed, same groove");
     check (varies, "beat generator: a new seed varies every style");

@@ -406,6 +406,14 @@ private:
         for (int b : kBarChoices) barsBox.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), b);
         setupCombo (fillBox, { "No fills", "Fill every bar", "Fill every 2 bars", "Fill every 4 bars", "Fill every 8 bars" });
         setupCombo (fillLenBox, { "1 beat", "2 beats", "Whole bar" });
+        setupCombo (feelBox, { "Auto", "Straight", "Triplets" });
+        setupCombo (sameBox, { "New every bar", "For 2 bars", "For 4 bars", "For 8 bars", "Whole groove" });
+        setupCombo (varyBox, { "None", "Every 2nd bar", "Every 4th bar", "Every 8th bar" });
+        feelBox.setTooltip ("Fills in sixteenths and eighths (Straight), in triplets over the beat (Triplets), or now and then "
+                            "triplets (Auto). Triplet styles always fill in their own triplets");
+        sameBox.setTooltip ("How long one roll of the dice lasts: the variation (extra kicks, ghost notes, open hats...) "
+                            "repeats for this many bars, so the groove stays a groove. \"New every bar\" = every bar different");
+        varyBox.setTooltip ("A little extra on top of the groove every Nth bar (the end of a phrase), with its own dice");
         for (int c = 0; c < beatgen::kNumCymbals; ++c) cymBox.addItem (beatgen::cymbalName (c), c + 1);
         styleBox.setTooltip ("The basic pattern");
         barsBox.setTooltip ("How long the groove is");
@@ -486,7 +494,8 @@ private:
             k->setRange (0.0, 100.0, 1.0);
             k->setTextValueSuffix (" %");
         }
-        variation.setTooltip ("0 = the plain pattern every bar. More = extra kicks, ghost notes, open hats, rolls, a different groove every bar");
+        variation.setTooltip ("0 = the plain pattern. More = extra kicks, ghost notes, open hats, rolls (how long one roll lasts: "
+                              "Same groove)");
         swing.setTooltip ("Swings the off sixteenths (100 % = triplet feel). Triplet styles are already swung");
         newButton.setTooltip ("Roll the dice: the same settings, new variation and fills");
         surpriseButton.setTooltip ("Roll everything: a style from the same family, length, fills, variation");
@@ -502,6 +511,9 @@ private:
         gen.cymbal = settings->getIntValue ("genCymbal", 0);
         gen.crashStart = settings->getBoolValue ("genCrash", true);
         gen.seed = (uint32_t) settings->getIntValue ("genSeed", 1);
+        gen.diceEvery = settings->getIntValue ("genDiceEvery", 4);
+        gen.varyEvery = settings->getIntValue ("genVaryEvery", 4);
+        gen.fillFeel = settings->getIntValue ("genFillFeel", 0);
         ownTempo.setToggleState (settings->getBoolValue ("genOwnTempo", false), juce::dontSendNotification);
         tempo.setValue (settings->getDoubleValue ("genTempo", 120.0), juce::dontSendNotification);
         showGenSettings();
@@ -515,7 +527,7 @@ private:
             readGenSettings();
             regenerate (true);
         };
-        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox }) b->onChange = changed;
+        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox }) b->onChange = changed;
         crashStart.onClick = changed;
         ownTempo.onClick = [this] { updateTempoEnabled(); regenerate (false); };
         tempo.onDragEnd = [this] { regenerate (false); };
@@ -552,7 +564,7 @@ private:
 
     std::vector<juce::Component*> genControls()
     {
-        return { &styleBox, &barsBox, &fillBox, &fillLenBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton,
+        return { &styleBox, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton,
                  &ownTempo, &tempo, &eachLoop, &songOn, &addSection, &removeSection, &moveLeft, &moveRight, &clearSong };
     }
 
@@ -576,10 +588,10 @@ private:
             for (const auto& [w, label, c] : cells) cell (row, w > 0 ? w : flexW, label, *c);
         };
         rowCells ({ { 0, "STYLE", &styleBox }, { 90, "LENGTH", &barsBox }, { 140, "FILLS", &fillBox }, { 90, "FILL LENGTH", &fillLenBox },
-                    { 120, " ", &crashStart } });
+                    { 92, "FILL FEEL", &feelBox }, { 110, " ", &crashStart } });
         r.removeFromTop (8);
-        rowCells ({ { 130, "CYMBAL", &cymBox }, { 0, "VARIATION", &variation }, { 0, "SWING", &swing }, { 96, "TEMPO", &ownTempo },
-                    { 0, " ", &tempo } });
+        rowCells ({ { 120, "CYMBAL", &cymBox }, { 0, "VARIATION", &variation }, { 118, "SAME GROOVE", &sameBox },
+                    { 124, "VARIATION BAR", &varyBox }, { 0, "SWING", &swing }, { 90, "TEMPO", &ownTempo }, { 0, " ", &tempo } });
         r.removeFromTop (10);
         auto row3 = r.removeFromTop (30);
         newButton.setBounds (row3.removeFromLeft (150).reduced (0, 1));
@@ -641,7 +653,16 @@ private:
         crashStart.setToggleState (gen.crashStart, juce::dontSendNotification);
         variation.setValue (gen.variation * 100.0, juce::dontSendNotification);
         swing.setValue (juce::jmax (0.0f, gen.swing) * 100.0, juce::dontSendNotification);
+        feelBox.setSelectedId (juce::jlimit (0, 2, gen.fillFeel) + 1, juce::dontSendNotification);
+        int di = 0;
+        for (int i = 0; i < 5; ++i) if (kDice[i] == gen.diceEvery) di = i;
+        sameBox.setSelectedId (di + 1, juce::dontSendNotification);
+        int vi = 0;
+        for (int i = 0; i < 4; ++i) if (kVary[i] == gen.varyEvery) vi = i;
+        varyBox.setSelectedId (vi + 1, juce::dontSendNotification);
     }
+    static constexpr int kDice[5] { 1, 2, 4, 8, 0 };   // "same groove" choices -> diceEvery
+    static constexpr int kVary[4] { 0, 2, 4, 8 };      // "variation bar" choices -> varyEvery
 
     void readGenSettings()
     {
@@ -654,6 +675,9 @@ private:
         gen.crashStart = crashStart.getToggleState();
         gen.variation = (float) variation.getValue() / 100.0f;
         gen.swing = (float) swing.getValue() / 100.0f;
+        gen.fillFeel = juce::jlimit (0, 2, feelBox.getSelectedId() - 1);
+        gen.diceEvery = kDice[juce::jlimit (0, 4, sameBox.getSelectedId() - 1)];
+        gen.varyEvery = kVary[juce::jlimit (0, 3, varyBox.getSelectedId() - 1)];
     }
 
     // a random style from the same family (metal stays metal), fills and variation; keepLength for "every loop"
@@ -675,6 +699,13 @@ private:
         }
         s.variation = 0.1f + 0.7f * r.nextFloat();
         s.swing = st[(size_t) s.style].swing;
+        if (! keepLength)
+        {
+            const int dicePick[] { 2, 4, 4, 8, 0 };
+            s.diceEvery = dicePick[r.nextInt (5)];
+            const int varyPick[] { 0, 2, 4, 4 };
+            s.varyEvery = varyPick[r.nextInt (4)];
+        }
         s.seed = (uint32_t) r.nextInt (1000000) + 1;
         return s;
     }
@@ -735,6 +766,9 @@ private:
         settings->setValue ("genCymbal", gen.cymbal);
         settings->setValue ("genCrash", gen.crashStart);
         settings->setValue ("genSeed", (int) gen.seed);
+        settings->setValue ("genDiceEvery", gen.diceEvery);
+        settings->setValue ("genVaryEvery", gen.varyEvery);
+        settings->setValue ("genFillFeel", gen.fillFeel);
         settings->setValue ("genOwnTempo", ownTempo.getToggleState());
         settings->setValue ("genTempo", tempo.getValue());
         settings->setValue ("genSong", juce::String (beatgen::songToText (song)));
@@ -1200,7 +1234,7 @@ private:
     // beat generator
     static constexpr int kBarChoices[] { 1, 2, 4, 8, 12, 16, 24, 32 };
     juce::TextButton filesTab { "My MIDI files" }, genTab { "Beat generator" };
-    juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox;
+    juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox;
     juce::ToggleButton crashStart { "Crash at the start" };
     juce::Slider variation, swing;
     juce::TextButton newButton { "New variation (dice)" }, surpriseButton { "Surprise me" };

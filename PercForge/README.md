@@ -167,10 +167,15 @@ On the Grooves page press **Beat generator** (next to "My MIDI files"). Pick a *
 jazz, latin / reggae, hip hop, punk, metal: double kick, gallop, thrash, breakdown and the blast beats: traditional,
 hammer, bomb, euro), then:
 - **Length:** 1 to 32 bars. **Fills:** a fill at the end of every bar / 2 / 4 / 8 bars, then a crash. **Fill length:**
-  1 beat, 2 beats or the whole bar.
+  1 beat, 2 beats or the whole bar. **Fill feel:** Straight (sixteenths, eighths, accents, 3+3+2 groups, linear
+  hand-hand-foot, build-ups), Triplets over the straight beat (eighth triplets down the toms, sixteenth triplets,
+  snare-tom-kick triplets, quarter-note triplets), or Auto (now and then a triplet fill). The same fill never comes twice
+  in a row.
 - **Cymbal:** what plays the time (hi-hat, open hat, ride, bell, crash, china; or the style's own).
-- **Variation:** 0 = the plain pattern every bar; more = extra kicks, ghost notes, open hats, hat rolls, jazz comping,
-  so every bar is a little different. **Swing:** the off sixteenths (100 % = triplet feel).
+- **Variation:** 0 = the plain pattern; more = extra kicks, ghost notes, open hats, hat rolls, jazz comping.
+  **Same groove:** how long one roll of that dice lasts: for 2 / 4 / 8 bars or the whole groove the bars repeat (a groove
+  that stays a groove), "New every bar" = every bar different. **Variation bar:** every 2nd / 4th / 8th bar adds a little
+  extra on top, with its own dice (the end of a phrase). **Swing:** the off sixteenths (100 % = triplet feel).
 - **New variation (dice):** same settings, new variation and fills. **Surprise me:** a new style from the same family,
   length, fills and variation.
 It plays at the song's tempo. **Drag to track** puts exactly what you hear on a track (General MIDI notes, so it also

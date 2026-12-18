@@ -1,6 +1,10 @@
 #pragma once
 // Beat generator (Grooves page): common drum patterns per style, turned into a groove of any length with fills every N
 // bars, variation (extra kicks, ghost notes, open hats, hat rolls, jazz comping), swing and a choice of cymbal.
+// Variation is rolled once per "dice" period (diceEvery bars play the same groove), and every varyEvery-th bar adds a
+// little extra on top, like a drummer who keeps a beat and decorates the end of each phrase. Fills come in straight
+// (16ths, 8ths, accents, linear, build-ups) and triplet (8th triplets, sextuplets, hand-hand-foot, quarter triplets)
+// kinds: a straight beat can end in a triplet fill.
 // Deterministic: the same settings and seed always give the same hits, so the preview is exactly what is dragged.
 // Plain C++ (no JUCE); times are in quarter notes (beats), 4/4, notes are General MIDI drums (PercForge's pad notes).
 
@@ -234,6 +238,9 @@ struct Settings
     int cymbal = 0;
     bool crashStart = true;
     uint32_t seed = 1;
+    int diceEvery = 1;      // bars that share one roll of the variation: 1 = every bar new, 0 = the whole groove the same
+    int varyEvery = 0;      // 0 = off; N = every Nth bar adds a little extra variation on top
+    int fillFeel = 0;       // 0 = auto (now and then triplets in straight styles), 1 = straight, 2 = triplets
 };
 
 struct Hit { double beat; int note; float vel; };
@@ -262,6 +269,15 @@ inline float velocityOf (char c)
     }
 }
 
+// a fill kind 0..n-1, never the same twice in a row
+inline int pickFill (Rng& r, int n, int& last)
+{
+    int k = r.below (n);
+    if (n > 1 && k == last % 100) k = (k + 1 + r.below (n - 1)) % n;
+    last = k;
+    return k;
+}
+
 // The groove: hits sorted by time, all inside 0 .. bars * 4 beats
 inline std::vector<Hit> generate (const Settings& set)
 {
@@ -279,10 +295,14 @@ inline std::vector<Hit> generate (const Settings& set)
     std::vector<Hit> out;
     bool crashNext = set.crashStart;
     int crashAlt = 0;
+    int lastFill = -1;   // a different fill each time
 
     for (int bar = 0; bar < bars; ++bar)
     {
-        Rng rng (set.seed * 7919u + (uint32_t) bar * 104729u + (uint32_t) set.style * 31u);
+        // the variation's dice: the same roll for every bar of a period, so the groove repeats
+        const int roll = set.diceEvery <= 0 ? 0 : bar / set.diceEvery;
+        Rng rng (set.seed * 7919u + (uint32_t) roll * 104729u + (uint32_t) set.style * 31u);
+        Rng barRng (set.seed * 15485863u + (uint32_t) bar * 32452843u + (uint32_t) set.style * 97u);   // fills, extra variation
         std::vector<StepHit> h;
         auto has = [&h] (int step, int note) { for (auto& x : h) if (x.step == step && x.note == note && x.sub == 0.0) return true; return false; };
         auto remove = [&h] (int step, int note) { h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.step == step && x.note == note; }), h.end()); };
@@ -301,8 +321,8 @@ inline std::vector<Hit> generate (const Settings& set)
                 if (v > 0.0f) h.push_back ({ s, ln.note == kCym ? cym : ln.note, v, 0.0 });
             }
         }
-        // 2. variation
-        if (var > 0.0f)
+        // 2. variation: the period's roll, and every varyEvery-th bar a little more on top (its own dice)
+        auto vary = [&] (float var, Rng& rng)
         {
             const int beat = steps / 4;
             if (! st.fixedKick)
@@ -340,7 +360,10 @@ inline std::vector<Hit> generate (const Settings& set)
                         h.push_back ({ s, rng.chance (0.75f) ? kSnare : kKick, (40.0f + 40.0f * rng.uniform()) / 127.0f, 0.0 });
             if (st.metal && cym != kChina && rng.chance (var * 0.25f))
                 for (auto& x : h) if (x.note == cym && x.step % (steps / 2) == 0) x.note = kChina;   // a china on the halves
-        }
+        };
+        if (var > 0.0f) vary (var, rng);
+        if (set.varyEvery > 0 && (bar + 1) % set.varyEvery == 0)
+            vary (std::max (0.35f, std::min (1.0f, var * 1.6f)), barRng);
         // 3. fill at the end of every fillEvery-th bar
         const bool fill = set.fillEvery > 0 && (bar + 1) % set.fillEvery == 0;
         if (fill)
@@ -349,37 +372,104 @@ inline std::vector<Hit> generate (const Settings& set)
             const int len = set.fillLength <= 0 ? beat : set.fillLength == 1 ? 2 * beat : steps;
             const int from = steps - len;
             h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.step >= from && (x.note != kKick || ! st.metal); }), h.end());
-            const int kind = rng.below (st.metal ? 4 : 5);
+            // straight or triplets: the style's grid, or (Auto) a triplet fill now and then over a straight beat
+            const bool tripletGrid = steps % 3 == 0;
+            const bool triplets = ! tripletGrid && (set.fillFeel == 2 || (set.fillFeel == 0 && barRng.chance (0.3f)));
             const int toms[] { kSnare, kTomHi, kTomMid, kFloor };
-            const int stride = steps >= 32 ? 2 : 1;   // double-time styles fill in 16ths, not 32nds
-            const int n = len / stride, fbeat = beat / stride;
-            for (int i = 0; i < n; ++i)
+            // hits of a fill in beats from the bar start (converted to steps + fractions below)
+            struct F { double t; int note; float vel; };
+            std::vector<F> fh;
+            const double t0 = from * stepBeats, lenBeats = len * stepBeats;
+            if (! triplets)
             {
-                const int s = from + i * stride;
-                const float ramp = (float) i / (float) std::max (1, n - 1);
-                const float v = (78.0f + 40.0f * ramp) / 127.0f;
-                switch (kind)
+                const int kind = pickFill (barRng, st.metal ? 5 : 8, lastFill);
+                const int stride = steps >= 32 ? 2 : 1;   // double-time styles fill in 16ths, not 32nds
+                const int n = len / stride, fbeat = std::max (1, beat / stride);
+                for (int i = 0; i < n; ++i)
                 {
-                    case 0:   // down the toms
-                        h.push_back ({ s, toms[std::min (3, i * 4 / n)], v, 0.0 });
-                        break;
-                    case 1:   // snare roll, a tom at the end
-                        h.push_back ({ s, i >= n - 2 ? kFloor : kSnare, (52.0f + 66.0f * ramp) / 127.0f, 0.0 });
-                        break;
-                    case 2:   // eighths, toms high to low (triplets in triplet styles)
-                        if (steps % 3 == 0 || i % 2 == 0) h.push_back ({ s, toms[1 + std::min (2, i * 3 / n)], v, 0.0 });
-                        break;
-                    case 3:   // accents: kick + crash / snare hits on dotted eighths (snare in between)
-                        if (i % 3 == 0) { h.push_back ({ s, kKick, v, 0.0 }); h.push_back ({ s, i == 0 ? kSnare : kCrash, v, 0.0 }); }
-                        else if (i % 3 == 2 && ! st.metal) h.push_back ({ s, kSnare, 0.45f, 0.0 });
-                        break;
-                    default:  // doubles: snare snare tom tom...
-                        h.push_back ({ s, (i / 2) % 2 == 0 ? kSnare : toms[1 + (i / 4) % 3], v, 0.0 });
-                        break;
+                    const double t = (from + i * stride) * stepBeats;
+                    const float ramp = (float) i / (float) std::max (1, n - 1);
+                    const float v = (78.0f + 40.0f * ramp) / 127.0f;
+                    const bool onBeat = i % fbeat == 0;
+                    switch (kind)
+                    {
+                        case 0:   // down the toms
+                            fh.push_back ({ t, toms[std::min (3, i * 4 / n)], v });
+                            break;
+                        case 1:   // snare roll, a tom at the end
+                            fh.push_back ({ t, i >= n - 2 ? kFloor : kSnare, (52.0f + 66.0f * ramp) / 127.0f });
+                            break;
+                        case 2:   // eighths, toms high to low (triplets in triplet styles)
+                            if (tripletGrid || i % 2 == 0) fh.push_back ({ t, toms[1 + std::min (2, i * 3 / n)], v });
+                            break;
+                        case 3:   // accents: kick + crash / snare hits on dotted eighths (snare in between)
+                            if (i % 3 == 0) { fh.push_back ({ t, kKick, v }); fh.push_back ({ t, i == 0 ? kSnare : kCrash, v }); }
+                            else if (i % 3 == 2 && ! st.metal) fh.push_back ({ t, kSnare, 0.45f });
+                            break;
+                        case 4:   // doubles: snare snare tom tom...
+                            fh.push_back ({ t, (i / 2) % 2 == 0 ? kSnare : toms[1 + (i / 4) % 3], v });
+                            break;
+                        case 5:   // 3 + 3 + 2 groups: an accent on a new drum at each group, soft snare in between
+                        {
+                            const int g = i % 8, grp = g < 3 ? 0 : g < 6 ? 1 : 2, first = g == 0 || g == 3 || g == 6;
+                            const int drum = toms[1 + (grp + i / 8) % 3];
+                            fh.push_back ({ t, first ? drum : kSnare, first ? v : 0.42f });
+                            if (first) fh.push_back ({ t, kKick, 0.75f });
+                            break;
+                        }
+                        case 6:   // build-up: eighths, then sixteenths, getting louder, toms at the very end
+                            if (i >= n / 2 || i % 2 == 0)
+                                fh.push_back ({ t, i >= n - 2 ? (i == n - 1 ? kFloor : kTomMid) : kSnare, (48.0f + 74.0f * ramp) / 127.0f });
+                            break;
+                        default:  // linear: hand, hand, foot around the toms
+                            fh.push_back ({ t, i % 3 == 2 ? kKick : toms[(i / 3 + (i % 3)) % 4], i % 3 == 2 ? 0.7f : v });
+                            break;
+                    }
+                    if (! st.metal && kind != 3 && kind != 5 && kind < 7 && onBeat && barRng.chance (0.6f)) fh.push_back ({ t, kKick, 0.7f });
                 }
-                if (st.metal && ! has (s, kKick)) h.push_back ({ s, kKick, 0.7f, 0.0 });                 // double kick under it
-                else if (! st.metal && kind != 3 && i % fbeat == 0 && rng.chance (0.6f)) h.push_back ({ s, kKick, 0.7f, 0.0 });
             }
+            else
+            {
+                // triplets over the straight beat
+                const int kind = pickFill (barRng, 4, lastFill) + 100;
+                const bool sextuplets = kind == 101 || (kind == 102 && lenBeats <= 1.01);
+                const int perBeat = sextuplets ? 6 : 3;
+                const int n = (int) std::lround (lenBeats * perBeat);
+                const double step = 1.0 / perBeat;
+                for (int i = 0; i < n; ++i)
+                {
+                    const double t = t0 + i * step;
+                    const float ramp = (float) i / (float) std::max (1, n - 1);
+                    const float v = (76.0f + 42.0f * ramp) / 127.0f;
+                    const bool onBeat = i % perBeat == 0;
+                    switch (kind)
+                    {
+                        case 100:   // 8th-note triplets, three on each drum, down the kit
+                            fh.push_back ({ t, toms[std::min (3, (i / 3) * 4 / std::max (1, n / 3))], onBeat ? v : v * 0.85f });
+                            break;
+                        case 101:   // sextuplets (16th triplets): snare, then around the toms, accent on each beat
+                            fh.push_back ({ t, toms[std::min (3, i * 4 / n)], onBeat ? std::min (1.0f, v + 0.1f) : v * 0.8f });
+                            break;
+                        case 102:   // hand, hand, foot: snare / tom / kick triplets
+                            fh.push_back ({ t, i % 3 == 2 ? kKick : (i % 3 == 0 ? kSnare : toms[1 + (i / 3) % 3]), i % 3 == 2 ? 0.72f : v });
+                            break;
+                        default:    // quarter-note triplets: big hits with the kick, soft snare triplets between
+                            if (i % 2 == 0) { fh.push_back ({ t, i >= n - 2 ? kFloor : toms[1 + (i / 2) % 2], v }); fh.push_back ({ t, kKick, 0.8f }); }
+                            else fh.push_back ({ t, kSnare, 0.38f });
+                            break;
+                    }
+                    if (kind == 100 && onBeat && ! st.metal && barRng.chance (0.7f)) fh.push_back ({ t, kKick, 0.72f });
+                }
+            }
+            for (const auto& x : fh)
+            {
+                const double sp = x.t / stepBeats + 1e-9;
+                const int s0 = std::min (steps - 1, (int) sp);
+                h.push_back ({ s0, x.note, x.vel, std::max (0.0, sp - s0 - 1e-9) < 1e-6 ? 0.0 : sp - s0 });
+            }
+            if (st.metal)   // a double kick under the fill (16ths: every other step in double-time styles)
+                for (int s0 = from; s0 < steps; s0 += steps >= 32 ? 2 : 1)
+                    if (! has (s0, kKick)) h.push_back ({ s0, kKick, 0.7f, 0.0 });
         }
         // 4. a crash on the first beat (song start, after a fill)
         if (crashNext)
@@ -427,15 +517,17 @@ inline int songBars (const std::vector<Settings>& sections)
     return n;
 }
 
-// text form of a song, for saving: one section per ';', "style bars fillEvery fillLength variation swing cymbal crash seed"
+// text form of a song, for saving: one section per ';',
+// "style bars fillEvery fillLength variation swing cymbal crash seed diceEvery varyEvery fillFeel"
 inline std::string songToText (const std::vector<Settings>& sections)
 {
     std::string t;
     char buf[160];
     for (const auto& x : sections)
     {
-        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u;", x.style, x.bars, x.fillEvery, x.fillLength,
-                       (double) x.variation, (double) x.swing, x.cymbal, x.crashStart ? 1 : 0, (unsigned) x.seed);
+        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d;", x.style, x.bars, x.fillEvery, x.fillLength,
+                       (double) x.variation, (double) x.swing, x.cymbal, x.crashStart ? 1 : 0, (unsigned) x.seed,
+                       x.diceEvery, x.varyEvery, x.fillFeel);
         t += buf;
     }
     return t;
@@ -451,8 +543,9 @@ inline std::vector<Settings> songFromText (const std::string& t)
         Settings x;
         int crash = 1;
         unsigned seed = 1;
-        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u", &x.style, &x.bars, &x.fillEvery,
-                         &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed) == 9)
+        // older songs have the first 9 fields: their bars each roll their own variation, as they did
+        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d", &x.style, &x.bars, &x.fillEvery,
+                         &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed, &x.diceEvery, &x.varyEvery, &x.fillFeel) >= 9)
         {
             x.style = std::clamp (x.style, 0, (int) styles().size() - 1);
             x.bars = std::clamp (x.bars, 1, 256);
