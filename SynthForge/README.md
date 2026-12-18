@@ -1,7 +1,7 @@
 # SynthForge: everyday instruments, generated live (VST3 / AU / LV2)
 
 A MIDI instrument with the sounds you reach for every day, like the instrument browser in GarageBand:
-piano, organ, strings, choir, and more in later packs. Nothing is sampled. Every note is synthesised,
+piano, organ, strings, choir, bass and pads, and more in later packs. Nothing is sampled. Every note is synthesised,
 so the plugin stays a few MB and every sound can be shaped with a handful of knobs.
 
 ![SynthForge: the sound library on the left, the Rock Organ's knobs and a chord on the keyboard](../docs/screenshots/synthforge.jpg)
@@ -10,7 +10,7 @@ The look matches VoxChain and MasterForge. Put a picture in [`art/`](art) and re
 
 ## How it is organised
 
-- **Instrument models**: the engine code that makes one family of sounds (Piano, Organ, Strings, Choir).
+- **Instrument models**: the engine code that makes one family of sounds (Piano, Organ, Strings, Choir, Bass, Pad).
 - **Packs**: groups of ready-made sounds (presets) built on those models. Pick a sound with the menu or the
   `<` `>` arrows. Each sound sets the model and its knobs.
 - **Six knobs per model** with names that change with the instrument (Hardness on the piano, Drawbars on the
@@ -25,6 +25,16 @@ The look matches VoxChain and MasterForge. Put a picture in [`art/`](art) and re
 | Strings | String Ensemble, Slow Strings, Chamber Strings, Synth Strings |
 | Choir | Choir Aahs, Choir Oohs, Dark Choir, Airy Voices |
 
+## Pack 2: Bass & Pads
+
+| Instrument | Sounds |
+|---|---|
+| Bass | Finger Bass, Pick Bass, Sub Bass, Synth Bass, Acid Slide, Growl Bass |
+| Pad | Warm Pad, Glass Pad, Slow Sweep, Dark Drone, Airy Pad |
+
+**Glide** on the bass: above 0 it plays one note at a time. Play a new key while holding one and it slides there;
+let go and it slides back to the key still held (Acid Slide and Growl Bass use it).
+
 ### The knobs of each instrument
 | Instrument | Knobs |
 |---|---|
@@ -32,8 +42,11 @@ The look matches VoxChain and MasterForge. Put a picture in [`art/`](art) and re
 | Organ | Low / Body / Top (drawbar groups), Percussion, Drive, Rotor (off, slow, fast above 60 %) |
 | Strings | Brightness, Ensemble (section spread), Vibrato, Bow noise, Octave (cellos underneath), Width |
 | Choir | Vowel (Ooh > Oh > Aah > Eh > Ee), Breath, Ensemble, Vibrato, Brightness, Width |
+| Bass | Tone, Envelope (finger-played to synth squelch), Decay, Sub (an octave below), Drive, Glide |
+| Pad | Brightness, Motion (slow drifting of tone and pulse width), Detune, Air (breathy noise), Sweep (the filter opens slowly after each note), Width |
 
-MIDI: velocity, sustain pedal (CC64), mod wheel (CC1: vibrato / rotor speed), pitch bend (±2 semitones).
+MIDI: velocity, sustain pedal (CC64), mod wheel (CC1: vibrato / rotor speed / opens the bass filter / more pad
+motion), pitch bend (±2 semitones).
 
 ## Roadmap (one pack at a time)
 
@@ -43,7 +56,8 @@ MIDI: velocity, sustain pedal (CC64), mod wheel (CC1: vibrato / rotor speed), pi
 | 2 | Keys & Mallets | Electric Piano (tine / reed), Clav, Vibraphone, Marimba, Celesta |
 | 3 | Bass & Plucks | Upright / electric bass, nylon and steel guitar, harp |
 | 4 | Brass & Winds | Brass section, solo trumpet, sax, flute |
-| 5 | Synths | Leads, pads, basses, arps |
+| 2b | Bass & Pads (done) | Bass (electric to synth, glide), Pad |
+| 5 | Synths | Leads, arps, more pads and basses |
 
 Rules for later packs: append new models and parameters at the end only (saved sessions store model numbers),
 and level-match every new sound to the existing ones (`tests/run.sh` checks it).

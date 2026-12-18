@@ -1,5 +1,5 @@
 // Every sound in every pack should play at about the same loudness, so switching sounds never jumps.
-// Plays a C chord (C3 C4 E4 G4, velocity 0.8) for 2 s, dry, and measures RMS after an 80 Hz high-pass
+// Plays a C chord (C3 C4 E4 G4, velocity 0.8) for 2 s, dry (a bass plays one note at a time: C3 alone), and measures RMS after an 80 Hz high-pass
 // (a rough stand-in for how loud it sounds). Fails when a sound is more than 1.5 dB off the target.
 //   ./bin/leveltest            check
 //   ./bin/leveltest --suggest  print the trim each sound needs (paste into Packs.h)
@@ -21,7 +21,8 @@ static float loudness (const Sound& s, bool withTrim)
     e.attack = s.attack; e.release = s.release; e.space = 0.0f;
     e.trimDb = withTrim ? s.trimDb : 0.0f;
     e.prepare (sr);
-    for (int n : { 48, 60, 64, 67 }) e.noteOn (n, 0.8f);
+    if (s.model == kBass) e.noteOn (48, 0.8f);
+    else for (int n : { 48, 60, 64, 67 }) e.noteOn (n, 0.8f);
 
     const int total = (int) (sr * 2);
     std::vector<float> L ((size_t) total), R ((size_t) total);

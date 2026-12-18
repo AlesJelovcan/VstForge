@@ -73,9 +73,11 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
     while playing, -1 = own time); 16-step patterns; tests in `tests/rhythmtest.cpp`.
   - `tests/`: engine tests (g++ only), `tests/reference/reverb_v1` = previous reverb for A/B measurements.
 - `SynthForge/Source` (MIDI instrument, GarageBand-style sounds; see SynthForge/README.md for the pack roadmap):
-  - `Models.h`: `ModelId` (Piano, Organ, Strings, Choir) and `kModels` (each model's 6 knob names + defaults).
+  - `Models.h`: `ModelId` (Piano, Organ, Strings, Choir, Bass, Pad) and `kModels` (each model's 6 knob names + defaults).
   - `Dsp.h`: oscillators (rotating sine, polyBLEP saw), SVF, one-pole, noise, `ScopedFlushDenormals`.
-  - `Piano.h`, `Organ.h` (+ `OrganBus`: drive, rotating speaker), `Strings.h`, `Choir.h`: one voice struct per model.
+  - `Piano.h`, `Organ.h` (+ `OrganBus`: drive, rotating speaker), `Strings.h`, `Choir.h`, `Bass.h`, `Pad.h`: one voice
+    struct per model. Bass with Glide > 0 is mono (`Engine::mono()`, held-key stack, `BassVoice::glideTo`); the level
+    and engine tests play basses as one note (C3), everything else as a chord.
   - `SynthEngine.h`: voices, shared envelope, sustain pedal, `modelGain`, reverb, `Engine`. Plain C++, real-time safe.
   - `Packs.h`: packs of sounds (model + knobs + attack/release/space + `trimDb`); `allSounds()` order = host programs.
   - `PluginProcessor.*` (params `model`, `m1..m6`, `attack`, `release`, `space`, `volume`), `PluginEditor.*`

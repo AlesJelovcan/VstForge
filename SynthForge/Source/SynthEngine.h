@@ -7,6 +7,8 @@
 #include "Organ.h"
 #include "Strings.h"
 #include "Choir.h"
+#include "Bass.h"
+#include "Pad.h"
 #include <array>
 #include <vector>
 
@@ -18,7 +20,7 @@ constexpr int kChunk = 64;   // voices render in chunks of at most this many sam
 // Output level per model: measured with tests/leveltest.cpp so every instrument plays at about the same loudness
 inline float modelGain (int model)
 {
-    static const float g[kNumModels] { 1.57f, 0.79f, 1.05f, 0.52f };
+    static const float g[kNumModels] { 1.57f, 0.79f, 1.05f, 0.52f, 0.53f, 0.2f };
     return (model >= 0 && model < kNumModels) ? g[model] : 1.0f;
 }
 
@@ -38,6 +40,8 @@ struct Voice
     OrganVoice organ;
     StringsVoice strings;
     ChoirVoice choir;
+    BassVoice bass;
+    PadVoice pad;
 
     void start (int m, const NoteStart& s, float attackSec, uint64_t when)
     {
@@ -51,6 +55,8 @@ struct Voice
             case kOrgan: organ.start (s); break;
             case kStrings: strings.start (s); break;
             case kChoir: choir.start (s); break;
+            case kBass: bass.start (s); break;
+            case kPad: pad.start (s); break;
             default: piano.start (s); break;
         }
     }
@@ -73,6 +79,8 @@ struct Voice
             case kOrgan: alive = organ.render (vl, vr, n, c); break;
             case kStrings: alive = strings.render (vl, vr, n, c); break;
             case kChoir: alive = choir.render (vl, vr, n, c); break;
+            case kBass: alive = bass.render (vl, vr, n, c); break;
+            case kPad: alive = pad.render (vl, vr, n, c); break;
             default: alive = piano.render (vl, vr, n, c); break;
         }
         const float g = modelGain (model);
@@ -192,11 +200,25 @@ public:
         outGain = dbToGain (volumeDb + trimDb);
     }
 
+    // Bass with Glide above 0 plays one note at a time: a new key slides the sounding note there, and letting go
+    // slides back to the key still held (like a mono synth)
+    bool mono() const { return model == kBass && knobs[kBass][5] > 0.02f; }
+
     // ---- MIDI ----
     void noteOn (int note, float velocity)
     {
         if (velocity <= 0.0f) { noteOff (note); return; }
         const int m = (model >= 0 && model < kNumModels) ? model : kPiano;
+        if (mono())
+        {
+            holdKey (note);
+            if (auto* v = monoVoice())
+            {
+                v->note = note;
+                v->bass.glideTo (note, knobs[kBass], sr);
+                return;
+            }
+        }
         // the same key again: let the old note ring out underneath (like a re-struck piano string)
         for (auto& v : voices)
             if (v.active && v.note == note && ! v.released)
@@ -212,6 +234,17 @@ public:
 
     void noteOff (int note)
     {
+        if (mono())
+        {
+            dropKey (note);
+            auto* v = monoVoice();
+            if (v != nullptr && v->note == note && numHeld > 0)
+            {
+                v->note = held[(size_t) numHeld - 1];
+                v->bass.glideTo (v->note, knobs[kBass], sr);
+                return;
+            }
+        }
         for (auto& v : voices)
             if (v.active && v.note == note && ! v.released && ! v.sustained)
             {
@@ -235,6 +268,7 @@ public:
     void allNotesOff (bool hard = false)
     {
         sustainPedal = false;
+        numHeld = 0;
         for (auto& v : voices)
         {
             if (hard) v.active = false;
@@ -295,6 +329,29 @@ public:
     }
 
 private:
+    // the held keys, newest last (mono bass)
+    std::array<int, 16> held {};
+    int numHeld = 0;
+    void dropKey (int note)
+    {
+        int w = 0;
+        for (int i = 0; i < numHeld; ++i)
+            if (held[(size_t) i] != note) held[(size_t) w++] = held[(size_t) i];
+        numHeld = w;
+    }
+    void holdKey (int note)
+    {
+        dropKey (note);
+        if (numHeld == (int) held.size()) { std::copy (held.begin() + 1, held.end(), held.begin()); --numHeld; }
+        held[(size_t) numHeld++] = note;
+    }
+    Voice* monoVoice()
+    {
+        for (auto& v : voices)
+            if (v.active && v.model == kBass && ! v.released) return &v;
+        return nullptr;
+    }
+
     Voice& pickVoice()
     {
         Voice* best = nullptr;

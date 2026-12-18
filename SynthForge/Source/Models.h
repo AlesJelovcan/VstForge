@@ -13,6 +13,8 @@ enum ModelId : int
     kOrgan,
     kStrings,
     kChoir,
+    kBass,
+    kPad,
     kNumModels
 };
 
@@ -32,6 +34,11 @@ inline const ModelInfo kModels[kNumModels] {
                  { 0.5f, 0.5f, 0.35f, 0.3f, 0.2f, 0.7f } },
     { "Choir",   { "Vowel", "Breath", "Ensemble", "Vibrato", "Brightness", "Width" },
                  { 0.5f, 0.25f, 0.6f, 0.35f, 0.5f, 0.7f } },
+    // Glide above 0 = one note at a time, sliding between them
+    { "Bass",    { "Tone", "Envelope", "Decay", "Sub", "Drive", "Glide" },
+                 { 0.35f, 0.25f, 0.4f, 0.3f, 0.2f, 0.0f } },
+    { "Pad",     { "Brightness", "Motion", "Detune", "Air", "Sweep", "Width" },
+                 { 0.45f, 0.4f, 0.45f, 0.2f, 0.4f, 0.8f } },
 };
 
 struct NoteStart

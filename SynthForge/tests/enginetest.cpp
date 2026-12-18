@@ -47,8 +47,9 @@ int main()
         e.model = m; e.space = 0.0f; e.release = 0.2f;
         e.prepare (sr);
 
-        // chord
-        for (int n : { 48, 60, 64, 67 }) e.noteOn (n, 0.8f);
+        // chord (a bass plays one note at a time: its level is set for that)
+        if (m == kBass) e.noteOn (48, 0.8f);
+        else for (int n : { 48, 60, 64, 67 }) e.noteOn (n, 0.8f);
         const auto held = run (e, (int) sr);
         CHECK (held.finite, "%s: output not finite", name);
         CHECK (held.rms > 0.005f, "%s: too quiet (%.1f dB)", name, db (held.rms));
@@ -69,7 +70,7 @@ int main()
         }
 
         // release -> silence and voices freed
-        for (int n : { 48, 60, 64, 67 }) e.noteOff (n);
+        for (int n : { 48, 60, 64, 67 }) e.noteOff (n);   // (harmless for keys that weren't played)
         run (e, (int) (sr * 3));
         const auto after = run (e, (int) (sr * 0.2f));
         CHECK (after.peak < 1.0e-3f, "%s: still sounding after release (%.4f)", name, after.peak);
@@ -114,6 +115,41 @@ int main()
         const double load = ms / 2000.0 * 100.0;
         std::printf ("  8 notes: %.1f%% of one core\n", load);
         CHECK (load < 25.0, "%s: too heavy (%.1f%%)", name, load);
+    }
+
+    // Bass with Glide: one note at a time, sliding to a new key and back to the key still held
+    {
+        std::printf ("Bass glide\n");
+        Engine g;
+        g.model = kBass; g.space = 0.0f; g.release = 0.1f;
+        g.knobs[kBass][5] = 0.3f;
+        g.prepare (sr);
+        // pitch from zero crossings of the dry output (a low tone, Tone down so the fundamental dominates)
+        g.knobs[kBass][0] = 0.0f; g.knobs[kBass][1] = 0.0f; g.knobs[kBass][3] = 0.0f;
+        auto pitch = [&] (int samples)
+        {
+            std::vector<float> L ((size_t) samples), R ((size_t) samples);
+            for (int pos = 0; pos < samples; pos += 256) g.render (L.data() + pos, R.data() + pos, std::min (256, samples - pos));
+            int crossings = 0;
+            for (int i = 1; i < samples; ++i) crossings += (L[(size_t) i - 1] < 0.0f && L[(size_t) i] >= 0.0f) ? 1 : 0;
+            return (float) crossings * sr / (float) samples;
+        };
+        g.noteOn (45, 0.8f);                 // A2, 110 Hz
+        pitch ((int) (sr * 0.3f));
+        const float a = pitch ((int) (sr * 0.5f));
+        g.noteOn (52, 0.8f);                 // E3, 164.8 Hz, legato
+        CHECK (g.activeVoices() == 1, "Bass glide: %d voices for two keys (should be one)", g.activeVoices());
+        pitch ((int) (sr * 0.5f));
+        const float e = pitch ((int) (sr * 0.5f));
+        g.noteOff (52);                      // back to the A still held
+        pitch ((int) (sr * 0.5f));
+        const float back = pitch ((int) (sr * 0.5f));
+        std::printf ("  A2 %.1f Hz, slid to %.1f Hz, back to %.1f Hz\n", a, e, back);
+        CHECK (std::fabs (a - 110.0f) < 4.0f && std::fabs (e - 164.8f) < 5.0f && std::fabs (back - 110.0f) < 4.0f,
+               "Bass glide: pitches wrong (%.1f, %.1f, %.1f)", a, e, back);
+        g.noteOff (45);
+        pitch ((int) (sr * 2.0f));
+        CHECK (g.activeVoices() == 0, "Bass glide: note still sounding after both keys came up");
     }
 
     std::printf (failures ? "%d FAILURES\n" : "all good\n", failures);

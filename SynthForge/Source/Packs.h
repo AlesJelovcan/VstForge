@@ -47,6 +47,21 @@ inline const std::vector<Pack>& packs()
             { "Dark Choir",        kChoir,   { 0.20f, 0.30f, 0.75f, 0.25f, 0.20f, 0.80f }, 0.55f, 0.60f, 0.60f,  0.8f },
             { "Airy Voices",       kChoir,   { 0.75f, 0.60f, 0.50f, 0.20f, 0.70f, 1.00f }, 0.55f, 0.60f, 0.55f,  1.1f },
         } },
+        { "Bass & Pads", {
+            // Bass knobs: Tone, Envelope, Decay, Sub, Drive, Glide (above 0 = one note at a time, sliding)
+            { "Finger Bass",       kBass,    { 0.30f, 0.15f, 0.45f, 0.20f, 0.15f, 0.00f }, 0.00f, 0.12f, 0.05f,  0.4f },
+            { "Pick Bass",         kBass,    { 0.50f, 0.35f, 0.35f, 0.10f, 0.30f, 0.00f }, 0.00f, 0.10f, 0.05f, -0.2f },
+            { "Sub Bass",          kBass,    { 0.10f, 0.05f, 0.80f, 1.00f, 0.05f, 0.00f }, 0.00f, 0.15f, 0.00f, -0.1f },
+            { "Synth Bass",        kBass,    { 0.30f, 0.60f, 0.30f, 0.50f, 0.35f, 0.00f }, 0.00f, 0.12f, 0.10f, -0.1f },
+            { "Acid Slide",        kBass,    { 0.20f, 0.95f, 0.25f, 0.10f, 0.60f, 0.30f }, 0.00f, 0.10f, 0.10f,  0.5f },
+            { "Growl Bass",        kBass,    { 0.45f, 0.45f, 0.55f, 0.40f, 0.90f, 0.15f }, 0.00f, 0.12f, 0.05f,  3.0f },
+            // Pad knobs: Brightness, Motion, Detune, Air, Sweep, Width
+            { "Warm Pad",          kPad,     { 0.40f, 0.35f, 0.45f, 0.15f, 0.35f, 0.80f }, 0.45f, 0.55f, 0.45f, -0.4f },
+            { "Glass Pad",         kPad,     { 0.80f, 0.25f, 0.25f, 0.40f, 0.15f, 0.90f }, 0.35f, 0.60f, 0.55f, -0.7f },
+            { "Slow Sweep",        kPad,     { 0.55f, 0.50f, 0.50f, 0.20f, 0.85f, 0.85f }, 0.50f, 0.60f, 0.50f, -0.1f },
+            { "Dark Drone",        kPad,     { 0.15f, 0.60f, 0.60f, 0.10f, 0.50f, 0.70f }, 0.60f, 0.70f, 0.60f,  1.5f },
+            { "Airy Pad",          kPad,     { 0.60f, 0.30f, 0.40f, 0.85f, 0.30f, 1.00f }, 0.50f, 0.60f, 0.55f, -0.4f },
+        } },
     };
     return p;
 }

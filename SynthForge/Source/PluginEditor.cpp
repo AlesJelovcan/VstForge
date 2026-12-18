@@ -73,6 +73,8 @@ namespace
     juce::String modWheelText (int model)
     {
         if (model == synth::kOrgan) return "MOD WHEEL: FAST ROTOR";
+        if (model == synth::kBass) return "MOD WHEEL: OPENS THE FILTER";
+        if (model == synth::kPad) return "MOD WHEEL: MORE MOTION";
         if (model == synth::kPiano) return {};
         return "MOD WHEEL: VIBRATO";
     }

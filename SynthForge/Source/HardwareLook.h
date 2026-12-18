@@ -15,13 +15,15 @@ namespace Colours
     const juce::Colour organ    { 0xffff6a4a };   // valve red
     const juce::Colour strings  { 0xffa784ff };   // violet
     const juce::Colour choir    { 0xff8fe3b8 };   // mint
+    const juce::Colour bass     { 0xff4fa8ff };   // deep blue
+    const juce::Colour pad      { 0xffff8fcf };   // pink
     const juce::Colour shared   { 0xfff5cf3a };   // amber
     const juce::Colour accent   = shared;
     const juce::Colour warn     { 0xffff5d4a };
 
     inline juce::Colour forModel (int m)
     {
-        const juce::Colour c[] { piano, organ, strings, choir };
+        const juce::Colour c[] { piano, organ, strings, choir, bass, pad };
         return (m >= 0 && m < (int) (sizeof (c) / sizeof (c[0]))) ? c[m] : shared;
     }
 }

@@ -34,7 +34,7 @@ EQ, 3-band dynamics and width, saturation, true-peak limiter, loudness meters. [
 
 ## SynthForge: everyday instruments
 
-Piano, organ, strings and choir, generated live (more packs coming). [More](SynthForge/README.md)
+Piano, organ, strings, choir, bass and pads, generated live (more packs coming). [More](SynthForge/README.md)
 
 ![SynthForge](docs/screenshots/synthforge.jpg)
 
