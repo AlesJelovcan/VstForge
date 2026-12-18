@@ -407,6 +407,14 @@ private:
         setupCombo (fillBox, { "No fills", "Fill every bar", "Fill every 2 bars", "Fill every 4 bars", "Fill every 8 bars" });
         setupCombo (fillLenBox, { "1 beat", "2 beats", "Whole bar" });
         setupCombo (feelBox, { "Auto", "Straight", "Triplets" });
+        for (int i = 0; i < beatgen::kNumParts; ++i) partBox.addItem (beatgen::partName (i), i + 1);
+        partBox.setTooltip ("Which part of a song this is, played in the chosen style: Intro (the drums come in), Verse "
+                            "(closed hats, a fill at the end), Chorus (open hats, crashes), Bridge (half-time on the ride), "
+                            "Breakdown (half-time, crashes on the beats), Outro (a fill, then one last hit), Count-in (sticks)");
+        wholeSong.setTooltip ("Make a whole song from this style: count-in, intro, verse, chorus, verse, chorus, bridge, "
+                              "chorus, outro. Then change any section");
+        wholeSong.getProperties().set ("noLed", true);
+        wholeSong.onClick = [this] { makeWholeSong(); };
         setupCombo (sameBox, { "New every bar", "For 2 bars", "For 4 bars", "For 8 bars", "Whole groove" });
         setupCombo (varyBox, { "None", "Every 2nd bar", "Every 4th bar", "Every 8th bar" });
         feelBox.setTooltip ("Fills in sixteenths and eighths (Straight), in triplets over the beat (Triplets), or now and then "
@@ -514,6 +522,7 @@ private:
         gen.diceEvery = settings->getIntValue ("genDiceEvery", 4);
         gen.varyEvery = settings->getIntValue ("genVaryEvery", 4);
         gen.fillFeel = settings->getIntValue ("genFillFeel", 0);
+        gen.part = juce::jlimit (0, beatgen::kNumParts - 1, settings->getIntValue ("genPart", 0));
         ownTempo.setToggleState (settings->getBoolValue ("genOwnTempo", false), juce::dontSendNotification);
         tempo.setValue (settings->getDoubleValue ("genTempo", 120.0), juce::dontSendNotification);
         showGenSettings();
@@ -527,7 +536,7 @@ private:
             readGenSettings();
             regenerate (true);
         };
-        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox }) b->onChange = changed;
+        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox, &partBox }) b->onChange = changed;
         crashStart.onClick = changed;
         ownTempo.onClick = [this] { updateTempoEnabled(); regenerate (false); };
         tempo.onDragEnd = [this] { regenerate (false); };
@@ -564,7 +573,7 @@ private:
 
     std::vector<juce::Component*> genControls()
     {
-        return { &styleBox, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton,
+        return { &styleBox, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton,
                  &ownTempo, &tempo, &eachLoop, &songOn, &addSection, &removeSection, &moveLeft, &moveRight, &clearSong };
     }
 
@@ -587,7 +596,7 @@ private:
             const int flexW = flex > 0 ? juce::jmax (60, (row.getWidth() - fixed) / flex) : 0;
             for (const auto& [w, label, c] : cells) cell (row, w > 0 ? w : flexW, label, *c);
         };
-        rowCells ({ { 0, "STYLE", &styleBox }, { 90, "LENGTH", &barsBox }, { 140, "FILLS", &fillBox }, { 90, "FILL LENGTH", &fillLenBox },
+        rowCells ({ { 0, "STYLE", &styleBox }, { 112, "PART", &partBox }, { 90, "LENGTH", &barsBox }, { 140, "FILLS", &fillBox }, { 90, "FILL LENGTH", &fillLenBox },
                     { 92, "FILL FEEL", &feelBox }, { 110, " ", &crashStart } });
         r.removeFromTop (8);
         rowCells ({ { 120, "CYMBAL", &cymBox }, { 0, "VARIATION", &variation }, { 118, "SAME GROOVE", &sameBox },
@@ -602,9 +611,9 @@ private:
         r.removeFromTop (10);
         auto row4 = r.removeFromTop (26);
         songOn.setBounds (row4.removeFromLeft (120));
-        for (auto* b : { &addSection, &removeSection, &moveLeft, &moveRight, &clearSong })
+        for (auto* b : { &addSection, &removeSection, &moveLeft, &moveRight, &clearSong, &wholeSong })
         {
-            b->setBounds (row4.removeFromLeft (b == &addSection ? 120 : b == &moveLeft || b == &moveRight ? 36 : 80).reduced (0, 1));
+            b->setBounds (row4.removeFromLeft (b == &addSection ? 120 : b == &wholeSong ? 150 : b == &moveLeft || b == &moveRight ? 36 : 80).reduced (0, 1));
             row4.removeFromLeft (6);
         }
         songHint = row4.withTrimmedLeft (6);
@@ -654,6 +663,7 @@ private:
         variation.setValue (gen.variation * 100.0, juce::dontSendNotification);
         swing.setValue (juce::jmax (0.0f, gen.swing) * 100.0, juce::dontSendNotification);
         feelBox.setSelectedId (juce::jlimit (0, 2, gen.fillFeel) + 1, juce::dontSendNotification);
+        partBox.setSelectedId (juce::jlimit (0, beatgen::kNumParts - 1, gen.part) + 1, juce::dontSendNotification);
         int di = 0;
         for (int i = 0; i < 5; ++i) if (kDice[i] == gen.diceEvery) di = i;
         sameBox.setSelectedId (di + 1, juce::dontSendNotification);
@@ -676,6 +686,7 @@ private:
         gen.variation = (float) variation.getValue() / 100.0f;
         gen.swing = (float) swing.getValue() / 100.0f;
         gen.fillFeel = juce::jlimit (0, 2, feelBox.getSelectedId() - 1);
+        gen.part = juce::jlimit (0, beatgen::kNumParts - 1, partBox.getSelectedId() - 1);
         gen.diceEvery = kDice[juce::jlimit (0, 4, sameBox.getSelectedId() - 1)];
         gen.varyEvery = kVary[juce::jlimit (0, 3, varyBox.getSelectedId() - 1)];
     }
@@ -730,6 +741,31 @@ private:
         regenerate (true);
     }
 
+    // a whole song from the current settings: each part with its usual length, all in this style
+    void makeWholeSong()
+    {
+        using namespace beatgen;
+        const std::pair<int, int> plan[] { { kCountIn, 1 }, { kIntro, 4 }, { kVerse, 8 }, { kChorus, 8 }, { kVerse, 8 },
+                                           { kChorus, 8 }, { kBridge, 8 }, { kChorus, 8 }, { kOutro, 4 } };
+        song.clear();
+        uint32_t seed = gen.seed;
+        for (const auto& [part, bars] : plan)
+        {
+            Settings x = gen;
+            x.part = part;
+            x.bars = bars;
+            x.fillEvery = part == kChorus || part == kBridge ? 4 : gen.fillEvery;
+            x.crashStart = part != kCountIn && part != kVerse && part != kBridge;
+            x.seed = seed++;
+            song.push_back (x);
+        }
+        songSel = 0;
+        gen = song[0];   // the settings above show (and edit) the selected section
+        showGenSettings();
+        songOn.setToggleState (true, juce::dontSendNotification);
+        regenerate (false);
+    }
+
     void moveSection (int by)
     {
         const int to = songSel + by;
@@ -769,6 +805,7 @@ private:
         settings->setValue ("genDiceEvery", gen.diceEvery);
         settings->setValue ("genVaryEvery", gen.varyEvery);
         settings->setValue ("genFillFeel", gen.fillFeel);
+        settings->setValue ("genPart", gen.part);
         settings->setValue ("genOwnTempo", ownTempo.getToggleState());
         settings->setValue ("genTempo", tempo.getValue());
         settings->setValue ("genSong", juce::String (beatgen::songToText (song)));
@@ -843,7 +880,9 @@ private:
             double at = 0.0;
             for (size_t i = 0; i < song.size(); ++i)
             {
-                markers.push_back ({ at * fileBpm / genBpm, juce::String ((int) i + 1) + ". " + beatgen::styles()[(size_t) song[i].style].name });
+                markers.push_back ({ at * fileBpm / genBpm, juce::String ((int) i + 1) + ". "
+                                       + (song[i].part != beatgen::kGroove ? juce::String (beatgen::partName (song[i].part)) + ": " : juce::String())
+                                       + beatgen::styles()[(size_t) song[i].style].name });
                 at += 4.0 * song[i].bars;
             }
         }
@@ -970,8 +1009,9 @@ private:
             g.setColour (sel ? Colours::text : Colours::outline);
             g.drawRoundedRectangle (r, 4.0f, sel ? 2.0f : 1.0f);
             g.setColour (Colours::text.withAlpha (playingSong() ? 1.0f : 0.6f));
-            g.drawFittedText (juce::String (i + 1) + ". " + beatgen::styles()[(size_t) sec.style].name + "\n" + juce::String (sec.bars)
-                                  + (sec.bars == 1 ? " bar" : " bars"),
+            g.drawFittedText (juce::String (i + 1) + ". " + beatgen::styles()[(size_t) sec.style].name + "\n"
+                                  + (sec.part != beatgen::kGroove ? juce::String (beatgen::partName (sec.part)) + ", " : juce::String())
+                                  + juce::String (sec.bars) + (sec.bars == 1 ? " bar" : " bars"),
                               r.reduced (4.0f, 1.0f).toNearestInt(), juce::Justification::centredLeft, 2, 0.8f);
         }
     }
@@ -1234,7 +1274,8 @@ private:
     // beat generator
     static constexpr int kBarChoices[] { 1, 2, 4, 8, 12, 16, 24, 32 };
     juce::TextButton filesTab { "My MIDI files" }, genTab { "Beat generator" };
-    juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox;
+    juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox, partBox;
+    juce::TextButton wholeSong { "Make a whole song" };
     juce::ToggleButton crashStart { "Crash at the start" };
     juce::Slider variation, swing;
     juce::TextButton newButton { "New variation (dice)" }, surpriseButton { "Surprise me" };

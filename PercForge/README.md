@@ -165,12 +165,19 @@ the matching pads. The folder is remembered for next time (it is a PercForge set
 ## Beat generator
 On the Grooves page press **Beat generator** (next to "My MIDI files"). Pick a **Style** (rock, pop / dance, funk, shuffle /
 jazz, latin / reggae, hip hop, punk, metal: double kick, gallop, thrash, breakdown and the blast beats: traditional,
-hammer, bomb, euro), then:
+hammer, bomb, euro; also Motown, train beat, open-hat chorus, floor-tom eighths, country two-beat, afrobeat, dembow,
+drum and bass), then:
 - **Length:** 1 to 32 bars. **Fills:** a fill at the end of every bar / 2 / 4 / 8 bars, then a crash. **Fill length:**
   1 beat, 2 beats or the whole bar. **Fill feel:** Straight (sixteenths, eighths, accents, 3+3+2 groups, linear
   hand-hand-foot, build-ups), Triplets over the straight beat (eighth triplets down the toms, sixteenth triplets,
   snare-tom-kick triplets, quarter-note triplets), or Auto (now and then a triplet fill). The same fill never comes twice
   in a row.
+- **Part:** the part of a song, played in the chosen style: **Intro** (cymbal and kick first, the snare comes in
+  halfway, a fill into the song), **Verse** (closed hats, a little less variation, a fill only at the end), **Chorus**
+  (open hats, a kick push, a crash every two bars), **Bridge** (half-time on the ride, snare on 3), **Breakdown**
+  (half-time, crashes or china on every beat), **Outro** (a fill, then one last big hit), **Count-in** (sticks on every
+  beat). **Make a whole song** builds count-in, intro, verse, chorus, verse, chorus, bridge, chorus and outro in the
+  current style; then change any section.
 - **Cymbal:** what plays the time (hi-hat, open hat, ride, bell, crash, china; or the style's own).
 - **Variation:** 0 = the plain pattern; more = extra kicks, ghost notes, open hats, hat rolls, jazz comping.
   **Same groove:** how long one roll of that dice lasts: for 2 / 4 / 8 bars or the whole groove the bars repeat (a groove

@@ -1,4 +1,8 @@
 #pragma once
+// Parts (Settings::part) play any style for a part of a song: Intro (the drums come in: cymbal and kick first, the snare
+// halfway, a fill into the song), Verse (closed hats, less variation, a fill only at the end), Chorus (open hats, more
+// kick, a crash every two bars), Bridge (half-time feel on the ride), Breakdown (half-time, crashes / china on the
+// beats), Outro (a fill, then one last hit), Count-in (sticks on every beat).
 // Beat generator (Grooves page): common drum patterns per style, turned into a groove of any length with fills every N
 // bars, variation (extra kicks, ghost notes, open hats, hat rolls, jazz comping), swing and a choice of cymbal.
 // Variation is rolled once per "dice" period (diceEvery bars play the same groove), and every varyEvery-th bar adds a
@@ -203,6 +207,23 @@ inline const std::vector<Style>& styles()
         { "Thrash beat, double time", "Metal: grooves", 32, 150, kCrash,
           { { kKick, "x..." }, { kSnare, "..X." }, { kCym, "x..." } },
           0.0f, false, false, false, true, true },
+        // ---- added later (append only: the user setting genStyle stores the index)
+        { "Motown (snare on every beat)", "Pop / Dance", 16, 120, kHat,
+          { { kKick, "x.......x.x....." }, { kSnare, "x...X...x...X..." }, { kCym, "x.o.x.o.x.o.x.o." } } },
+        { "Train beat", "Rock", 16, 130, kHat,
+          { { kKick, "x.......x......." }, { kSnare, "ggggXgggggggXggg" }, { kCym, "x..............." } } },
+        { "Rock: chorus on open hats", "Rock", 16, 120, kOpenHat,
+          { { kKick, "x.....x.x.x....." }, { kSnare, "....X.......X..." }, { kCym, "x.x.x.x.x.x.x.x." } } },
+        { "Indie: floor-tom eighths", "Rock", 16, 115, kFloor,
+          { { kKick, "x.......x.x....." }, { kSnare, "....X.......X..." }, { kCym, "x.x.x.x.x.x.x.x." } } },
+        { "Afrobeat", "Latin / Reggae", 16, 105, kHat,
+          { { kKick, "x......x..x....." }, { kSnare, "..g.X..g.g..X.g." }, { kCym, "x.xxx.xxx.xxx.xx" } }, 0.0f, true },
+        { "Reggaeton (dembow)", "Latin / Reggae", 16, 95, kHat,
+          { { kKick, "x...x...x...x..." }, { kSnare, "...x..x....x..x." }, { kCym, "x.x.x.x.x.x.x.x." } } },
+        { "Drum and bass", "Hip hop", 16, 172, kHat,
+          { { kKick, "x.........x....." }, { kSnare, "....X.......X..." }, { kCym, "x.x.x.x.x.x.x.x." } }, 0.0f, true },
+        { "Country two-beat", "Rock", 16, 150, kHat,
+          { { kKick, "x.......x......." }, { kSnare, "....X.......X..." }, { kCym, "..x...x...x...x." } } },
     };
     return s;
 }
@@ -241,7 +262,16 @@ struct Settings
     int diceEvery = 1;      // bars that share one roll of the variation: 1 = every bar new, 0 = the whole groove the same
     int varyEvery = 0;      // 0 = off; N = every Nth bar adds a little extra variation on top
     int fillFeel = 0;       // 0 = auto (now and then triplets in straight styles), 1 = straight, 2 = triplets
+    int part = 0;           // the song part the groove is for (Part): changes how any style is played
 };
+
+// Parts: the same style played for a part of a song
+enum Part { kGroove, kIntro, kVerse, kChorus, kBridge, kBreakdown, kOutro, kCountIn, kNumParts };
+inline const char* partName (int p)
+{
+    static const char* n[kNumParts] { "Groove", "Intro", "Verse", "Chorus", "Bridge", "Breakdown", "Outro (ending)", "Count-in" };
+    return n[std::clamp (p, 0, kNumParts - 1)];
+}
 
 struct Hit { double beat; int note; float vel; };
 
@@ -288,7 +318,15 @@ inline std::vector<Hit> generate (const Settings& set)
     const int bars = std::clamp (set.bars, 1, 256);
     const float var = std::clamp (set.variation, 0.0f, 1.0f);
     const float swing = std::clamp (set.swing < 0.0f ? st.swing : set.swing, 0.0f, 1.0f);
-    const int cym = cymbalNote (set.cymbal, st.cymbal);
+    const int part = std::clamp (set.part, 0, kNumParts - 1);
+    const bool halfTime = part == kBridge || part == kBreakdown;
+    int cym = cymbalNote (set.cymbal, st.cymbal);
+    if (set.cymbal == 0)   // the part's own cymbal when the settings leave it to the style
+    {
+        if (part == kVerse && (cym == kCrash || cym == kOpenHat)) cym = kHat;
+        if (part == kChorus && cym == kHat) cym = kOpenHat;
+        if (part == kBridge && (cym == kHat || cym == kOpenHat)) cym = kRide;
+    }
     const bool cymIsHat = cym == kHat;
 
     struct StepHit { int step; int note; float vel; double sub; };   // sub: fraction of a step (rolls)
@@ -321,6 +359,29 @@ inline std::vector<Hit> generate (const Settings& set)
                 if (v > 0.0f) h.push_back ({ s, ln.note == kCym ? cym : ln.note, v, 0.0 });
             }
         }
+        // the part: count-in = sticks on every beat and nothing else
+        if (part == kCountIn)
+        {
+            for (int b = 0; b < 4; ++b)
+                out.push_back ({ bar * 4.0 + b, kSide, (b == 0 ? 110.0f : 90.0f) / 127.0f });
+            crashNext = true;
+            continue;
+        }
+        if (halfTime)
+        {
+            // half-time feel: the first half of the bar stretched over the whole bar (snare on 3)
+            std::vector<StepHit> stretched;
+            for (const auto& x : h)
+                if (x.step * 2 < steps) stretched.push_back ({ x.step * 2, x.note, x.vel, x.sub });
+            h = stretched;
+            if (part == kBreakdown)
+            {
+                h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.note == cym; }), h.end());
+                for (int b = 0; b < 4; ++b)
+                    h.push_back ({ b * (steps / 4), st.metal ? kChina : kCrash, (b == 0 ? 112.0f : 96.0f) / 127.0f, 0.0 });
+            }
+        }
+
         // 2. variation: the period's roll, and every varyEvery-th bar a little more on top (its own dice)
         auto vary = [&] (float var, Rng& rng)
         {
@@ -361,11 +422,41 @@ inline std::vector<Hit> generate (const Settings& set)
             if (st.metal && cym != kChina && rng.chance (var * 0.25f))
                 for (auto& x : h) if (x.note == cym && x.step % (steps / 2) == 0) x.note = kChina;   // a china on the halves
         };
-        if (var > 0.0f) vary (var, rng);
+        const float partVar = part == kVerse ? var * 0.6f : part == kChorus ? std::min (1.0f, var * 1.25f) : var;
+        if (partVar > 0.0f) vary (partVar, rng);
+        if (part == kChorus && ! st.fixedKick && ! has (steps / 2 + steps / 8, kKick) && ! has (steps / 2 + steps / 8, kSnare))
+            h.push_back ({ steps / 2 + steps / 8, kKick, 88.0f / 127.0f, 0.0 });   // a push into the second half
+        if (part == kIntro && bars > 1 && bar < bars / 2)
+        {
+            // the drums come in: cymbal on the beats and a kick on 1 (and 3), the snare joins halfway
+            const int beat = steps / 4;
+            h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x)
+            {
+                if (x.note == kSnare || x.note == kSide || x.note == kRim) return true;
+                if (x.note == kKick) return ! (x.step == 0 || (bar > 0 && x.step == steps / 2)) || x.sub != 0.0;
+                return x.step % beat != 0 || x.sub != 0.0;
+            }), h.end());
+            if (! has (0, kKick)) h.push_back ({ 0, kKick, 100.0f / 127.0f, 0.0 });
+        }
         if (set.varyEvery > 0 && (bar + 1) % set.varyEvery == 0)
             vary (std::max (0.35f, std::min (1.0f, var * 1.6f)), barRng);
         // 3. fill at the end of every fillEvery-th bar
-        const bool fill = set.fillEvery > 0 && (bar + 1) % set.fillEvery == 0;
+        bool fill = set.fillEvery > 0 && (bar + 1) % set.fillEvery == 0;
+        if (part == kVerse || part == kIntro) fill = bar == bars - 1 && (set.fillEvery > 0 || part == kIntro);   // into the next part
+        if (part == kOutro) fill = bars > 1 && bar == bars - 2;   // then the last hit
+        if (part == kOutro && bar == bars - 1)
+        {
+            // the ending: one big hit on 1, nothing after it
+            h.clear();
+            h.push_back ({ 0, kKick, 118.0f / 127.0f, 0.0 });
+            h.push_back ({ 0, crashAlt % 2 == 0 ? kCrash : kCrash2, 120.0f / 127.0f, 0.0 });
+            h.push_back ({ 0, st.metal ? kChina : kCrash2, 112.0f / 127.0f, 0.0 });
+            if (! st.metal) h.push_back ({ 0, kFloor, 105.0f / 127.0f, 0.0 });
+            for (const auto& x : h)
+                out.push_back ({ bar * 4.0, x.note, std::clamp (x.vel, 1.0f / 127.0f, 1.0f) });
+            crashNext = false;
+            continue;
+        }
         if (fill)
         {
             const int beat = steps / 4;
@@ -471,7 +562,8 @@ inline std::vector<Hit> generate (const Settings& set)
                 for (int s0 = from; s0 < steps; s0 += steps >= 32 ? 2 : 1)
                     if (! has (s0, kKick)) h.push_back ({ s0, kKick, 0.7f, 0.0 });
         }
-        // 4. a crash on the first beat (song start, after a fill)
+        // 4. a crash on the first beat (song start, after a fill; every two bars in a chorus)
+        if (part == kChorus && bar % 2 == 0) crashNext = true;
         if (crashNext)
         {
             for (int n : { kHat, kOpenHat, kRide, kBell }) remove (0, n);
@@ -518,16 +610,16 @@ inline int songBars (const std::vector<Settings>& sections)
 }
 
 // text form of a song, for saving: one section per ';',
-// "style bars fillEvery fillLength variation swing cymbal crash seed diceEvery varyEvery fillFeel"
+// "style bars fillEvery fillLength variation swing cymbal crash seed diceEvery varyEvery fillFeel part"
 inline std::string songToText (const std::vector<Settings>& sections)
 {
     std::string t;
     char buf[160];
     for (const auto& x : sections)
     {
-        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d;", x.style, x.bars, x.fillEvery, x.fillLength,
+        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d %d;", x.style, x.bars, x.fillEvery, x.fillLength,
                        (double) x.variation, (double) x.swing, x.cymbal, x.crashStart ? 1 : 0, (unsigned) x.seed,
-                       x.diceEvery, x.varyEvery, x.fillFeel);
+                       x.diceEvery, x.varyEvery, x.fillFeel, x.part);
         t += buf;
     }
     return t;
@@ -544,13 +636,15 @@ inline std::vector<Settings> songFromText (const std::string& t)
         int crash = 1;
         unsigned seed = 1;
         // older songs have the first 9 fields: their bars each roll their own variation, as they did
-        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d", &x.style, &x.bars, &x.fillEvery,
-                         &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed, &x.diceEvery, &x.varyEvery, &x.fillFeel) >= 9)
+        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d %d", &x.style, &x.bars, &x.fillEvery,
+                         &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed, &x.diceEvery, &x.varyEvery, &x.fillFeel,
+                         &x.part) >= 9)
         {
             x.style = std::clamp (x.style, 0, (int) styles().size() - 1);
             x.bars = std::clamp (x.bars, 1, 256);
             x.crashStart = crash != 0;
             x.seed = seed;
+            x.part = std::clamp (x.part, 0, kNumParts - 1);
             out.push_back (x);
         }
         pos = end + 1;
@@ -562,6 +656,6 @@ inline std::vector<Settings> songFromText (const std::string& t)
 inline std::string describe (const Settings& s)
 {
     const auto& st = styles()[(size_t) std::clamp (s.style, 0, (int) styles().size() - 1)];
-    return std::string (st.name) + " " + std::to_string (s.bars) + (s.bars == 1 ? " bar " : " bars ") + std::to_string (s.seed);
+    return std::string (st.name) + (s.part != kGroove ? std::string (" ") + (s.part == kOutro ? "Outro" : partName (s.part)) : std::string()) + " " + std::to_string (s.bars) + (s.bars == 1 ? " bar " : " bars ") + std::to_string (s.seed);
 }
 } // namespace beatgen

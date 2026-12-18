@@ -823,6 +823,38 @@ static void testBeatGen()
         const auto old = songFromText ("0 4 4 1 0.300 0.000 0 1 5;");
         check (old.size() == 1 && old[0].diceEvery == 1 && old[0].varyEvery == 0, "beat generator: an older song text reads with each bar its own dice");
     }
+    // song parts, on every style
+    {
+        using namespace beatgen;
+        bool okInside = true, okSame = true;
+        for (int i = 0; i < (int) st.size(); ++i)
+            for (int part = 0; part < kNumParts; ++part)
+            {
+                Settings s; s.style = i; s.bars = 4; s.part = part; s.variation = 0.5f; s.seed = 9;
+                const auto a = generate (s), b = generate (s);
+                for (const auto& h : a) okInside = okInside && h.beat >= 0.0 && h.beat < 16.0 && h.note >= 35 && h.note <= 81;
+                okSame = okSame && a.size() == b.size() && ! a.empty();
+            }
+        check (okInside && okSame, "beat generator: every part of every style is in range and the same for the same seed");
+        Settings p; p.style = 0; p.bars = 2; p.variation = 0.0f; p.crashStart = false; p.fillEvery = 0;
+        p.part = kCountIn;
+        int sticks = 0, other = 0;
+        for (const auto& h : generate (p)) (h.note == kSide ? sticks : other)++;
+        check (sticks == 8 && other == 0, "beat generator: count-in = sticks on every beat", sticks);
+        p.part = kBridge;
+        int snares = 0; bool onThree = true;
+        for (const auto& h : generate (p)) if (h.note == kSnare) { ++snares; onThree = onThree && std::abs (std::fmod (h.beat, 4.0) - 2.0) < 1e-6; }
+        check (snares == 2 && onThree, "beat generator: bridge = half-time, the snare on 3", snares);
+        p.part = kOutro; p.bars = 4; p.fillEvery = 4;
+        const auto o = generate (p);
+        bool lastOnOne = true; int inLast = 0;
+        for (const auto& h : o) if (h.beat >= 12.0) { ++inLast; lastOnOne = lastOnOne && std::abs (h.beat - 12.0) < 1e-6; }
+        check (inLast >= 3 && lastOnOne, "beat generator: outro ends on one last hit", inLast);
+        p.part = kIntro; p.bars = 4;
+        int earlySnares = 0, lateSnares = 0;
+        for (const auto& h : generate (p)) if (h.note == kSnare) (h.beat < 8.0 ? earlySnares : lateSnares)++;
+        check (earlySnares == 0 && lateSnares > 0, "beat generator: intro = the snare comes in halfway", lateSnares);
+    }
     check (inside, "beat generator: every style, hits inside the groove", (double) st.size());
     check (sameSeed, "beat generator: same seed, same groove");
     check (varies, "beat generator: a new seed varies every style");
