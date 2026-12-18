@@ -219,9 +219,104 @@ void SynthForgeProcessor::setCurrentProgram (int index)
 
 // ------------------------------------------------------------------ state
 
+SynthForgeProcessor::~SynthForgeProcessor()
+{
+    loader.removeAllJobs (true, 10000);
+    engine.samples.store (nullptr);
+}
+
+// ---- Your Samples -----------------------------------------------------------------------------------------------
+
+void SynthForgeProcessor::loadSamples (const juce::File& what)
+{
+    {
+        const juce::ScopedLock sl (samplesLock);
+        samplesStatus = "Loading " + what.getFileName() + "...";
+    }
+    loader.addJob ([this, what]
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        juce::Array<juce::File> files;
+        if (what.isDirectory())
+            files = what.findChildFiles (juce::File::findFiles, false, formats.getWildcardForAllFormats());
+        else if (what.existsAsFile())
+            files.add (what);
+        files.sort();
+        std::vector<synth::RawSample> raw;
+        int skipped = 0;
+        double total = 0.0;
+        for (const auto& f : files)
+        {
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
+            if (reader == nullptr || reader->lengthInSamples <= 0) { ++skipped; continue; }
+            // at most 60 s a file and about 2 GB of audio in all
+            const auto len = (int) juce::jmin<juce::int64> (reader->lengthInSamples, (juce::int64) (reader->sampleRate * 60.0));
+            total += (double) len * 8.0;
+            if (total > 2.0e9) { ++skipped; continue; }
+            juce::AudioBuffer<float> buf ((int) juce::jmin (2u, reader->numChannels), len);
+            reader->read (&buf, 0, len, 0, true, buf.getNumChannels() > 1);
+            synth::RawSample r;
+            r.name = f.getFileName().toStdString();
+            r.sampleRate = reader->sampleRate;
+            r.l.assign (buf.getReadPointer (0), buf.getReadPointer (0) + len);
+            if (buf.getNumChannels() > 1) r.r.assign (buf.getReadPointer (1), buf.getReadPointer (1) + len);
+            const auto& meta = reader->metadataValues;   // loop points stored in the file (WAV "smpl")
+            if (meta.getValue ("NumSampleLoops", "0").getIntValue() > 0)
+            {
+                r.loopStart = meta.getValue ("Loop0Start", "-1").getIntValue();
+                r.loopEnd = meta.getValue ("Loop0End", "-1").getIntValue();
+            }
+            raw.push_back (std::move (r));
+        }
+        auto set = synth::SampleSet::build (raw, what.getFileNameWithoutExtension().toStdString());
+        juce::String status;
+        if (set->zones.empty())
+        {
+            status = "No audio files I can read in " + what.getFileName();
+            installSamples (nullptr, what.getFullPathName(), status);
+            return;
+        }
+        status << what.getFileName() << ": " << (int) set->zones.size() << (set->zones.size() == 1 ? " sample" : " samples");
+        if (skipped > 0) status << " (" << skipped << " skipped)";
+        installSamples (std::move (set), what.getFullPathName(), status);
+    });
+}
+
+void SynthForgeProcessor::installSamples (std::shared_ptr<synth::SampleSet> set, const juce::String& path, const juce::String& status)
+{
+    const juce::ScopedLock sl (samplesLock);
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    // free sets that were replaced more than a minute ago (no note plays that long after)
+    sampleSets.erase (std::remove_if (sampleSets.begin(), sampleSets.end(), [now] (const Loaded& l)
+                      { return l.replacedAt > 0.0 && now - l.replacedAt > 60.0; }), sampleSets.end());
+    for (auto& l : sampleSets)
+        if (l.replacedAt == 0.0) l.replacedAt = now;
+    if (set != nullptr) sampleSets.push_back ({ set, 0.0 });
+    engine.samples.store (set.get(), std::memory_order_release);
+    samplesPath = path;
+    samplesStatus = status;
+}
+
+void SynthForgeProcessor::clearSamples()
+{
+    installSamples (nullptr, {}, {});
+}
+
+juce::String SynthForgeProcessor::getSamplesText() const
+{
+    const juce::ScopedLock sl (samplesLock);
+    if (samplesStatus.isNotEmpty()) return samplesStatus;
+    return "No samples loaded: Load a folder of your recordings";
+}
+
 void SynthForgeProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
+    {
+        const juce::ScopedLock sl (samplesLock);
+        state.setProperty ("samplesPath", samplesPath, nullptr);
+    }
     state.setProperty ("trim", trimDb.load(), nullptr);
     state.setProperty ("edited", edited.load(), nullptr);
     if (auto xml = state.createXml())
@@ -243,6 +338,29 @@ void SynthForgeProcessor::setStateInformation (const void* data, int sizeInBytes
     trimDb.store ((float) tree.getProperty ("trim", 0.0f));
     edited.store ((bool) tree.getProperty ("edited", false));
     modelForNames.store (juce::jlimit (0, synth::kNumModels - 1, juce::roundToInt (modelRaw->load())));
+
+    // the project's samples (Your Samples): load them again from where they are
+    const juce::String path = tree.getProperty ("samplesPath", "").toString();
+    juce::String current;
+    {
+        const juce::ScopedLock sl (samplesLock);
+        current = samplesPath;
+    }
+    if (path.isEmpty())
+    {
+        if (current.isNotEmpty()) clearSamples();
+    }
+    else if (path != current || ! hasSamples())
+    {
+        const juce::File f (path);
+        if (f.exists()) loadSamples (f);
+        else
+        {
+            const juce::ScopedLock sl (samplesLock);
+            samplesPath = path;   // keep it with the project, so it comes back when the folder does
+            samplesStatus = "Can't find " + path;
+        }
+    }
 }
 
 juce::AudioProcessorEditor* SynthForgeProcessor::createEditor() { return new SynthForgeEditor (*this); }

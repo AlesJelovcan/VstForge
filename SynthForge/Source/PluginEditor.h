@@ -61,6 +61,12 @@ private:
     std::array<Knob, synth::kNumKnobs> modelKnobs;
     std::array<Knob, 4> sharedKnobs;   // attack, release, space, volume
     juce::MidiKeyboardComponent keyboard;
+    // Your Samples: load a folder of your recordings (shown on the instrument plate only for that instrument)
+    juce::TextButton samplesButton { "Load samples..." };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::String shownSamples;
+    juce::Rectangle<int> samplesTextArea;
+    void showSamplesMenu();
 
     int shownModel = -1, shownSound = -1;
     bool shownEdited = false;

@@ -13,7 +13,7 @@ class SynthForgeProcessor : public juce::AudioProcessor
 {
 public:
     SynthForgeProcessor();
-    ~SynthForgeProcessor() override = default;
+    ~SynthForgeProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -49,6 +49,13 @@ public:
 
     juce::MidiKeyboardState keyboardState;   // the editor's on-screen keyboard
 
+    // ---- Your Samples: a folder of audio files (or one file), read in the background; the path is saved with the
+    // project (the audio itself is not: it stays where it is on disk)
+    void loadSamples (const juce::File& folderOrFile);
+    void clearSamples();
+    juce::String getSamplesText() const;   // what the screen shows: name and how many samples, or loading / a problem
+    bool hasSamples() const { return engine.samples.load() != nullptr; }
+
 private:
     std::atomic<int> modelForNames { 0 };   // read by the knob parameters' getName(); declared before apvts on purpose
     std::atomic<bool> edited { false };
@@ -68,6 +75,15 @@ private:
     std::atomic<float>* volumeRaw = nullptr;
     std::atomic<float> trimDb { 0.0f };
     juce::AudioBuffer<float> scratch;
+
+    // every set loaded in this session stays alive until the plugin closes or a minute after it was replaced,
+    // so notes still sounding from an older set never read freed memory
+    struct Loaded { std::shared_ptr<synth::SampleSet> set; double replacedAt = 0.0; };
+    std::vector<Loaded> sampleSets;
+    juce::CriticalSection samplesLock;   // sampleSets, samplesPath, samplesStatus (never the audio thread)
+    juce::String samplesPath, samplesStatus;
+    juce::ThreadPool loader { 1 };
+    void installSamples (std::shared_ptr<synth::SampleSet>, const juce::String& path, const juce::String& status);
     int currentSound = 0;
     std::atomic<bool> loadingSound { false };
 

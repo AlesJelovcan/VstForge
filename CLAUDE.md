@@ -77,7 +77,11 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
   - `Dsp.h`: oscillators (rotating sine, polyBLEP saw), SVF, one-pole, noise, `ScopedFlushDenormals`.
   - `Piano.h`, `Organ.h` (+ `OrganBus`: drive, rotating speaker), `Strings.h`, `Choir.h`, `Bass.h`, `Pad.h`: one voice
     struct per model. Bass with Glide > 0 is mono (`Engine::mono()`, held-key stack, `BassVoice::glideTo`); the level
-    and engine tests play basses as one note (C3), everything else as a chord.
+    and engine tests play basses as one note (C3), everything else as a chord. `Sampler.h` = Your Samples (model
+    kSampler): `SampleSet::build` from RawSamples (note from file name, C4 = 60; same note = velocity layers; WAV loops
+    or a crossfade loop; levelled on load), `SamplerVoice`; the processor reads files on a ThreadPool, swaps
+    `engine.samples` (atomic pointer) and keeps old sets alive a minute; state prop `samplesPath` (no audio in the
+    project); leveltest skips kSampler sounds, enginetest uses a generated set.
   - `SynthEngine.h`: voices, shared envelope, sustain pedal, `modelGain`, reverb, `Engine`. Plain C++, real-time safe.
   - `Packs.h`: packs of sounds (model + knobs + attack/release/space + `trimDb`); `allSounds()` order = host programs.
   - `PluginProcessor.*` (params `model`, `m1..m6`, `attack`, `release`, `space`, `volume`), `PluginEditor.*`

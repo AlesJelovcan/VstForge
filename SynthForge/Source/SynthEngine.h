@@ -9,6 +9,8 @@
 #include "Choir.h"
 #include "Bass.h"
 #include "Pad.h"
+#include "Sampler.h"
+#include <atomic>
 #include <array>
 #include <vector>
 
@@ -20,7 +22,7 @@ constexpr int kChunk = 64;   // voices render in chunks of at most this many sam
 // Output level per model: measured with tests/leveltest.cpp so every instrument plays at about the same loudness
 inline float modelGain (int model)
 {
-    static const float g[kNumModels] { 1.57f, 0.79f, 1.05f, 0.52f, 0.53f, 0.2f };
+    static const float g[kNumModels] { 1.57f, 0.79f, 1.05f, 0.52f, 0.53f, 0.2f, 1.0f };
     return (model >= 0 && model < kNumModels) ? g[model] : 1.0f;
 }
 
@@ -42,6 +44,7 @@ struct Voice
     ChoirVoice choir;
     BassVoice bass;
     PadVoice pad;
+    SamplerVoice sampler;
 
     void start (int m, const NoteStart& s, float attackSec, uint64_t when)
     {
@@ -57,6 +60,7 @@ struct Voice
             case kChoir: choir.start (s); break;
             case kBass: bass.start (s); break;
             case kPad: pad.start (s); break;
+            case kSampler: sampler.start (s); break;
             default: piano.start (s); break;
         }
     }
@@ -81,6 +85,7 @@ struct Voice
             case kChoir: alive = choir.render (vl, vr, n, c); break;
             case kBass: alive = bass.render (vl, vr, n, c); break;
             case kPad: alive = pad.render (vl, vr, n, c); break;
+            case kSampler: alive = sampler.render (vl, vr, n, c); break;
             default: alive = piano.render (vl, vr, n, c); break;
         }
         const float g = modelGain (model);
@@ -183,6 +188,8 @@ public:
     float space = 0.2f;                      // reverb 0..1
     float volumeDb = 0.0f;
     float trimDb = 0.0f;                     // the sound's level trim (Packs.h)
+    // Your Samples: set by the processor; it keeps every set alive while notes might still play it
+    std::atomic<const SampleSet*> samples { nullptr };
 
     Engine()
     {
@@ -229,6 +236,7 @@ public:
         s.note = note; s.velocity = std::clamp (velocity, 0.0f, 1.0f); s.sr = sr;
         s.seed = (uint32_t) (++counter * 2654435761u) ^ (uint32_t) note;
         s.knobs = knobs[m];
+        s.samples = samples.load (std::memory_order_acquire);
         v.start (m, s, attackSeconds (attack), counter);
     }
 

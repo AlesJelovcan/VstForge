@@ -45,6 +45,11 @@ int main (int argc, char** argv)
     for (const auto& ref : allSounds())
     {
         const auto& s = *ref.sound;
+        if (s.model == kSampler)
+        {
+            std::printf ("  %-20s (your own samples: levelled when they load)\n", s.name);
+            continue;
+        }
         if (suggest)
         {
             const float raw = loudness (s, false);

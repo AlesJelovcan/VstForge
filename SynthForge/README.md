@@ -35,13 +35,30 @@ The look matches VoxChain and MasterForge. Put a picture in [`art/`](art) and re
 **Glide** on the bass: above 0 it plays one note at a time. Play a new key while holding one and it slides there;
 let go and it slides back to the key still held (Acid Slide and Growl Bass use it).
 
+## Your Samples (your own recordings)
+
+Pick **Your Samples** in the library, then **Load samples...** on the instrument plate and choose a folder of audio
+files (WAV, AIFF, FLAC, OGG, MP3) or one file. No setup file is needed:
+
+- a **note name** in each file name says which key it was recorded at: `Aah_C4.wav`, `choir F#3 soft.wav`
+  (middle C = C4 = MIDI 60), or a MIDI number (`aah_60.wav`); a file without one sits at C4;
+- each sample plays the keys halfway to its neighbours, re-pitched;
+- several files at the **same note** become soft and loud layers, ordered by how loud they are;
+- **loop points** stored in a WAV are used; otherwise **Loop** loops the middle of each sample with a crossfade, so
+  long notes keep sounding (Loop at 0 = play the sample once).
+
+Knobs: Tone, Loop, Start (skip a breath or slow start), Ensemble (two extra copies, slightly out of tune and time:
+one voice becomes a small section), Vibrato, Width. The set is levelled when it loads. The project remembers the
+folder, not the audio: keep the files where they are (if they move, the screen says it can't find them).
+"Your Samples: Choir" is a starting point for choir recordings (ensemble, vibrato, slower attack).
+
 ### The knobs of each instrument
 | Instrument | Knobs |
 |---|---|
 | Piano | Hardness (felt to hard hammer), Tone (lid closed to open), Decay, Detune (in tune to honky-tonk), Hammer noise, Width (low notes left, high right) |
 | Organ | Low / Body / Top (drawbar groups), Percussion, Drive, Rotor (off, slow, fast above 60 %) |
 | Strings | Brightness, Ensemble (section spread), Vibrato, Bow noise, Octave (cellos underneath), Width |
-| Choir | Vowel (Ooh > Oh > Aah > Eh > Ee), Breath, Ensemble, Vibrato, Brightness, Width |
+| Choir | Vowel (Ooh > Oh > Aah > Eh > Ee), Breath, Ensemble, Vibrato, Brightness, Width. Six singers a note, each coming in a little early or late, sliding into the pitch, with its own wobble and late vibrato; notes open from "mm" into the vowel |
 | Bass | Tone, Envelope (finger-played to synth squelch), Decay, Sub (an octave below), Drive, Glide |
 | Pad | Brightness, Motion (slow drifting of tone and pulse width), Detune, Air (breathy noise), Sweep (the filter opens slowly after each note), Width |
 

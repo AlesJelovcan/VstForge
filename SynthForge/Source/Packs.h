@@ -42,9 +42,9 @@ inline const std::vector<Pack>& packs()
             { "Chamber Strings",   kStrings, { 0.65f, 0.25f, 0.45f, 0.55f, 0.00f, 0.50f }, 0.35f, 0.35f, 0.30f, -0.1f },
             { "Synth Strings",     kStrings, { 0.75f, 0.90f, 0.00f, 0.00f, 0.50f, 1.00f }, 0.45f, 0.50f, 0.45f, -0.8f },
 
-            { "Choir Aahs",        kChoir,   { 0.50f, 0.20f, 0.60f, 0.35f, 0.50f, 0.75f }, 0.45f, 0.50f, 0.50f, -1.3f },
-            { "Choir Oohs",        kChoir,   { 0.00f, 0.15f, 0.60f, 0.30f, 0.35f, 0.75f }, 0.50f, 0.55f, 0.55f, -1.3f },
-            { "Dark Choir",        kChoir,   { 0.20f, 0.30f, 0.75f, 0.25f, 0.20f, 0.80f }, 0.55f, 0.60f, 0.60f,  0.8f },
+            { "Choir Aahs",        kChoir,   { 0.50f, 0.20f, 0.60f, 0.35f, 0.50f, 0.75f }, 0.45f, 0.50f, 0.50f, -1.2f },
+            { "Choir Oohs",        kChoir,   { 0.00f, 0.15f, 0.60f, 0.30f, 0.35f, 0.75f }, 0.50f, 0.55f, 0.55f, -0.7f },
+            { "Dark Choir",        kChoir,   { 0.20f, 0.30f, 0.75f, 0.25f, 0.20f, 0.80f }, 0.55f, 0.60f, 0.60f,  0.6f },
             { "Airy Voices",       kChoir,   { 0.75f, 0.60f, 0.50f, 0.20f, 0.70f, 1.00f }, 0.55f, 0.60f, 0.55f,  1.1f },
         } },
         { "Bass & Pads", {
@@ -61,6 +61,11 @@ inline const std::vector<Pack>& packs()
             { "Slow Sweep",        kPad,     { 0.55f, 0.50f, 0.50f, 0.20f, 0.85f, 0.85f }, 0.50f, 0.60f, 0.50f, -0.1f },
             { "Dark Drone",        kPad,     { 0.15f, 0.60f, 0.60f, 0.10f, 0.50f, 0.70f }, 0.60f, 0.70f, 0.60f,  1.5f },
             { "Airy Pad",          kPad,     { 0.60f, 0.30f, 0.40f, 0.85f, 0.30f, 1.00f }, 0.50f, 0.60f, 0.55f, -0.4f },
+        } },
+        { "Your Samples", {
+            // plays the folder of samples you load (Sampler.h); its level is set when it loads, so no trim
+            { "Your Samples",      kSampler, { 1.00f, 0.50f, 0.00f, 0.00f, 0.00f, 0.70f }, 0.00f, 0.30f, 0.20f,  0.0f },
+            { "Your Samples: Choir", kSampler, { 0.85f, 0.60f, 0.00f, 0.60f, 0.25f, 0.85f }, 0.25f, 0.50f, 0.45f,  0.0f },
         } },
     };
     return p;

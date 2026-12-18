@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <vector>
+#include <memory>
 
 using namespace synth;
 static int failures = 0;
@@ -35,6 +36,29 @@ static Stats run (Engine& e, int samples)
 
 static float db (float x) { return 20.0f * std::log10 (std::max (x, 1.0e-9f)); }
 
+// A stand-in for the user's samples: a sung-like tone (220 Hz + harmonics, slow vibrato) at A3, soft and loud
+static std::shared_ptr<SampleSet> testSamples()
+{
+    std::vector<RawSample> raw;
+    for (int layer = 0; layer < 2; ++layer)
+    {
+        RawSample r;
+        r.name = layer == 0 ? "choir_A3_soft.wav" : "choir A3 loud.wav";
+        r.sampleRate = 44100.0;
+        const float a = layer == 0 ? 0.1f : 0.4f;
+        for (int i = 0; i < 44100 * 2; ++i)
+        {
+            const float t = (float) i / 44100.0f;
+            float x = 0.0f;
+            for (int h = 1; h <= 6; ++h) x += std::sin (kTwoPi * 220.0f * (float) h * t) / (float) h;
+            r.l.push_back (a * x * std::min (1.0f, t / 0.05f));
+        }
+        raw.push_back (std::move (r));
+    }
+    return SampleSet::build (raw, "test");
+}
+static const auto gTestSamples = testSamples();
+
 int main()
 {
     const float sr = 48000.0f;
@@ -44,7 +68,7 @@ int main()
         std::printf ("%s\n", name);
 
         Engine e;
-        e.model = m; e.space = 0.0f; e.release = 0.2f;
+        e.model = m; e.samples = gTestSamples.get(); e.space = 0.0f; e.release = 0.2f;
         e.prepare (sr);
 
         // chord (a bass plays one note at a time: its level is set for that)
@@ -59,7 +83,7 @@ int main()
         // let go during a slow attack (sliding across the on-screen keys): the note must still stop
         {
             Engine a;
-            a.model = m; a.space = 0.0f; a.release = 0.3f; a.attack = 0.6f;   // ~0.9 s fade-in
+            a.model = m; a.samples = gTestSamples.get(); a.space = 0.0f; a.release = 0.3f; a.attack = 0.6f;   // ~0.9 s fade-in
             a.prepare (sr);
             a.noteOn (60, 0.8f);
             run (a, 480);   // 10 ms in
@@ -106,7 +130,7 @@ int main()
 
         // CPU: 8-note chord for 2 s
         Engine c;
-        c.model = m; c.space = 0.3f;
+        c.model = m; c.samples = gTestSamples.get(); c.space = 0.3f;
         c.prepare (sr);
         for (int n : { 36, 48, 55, 60, 64, 67, 71, 76 }) c.noteOn (n, 0.8f);
         const auto t0 = std::chrono::steady_clock::now();
@@ -150,6 +174,51 @@ int main()
         g.noteOff (45);
         pitch ((int) (sr * 2.0f));
         CHECK (g.activeVoices() == 0, "Bass glide: note still sounding after both keys came up");
+    }
+
+    // Your Samples: note names in file names, velocity layers, pitch, loop on / off
+    {
+        std::printf ("Your Samples\n");
+        struct Case { const char* file; int note; };
+        const Case cases[] { { "Aah_C4.wav", 60 }, { "choir F#3 soft.wav", 54 }, { "Bb2.flac", 46 }, { "oo-c-1.wav", 0 },
+                             { "Cab_take1.wav", -1 }, { "aah_60.wav", 60 }, { "Choir_A3_v2.wav", 57 }, { "noname.wav", -1 } };
+        for (const auto& t : cases)
+        {
+            const int got = SampleSet::noteFromName (t.file);
+            CHECK (got == t.note, "Your Samples: \"%s\" read as note %d (should be %d)", t.file, got, t.note);
+        }
+        const auto& set = *gTestSamples;
+        CHECK (set.zones.size() == 2 && set.find (57, 0.1f) == &set.zones[0] && set.find (57, 0.95f) == &set.zones[1],
+               "Your Samples: soft keys should play the quiet layer, hard keys the loud one");
+        Engine s;
+        s.model = kSampler; s.samples = gTestSamples.get(); s.space = 0.0f; s.release = 0.1f;
+        s.knobs[kSampler][1] = 0.6f;   // loop
+        s.prepare (sr);
+        s.noteOn (69, 0.9f);             // A4: the A3 sample an octave up
+        auto run2 = [&] (int samples, float* hz)
+        {
+            std::vector<float> L ((size_t) samples), R ((size_t) samples);
+            for (int pos = 0; pos < samples; pos += 256) s.render (L.data() + pos, R.data() + pos, std::min (256, samples - pos));
+            int cross = 0; double sum = 0;
+            for (int i = 1; i < samples; ++i) { cross += (L[(size_t) i - 1] < 0.0f && L[(size_t) i] >= 0.0f) ? 1 : 0; sum += L[(size_t) i] * L[(size_t) i]; }
+            if (hz) *hz = (float) cross * sr / (float) samples;
+            return std::sqrt (sum / samples);
+        };
+        float hz = 0;
+        run2 ((int) (sr * 0.3f), nullptr);
+        run2 ((int) (sr * 0.5f), &hz);
+        CHECK (std::fabs (hz - 440.0f) < 8.0f, "Your Samples: A4 from an A3 sample plays %.1f Hz", hz);
+        run2 ((int) (sr * 4.0f), nullptr);
+        const double held = run2 ((int) (sr * 0.5f), nullptr);
+        CHECK (held > 0.01, "Your Samples: a held note with Loop on stopped (2 s sample, 5 s in)");
+        s.noteOff (69);
+        run2 ((int) (sr * 2.0f), nullptr);
+        CHECK (s.activeVoices() == 0, "Your Samples: note still sounding after release");
+        s.knobs[kSampler][1] = 0.0f;   // play once
+        s.noteOn (69, 0.9f);
+        run2 ((int) (sr * 3.0f), nullptr);
+        CHECK (s.activeVoices() == 0, "Your Samples: with Loop at 0 the note should end with the sample");
+        std::printf ("  pitch %.1f Hz, looped level %.3f\n", hz, held);
     }
 
     std::printf (failures ? "%d FAILURES\n" : "all good\n", failures);

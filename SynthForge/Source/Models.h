@@ -15,6 +15,7 @@ enum ModelId : int
     kChoir,
     kBass,
     kPad,
+    kSampler,
     kNumModels
 };
 
@@ -39,7 +40,12 @@ inline const ModelInfo kModels[kNumModels] {
                  { 0.35f, 0.25f, 0.4f, 0.3f, 0.2f, 0.0f } },
     { "Pad",     { "Brightness", "Motion", "Detune", "Air", "Sweep", "Width" },
                  { 0.45f, 0.4f, 0.45f, 0.2f, 0.4f, 0.8f } },
+    // your own recordings (Sampler.h): Loop 0 = play once; Start skips into the sample; Ensemble adds two copies
+    { "Your Samples", { "Tone", "Loop", "Start", "Ensemble", "Vibrato", "Width" },
+                 { 1.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.7f } },
 };
+
+struct SampleSet;   // Sampler.h
 
 struct NoteStart
 {
@@ -48,6 +54,7 @@ struct NoteStart
     float sr = 48000.0f;
     uint32_t seed = 1;
     const float* knobs = nullptr;   // kNumKnobs values, 0..1
+    const SampleSet* samples = nullptr;   // the loaded samples (Your Samples), or none
 };
 
 struct BlockCtx

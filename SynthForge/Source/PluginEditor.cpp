@@ -209,6 +209,12 @@ SynthForgeEditor::SynthForgeEditor (SynthForgeProcessor& p)
     keyboard.setColour (juce::MidiKeyboardComponent::textLabelColourId, juce::Colour (0xff4a4740));
     addAndMakeVisible (keyboard);
 
+    samplesButton.setTooltip ("Pick a folder of your own recordings (or one file). A note name in each file name says "
+                              "which key it was recorded at (\"Aah_C4.wav\"); files at the same note are soft and loud "
+                              "layers. The files stay where they are: the project remembers the folder");
+    samplesButton.onClick = [this] { showSamplesMenu(); };
+    addChildComponent (samplesButton);
+
     setResizable (true, true);
     setResizeLimits (860, 560, 1600, 1000);
     setSize (960, 620);
@@ -245,9 +251,44 @@ void SynthForgeEditor::applyModelColour (int model)
     keyboard.repaint();
 }
 
+void SynthForgeEditor::showSamplesMenu()
+{
+    auto choose = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Choose a folder of samples (or one audio file)", juce::File(),
+                                                       "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::canSelectDirectories,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  if (fc.getResult() != juce::File()) proc.loadSamples (fc.getResult());
+                              });
+    };
+    if (! proc.hasSamples()) { choose(); return; }
+    juce::PopupMenu m;
+    m.addItem (1, "Load other samples...");
+    m.addItem (2, "Remove the samples");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&samplesButton), [this, choose] (int id)
+    {
+        if (id == 1) choose();
+        else if (id == 2) proc.clearSamples();
+    });
+}
+
 void SynthForgeEditor::timerCallback()
 {
     const int model = proc.getModel();
+    samplesButton.setVisible (model == synth::kSampler);
+    if (model == synth::kSampler)
+    {
+        const auto t = proc.getSamplesText();
+        if (t != shownSamples)
+        {
+            shownSamples = t;
+            samplesButton.setButtonText (proc.hasSamples() ? "Samples..." : "Load samples...");
+            repaint (samplesTextArea);
+        }
+    }
     if (model != shownModel)
     {
         shownModel = model;
@@ -338,6 +379,13 @@ void SynthForgeEditor::paint (juce::Graphics& g)
                      + juce::String (synth::packs()[(size_t) ref.pack].name).toUpperCase() + " PACK";
     lcdText (g, where, inner, juce::Justification::centredLeft, Colours::dimText);
     lcdText (g, modWheelText (model), inner, juce::Justification::centredRight, Colours::dimText);
+
+    if (model == synth::kSampler)   // which samples play, on the instrument plate's title row
+    {
+        g.setFont (font (11.5f, true));
+        hw::engraved (g, shownSamples, samplesTextArea.toFloat(), juce::Justification::centredRight,
+                      proc.hasSamples() ? Colours::text : Colours::dimText);
+    }
 }
 
 void SynthForgeEditor::resized()
@@ -367,6 +415,12 @@ void SynthForgeEditor::resized()
     r.removeFromTop (10);
 
     modelPlate = r.removeFromTop ((r.getHeight() - 10) * 11 / 20);
+    {
+        auto title = modelPlate.reduced (16, 8).removeFromTop (kTitleH - 4);
+        samplesButton.setBounds (title.removeFromRight (130).withSizeKeepingCentre (130, 22));
+        title.removeFromRight (10);
+        samplesTextArea = title.withTrimmedLeft (170);
+    }
     r.removeFromTop (10);
     sharedPlate = r;
 
