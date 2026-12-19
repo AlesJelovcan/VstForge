@@ -1187,6 +1187,9 @@ public:
     void triggerPad (int p, float velocity)
     {
         const auto& prm = pads[(size_t) p];
+        // "Play harder": the whole kit and each bus (kick, snare...) hit harder or softer, which picks harder or softer
+        // recorded takes too, not just a louder copy
+        velocity = std::clamp (velocity * (1.0f + harder + busHarder[(size_t) std::clamp (prm.bus, 0, kNumBuses - 1)]), 0.02f, 1.0f);
         const int plate = realCymbals ? plateOf (p) : 0;
         if (prm.choke > 0)
             for (int o = 0; o < kNumPads; ++o)
@@ -1254,7 +1257,9 @@ public:
         }
     }
     float strokeVariation = 1.0f;   // 0 = every cymbal stroke the same (tests, renders)
-    bool realCymbals = true;        // false = the old behaviour (A/B renders): every hit its own full tail
+    bool realCymbals = true;
+    float harder = 0.0f;                          // -0.5 .. 0.5: every hit softer / harder
+    std::array<float, kNumBuses> busHarder {};    // the same per bus        // false = the old behaviour (A/B renders): every hit its own full tail
     const Voice& voiceAt (int pad, int v) const { return voices[(size_t) pad][(size_t) v]; }   // tests
 
     // Separate outputs: each bus and the room can go to its own pair instead of the main L/R (nullptr = main).

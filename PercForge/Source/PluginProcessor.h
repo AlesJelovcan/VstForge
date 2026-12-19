@@ -337,6 +337,8 @@ private:
     std::atomic<float>* spaceLevelRaw = nullptr;
     std::atomic<float>* masterRaw = nullptr;
     std::atomic<float>* glueRaw = nullptr;
+    std::atomic<float>* harderRaw = nullptr;
+    std::array<std::atomic<float>*, perc::kNumBuses> busHarderRaw {};
     std::atomic<float>* busRaw[perc::kNumBuses][kNumBusSpecs] {};
     std::array<std::atomic<float>, perc::kNumPads> pendingAudition {};
     std::atomic<int> learnPad { -1 };

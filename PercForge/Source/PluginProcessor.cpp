@@ -116,6 +116,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout PercForgeProcessor::createLa
         global (trigId (l, "Dyn").toRawUTF8(), (n + "Dynamics").toRawUTF8(), 0.0f, 1.0f, 1.0f, "", 2);
     }
 
+    // Play harder (appended; 0 = as played): the whole kit, then each bus. Automate it for a crescendo.
+    global ("harder", "Play Harder", -50.0f, 50.0f, 0.0f, "%", 2);
+    for (int b = 0; b < perc::kNumBuses; ++b)
+        global (busParamId (b, "harder").toRawUTF8(), (String (perc::busName (b)) + " Harder").toRawUTF8(), -50.0f, 50.0f, 0.0f, "%", 2);
+
     return { params.begin(), params.end() };
 }
 
@@ -146,6 +151,9 @@ PercForgeProcessor::PercForgeProcessor()
     spaceLevelRaw = apvts.getRawParameterValue ("spaceLevel");
     masterRaw     = apvts.getRawParameterValue ("master");
     glueRaw       = apvts.getRawParameterValue ("glue");
+    harderRaw     = apvts.getRawParameterValue ("harder");
+    for (int b = 0; b < perc::kNumBuses; ++b)
+        busHarderRaw[(size_t) b] = apvts.getRawParameterValue (busParamId (b, "harder"));
     micRaw[0] = apvts.getRawParameterValue ("micClose");
     micRaw[1] = apvts.getRawParameterValue ("micOH");
     micRaw[2] = apvts.getRawParameterValue ("micRoom");
@@ -457,6 +465,9 @@ void PercForgeProcessor::syncParams()
     engine.spaceDark  = spaceDarkRaw->load();
     engine.spaceLevel = spaceLevelRaw->load();
     engine.glue       = glueRaw->load();
+    engine.harder     = harderRaw->load() * 0.01f;
+    for (int b = 0; b < perc::kNumBuses; ++b)
+        engine.busHarder[(size_t) b] = busHarderRaw[(size_t) b]->load() * 0.01f;
     for (int m = 0; m < 3; ++m)   // -40 = off
         engine.micLevelDb[m] = micRaw[m]->load() <= -39.9f ? -200.0f : micRaw[m]->load();
     for (int b = 0; b < perc::kNumBuses; ++b)
@@ -1697,6 +1708,7 @@ void PercForgeProcessor::resetBus (int bus)
     juce::String v;
     for (const auto& bs : kBusSpecs)
         v << busParamId (bus, bs.id) << "=* ";
+    v << busParamId (bus, "harder") << "=*";
     applyValues (v);
 }
 

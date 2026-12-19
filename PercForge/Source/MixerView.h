@@ -58,6 +58,30 @@ public:
             addAndMakeVisible (pb);
         }
         updatePluginButtons();
+        // how hard each bus, and the whole kit, is played (harder / softer takes, not just louder)
+        auto setupHarder = [this] (Cell& c, const juce::String& id, const juce::String& name, juce::Colour col, const juce::String& tip)
+        {
+            c.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            c.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 14);
+            c.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+            c.slider.setColour (juce::Slider::rotarySliderFillColourId, col);
+            c.slider.setTextValueSuffix (" %");
+            c.slider.setNumDecimalPlacesToDisplay (0);
+            c.slider.setTooltip (tip);
+            c.label.setText (name, juce::dontSendNotification);
+            c.label.setJustificationType (juce::Justification::centred);
+            c.label.setFont (juce::FontOptions (10.5f));
+            c.label.setColour (juce::Label::textColourId, Colours::dimText);
+            addAndMakeVisible (c.slider);
+            addAndMakeVisible (c.label);
+            c.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, id, c.slider);
+            proc.resetOnDoubleClick (c.slider, id);
+        };
+        for (int b = 0; b < perc::kNumBuses; ++b)
+            setupHarder (harderCells[(size_t) b], PercForgeProcessor::busParamId (b, "harder"), "Harder", busColour (b),
+                         juce::String ("Every hit on the ") + perc::busName (b) + " bus harder (+) or softer (-): harder takes, not just louder");
+        setupHarder (harderAll, "harder", "Play harder", Colours::text,
+                     "The whole kit harder (+) or softer (-). Automate it in your DAW for a crescendo");
         // separate outputs: each bus, and the room, can go to its own output (to mix the drums in the host)
         for (int k = 0; k < perc::Engine::kNumOuts; ++k)
         {
@@ -154,6 +178,12 @@ public:
         {
             auto row = area.removeFromTop (26);
             presetButton.setBounds (row.removeFromLeft (170).reduced (0, 2));
+            row.removeFromLeft (16);
+            auto hb = row.removeFromLeft (220);
+            harderAll.label.setBounds (hb.removeFromLeft (70));
+            harderAll.slider.setSliderStyle (juce::Slider::LinearHorizontal);
+            harderAll.slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 18);
+            harderAll.slider.setBounds (hb);
             outButtons[(size_t) perc::kNumBuses].setBounds (row.removeFromRight (190).reduced (0, 2));   // the room
         }
         area.removeFromTop (4);
@@ -189,8 +219,14 @@ public:
             // compressor: Threshold, Ratio, Makeup / Attack, Release
             place (4, 0, compY + 16, third, h);         place (5, third, compY + 16, third, h);   place (8, 2 * third, compY + 16, third, h);
             place (6, 0, compY + 16 + step, half, h);   place (7, half, compY + 16 + step, half, h);
-            // out: Room, Pan, then the level fader down to the meter
-            place (11, 0, outY + 16, half, h);          place (10, half, outY + 16, half, h);
+            // out: Room, Pan, Harder, then the level fader down to the meter
+            place (11, 0, outY + 16, third, h);         place (10, third, outY + 16, third, h);
+            {
+                auto& c = harderCells[(size_t) b];
+                auto cell = juce::Rectangle<int> (inner.getX() + 2 * third, outY + 16, third, h);
+                c.label.setBounds (cell.removeFromTop (12));
+                c.slider.setBounds (cell);
+            }
             const int faderTop = outY + 16 + step;
             place (9, inner.getWidth() / 4, faderTop, inner.getWidth() / 2, juce::jmax (60, bottom - 8 - faderTop));
         }
@@ -329,6 +365,8 @@ private:
     std::array<std::array<Cell, PercForgeProcessor::kNumBusSpecs>, perc::kNumBuses> cells;
     std::array<juce::TextButton, perc::kNumBuses> plugButtons;
     std::array<juce::TextButton, perc::Engine::kNumOuts> outButtons;
+    std::array<Cell, perc::kNumBuses> harderCells;   // "Harder" per bus
+    Cell harderAll;                                  // "Play harder": the whole kit
     juce::Array<juce::File> found;   // the plugin list of the open menu
     std::unique_ptr<juce::FileChooser> chooser;
     std::array<juce::Rectangle<int>, perc::kNumBuses> columns;
