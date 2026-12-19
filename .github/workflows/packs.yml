@@ -25,7 +25,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
           python -m pip install numpy
-      - name: Sample libraries (blobless clones: only the files used are downloaded)
+      - name: 'Sample libraries (blobless clones, only the files used are downloaded)'
         run: |
           mkdir -p src
           for r in karoryfer.big-rusty-drums karoryfer.frankensnare karoryfer.unruly-drums virtuosity_drums SMDrums; do
