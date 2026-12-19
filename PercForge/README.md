@@ -182,6 +182,11 @@ drum and bass; and **Odd time**: waltz, rock and jazz waltz and a metal waltz in
 - **Time signatures:** each style has its own (shown in its name). Fills, count-ins and variation follow its beats
   (7/8 clicks 1, 2, 3 on its 2+2+3 groups). A song may change meter from section to section; the dragged MIDI file
   carries the time signature changes, so the DAW's bars line up.
+- **Edit steps:** opens the style's pattern as a grid, one row per drum. Click a step to add or remove a hit, drag to
+  paint, right-click (or the mouse wheel) for softer / harder; **+ Drum** adds a row, the length box makes it 1, 2 or 4
+  bars. You hear it while you edit, with the variation, fills and part on top. **Save as my style** keeps it under
+  **Your styles** at the bottom of the Style list (saved on this computer, for every project); open one of yours again
+  to change or **Delete** it. **Done** without saving goes back to the style you started from.
 - **Cymbal:** what plays the time (hi-hat, open hat, ride, bell, crash, china; or the style's own).
 - **Variation:** 0 = the plain pattern; more = extra kicks, ghost notes, open hats, hat rolls, jazz comping.
   **Same groove:** how long one roll of that dice lasts: for 2 / 4 / 8 bars or the whole groove the bars repeat (a groove

@@ -893,6 +893,34 @@ static void testBeatGen()
         for (const auto& h : generateSong (song)) songInside = songInside && h.beat < 28.0;
         check (songInside, "time signatures: the song's hits stay inside it");
     }
+    // your own styles (step editor): saved as text, numbered apart from the built-in ones, deleting keeps the numbers
+    {
+        using namespace beatgen;
+        auto find = [&st] (const char* name) { for (int i = 0; i < (int) st.size(); ++i) if (std::string (st[(size_t) i].name) == name) return i; return -1; };
+        const auto lines = linesOf (0);   // Rock
+        check (! lines.empty() && lines.front().second.size() % (size_t) st[0].steps == 0, "own styles: a style's lines as whole bars", (double) lines.size());
+        userStyles().clear();
+        userStyles().push_back (makeUserStyle ("Mine", 0, { { kKick, "x.x" }, { kSnare, "....X.......X..." } }));
+        userStyles().push_back (makeUserStyle ("Mine 7", find ("7/8 (2 + 2 + 3)"), { { kKick, "x...x...x....." } }));
+        check (styleOf (kUserStyleBase).steps == 16 && std::strlen (styleOf (kUserStyleBase).lines[0].steps) == 16
+               && styleOf (kUserStyleBase + 1).num == 7, "own styles: keep the base style's steps and time signature");
+        Settings s; s.style = kUserStyleBase; s.bars = 1; s.variation = 0.0f; s.crashStart = false; s.fillEvery = 0;
+        int kicks = 0;
+        for (const auto& h : generate (s)) kicks += h.note == kKick;
+        check (kicks == 2, "own styles: the generator plays your pattern", kicks);
+        const auto text = userStylesToText();
+        userStyles()[0] = nullptr;   // deleted
+        const auto text2 = userStylesToText();
+        userStylesFromText (text2);
+        check (userStyles().size() == 2 && userStyles()[0] == nullptr && std::string (styleOf (kUserStyleBase + 1).name) == "Mine 7",
+               "own styles: deleting one keeps the others' numbers");
+        userStylesFromText (text);
+        check (userStyles().size() == 2 && userStylesToText() == text, "own styles: saved as text, read back the same");
+        const auto song = songFromText (songToText ({ s }));
+        check (song.size() == 1 && song[0].style == kUserStyleBase, "own styles: a song keeps your style");
+        userStyles().clear();
+        check (styleOf (kUserStyleBase).name == st[0].name, "own styles: a missing one falls back to the first style");
+    }
     check (inside, "beat generator: every style, hits inside the groove", (double) st.size());
     check (sameSeed, "beat generator: same seed, same groove");
     check (varies, "beat generator: a new seed varies every style");

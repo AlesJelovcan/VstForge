@@ -16,7 +16,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -292,6 +294,130 @@ inline std::string familyOf (const Style& st)
     return g.substr (0, g.find (':'));
 }
 
+// ---- your own styles (the step editor): kept beside the built-in ones under numbers from kUserStyleBase, so
+// appending built-in styles never moves them. Each is based on a built-in style (its steps, time signature, feel) with
+// its own lines. UI thread only (the audio thread only plays rendered sequences).
+constexpr int kUserStyleBase = 1000;
+constexpr int kEditStyle = kUserStyleBase - 1;   // the style being edited, before it is saved
+struct UserStyle
+{
+    std::string name;
+    int base = 0;                                     // the built-in style it started from
+    std::vector<std::pair<int, std::string>> lines;   // note (kCym = the cymbal) -> steps
+    Style style {};                                   // points into the strings above: never copy a UserStyle
+    UserStyle() = default;
+    UserStyle (const UserStyle&) = delete;
+};
+// a deleted style leaves an empty place, so the numbers of the others (in saved songs) stay
+inline std::vector<std::unique_ptr<UserStyle>>& userStyles() { static std::vector<std::unique_ptr<UserStyle>> u; return u; }
+inline std::unique_ptr<UserStyle>& editedStyle() { static std::unique_ptr<UserStyle> e; return e; }
+
+inline std::unique_ptr<UserStyle> makeUserStyle (std::string name, int base, std::vector<std::pair<int, std::string>> lines)
+{
+    auto u = std::make_unique<UserStyle>();
+    u->name = std::move (name);
+    u->base = std::clamp (base, 0, (int) styles().size() - 1);
+    const Style& b = styles()[(size_t) u->base];
+    for (auto& [note, steps] : lines)
+    {
+        // whole bars only: pad with rests (a line shorter than a bar would repeat, which the editor does not show)
+        const size_t bars = std::max<size_t> (1, (steps.size() + (size_t) b.steps - 1) / (size_t) b.steps);
+        steps.resize (bars * (size_t) b.steps, '.');
+        for (auto& c : steps) if (c != 'X' && c != 'x' && c != 'o' && c != 'g') c = '.';
+    }
+    u->lines = std::move (lines);
+    u->style = b;
+    u->style.name = u->name.c_str();
+    u->style.group = "Your styles";
+    u->style.lines.clear();
+    for (const auto& [note, steps] : u->lines) u->style.lines.push_back ({ note, steps.c_str() });
+    return u;
+}
+
+inline bool isUserStyle (int id) { return id == kEditStyle || id >= kUserStyleBase; }
+// a style by its number: built-in, your own, or the one being edited (a missing one falls back to the first)
+inline const Style& styleOf (int id)
+{
+    if (id == kEditStyle && editedStyle() != nullptr) return editedStyle()->style;
+    if (id >= kUserStyleBase && id - kUserStyleBase < (int) userStyles().size() && userStyles()[(size_t) (id - kUserStyleBase)] != nullptr)
+        return userStyles()[(size_t) (id - kUserStyleBase)]->style;
+    if (isUserStyle (id)) return styles()[0];
+    return styles()[(size_t) std::clamp (id, 0, (int) styles().size() - 1)];
+}
+// the built-in style a style number stands on (for tempo, family...)
+inline int baseStyleOf (int id)
+{
+    if (id == kEditStyle && editedStyle() != nullptr) return editedStyle()->base;
+    if (id >= kUserStyleBase && id - kUserStyleBase < (int) userStyles().size() && userStyles()[(size_t) (id - kUserStyleBase)] != nullptr)
+        return userStyles()[(size_t) (id - kUserStyleBase)]->base;
+    if (isUserStyle (id)) return 0;
+    return std::clamp (id, 0, (int) styles().size() - 1);
+}
+
+// the editable lines of any style: one per drum, each as long as the style's longest line (whole bars)
+inline std::vector<std::pair<int, std::string>> linesOf (int id)
+{
+    const Style& st = styleOf (id);
+    size_t len = (size_t) st.steps;
+    for (const auto& ln : st.lines) len = std::max (len, std::strlen (ln.steps));
+    len = (len + (size_t) st.steps - 1) / (size_t) st.steps * (size_t) st.steps;
+    std::vector<std::pair<int, std::string>> out;
+    for (const auto& ln : st.lines)
+    {
+        const std::string src (ln.steps);
+        if (src.empty()) continue;
+        std::string full (len, '.');
+        for (size_t i = 0; i < len; ++i) full[i] = src.size() < (size_t) st.steps ? src[i % src.size()] : (i < src.size() ? src[i] : src[i % src.size()]);
+        auto same = std::find_if (out.begin(), out.end(), [&] (const auto& o) { return o.first == ln.note; });
+        if (same == out.end()) out.push_back ({ ln.note, full });
+        else for (size_t i = 0; i < len; ++i) if (full[i] != '.') same->second[i] = full[i];   // two lines on one drum: merged
+    }
+    return out;
+}
+
+// saved as text (a user setting): one style per line, "name<TAB>base<TAB>note=steps note=steps ..."
+inline std::string userStylesToText()
+{
+    std::string t;
+    for (const auto& u : userStyles())
+    {
+        if (u == nullptr) { t += "\n"; continue; }
+        std::string name = u->name;
+        for (auto& c : name) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        t += name + "\t" + std::to_string (u->base) + "\t";
+        for (const auto& [note, steps] : u->lines) t += std::to_string (note) + "=" + steps + " ";
+        t += "\n";
+    }
+    return t;
+}
+inline void userStylesFromText (const std::string& t)
+{
+    userStyles().clear();
+    size_t pos = 0;
+    while (pos < t.size())
+    {
+        size_t end = t.find ('\n', pos);
+        if (end == std::string::npos) end = t.size();
+        const std::string line = t.substr (pos, end - pos);
+        pos = end + 1;
+        const size_t a = line.find ('\t'), b = a == std::string::npos ? a : line.find ('\t', a + 1);
+        if (b == std::string::npos) { userStyles().push_back (nullptr); continue; }
+        std::vector<std::pair<int, std::string>> lines;
+        size_t p = b + 1;
+        while (p < line.size())
+        {
+            size_t q = line.find (' ', p);
+            if (q == std::string::npos) q = line.size();
+            const std::string item = line.substr (p, q - p);
+            const size_t eq = item.find ('=');
+            if (eq != std::string::npos && eq > 0) lines.push_back ({ std::atoi (item.substr (0, eq).c_str()), item.substr (eq + 1) });
+            p = q + 1;
+        }
+        userStyles().push_back (makeUserStyle (line.substr (0, a), std::atoi (line.substr (a + 1, b - a - 1).c_str()), lines));
+    }
+    while (! userStyles().empty() && userStyles().back() == nullptr) userStyles().pop_back();
+}
+
 // the cymbal choice in the settings (0 = the style's own)
 inline const char* cymbalName (int c)
 {
@@ -368,15 +494,13 @@ inline int pickFill (Rng& r, int n, int& last)
 // a groove's length in quarter notes
 inline double lengthBeats (const Settings& s)
 {
-    const auto& all = styles();
-    return barQuarters (all[(size_t) std::clamp (s.style, 0, (int) all.size() - 1)]) * std::clamp (s.bars, 1, 256);
+    return barQuarters (styleOf (s.style)) * std::clamp (s.bars, 1, 256);
 }
 
 // The groove: hits sorted by time, all inside 0 .. lengthBeats
 inline std::vector<Hit> generate (const Settings& set)
 {
-    const auto& all = styles();
-    const Style& st = all[(size_t) std::clamp (set.style, 0, (int) all.size() - 1)];
+    const Style& st = styleOf (set.style);
     const int steps = st.steps;
     const double barLen = barQuarters (st);             // quarter notes in a bar
     const double stepBeats = barLen / steps;
@@ -685,7 +809,7 @@ inline std::vector<double> barStarts (const std::vector<Settings>& sections)
     std::vector<double> b { 0.0 };
     for (const auto& sec : sections)
     {
-        const double len = barQuarters (styles()[(size_t) std::clamp (sec.style, 0, (int) styles().size() - 1)]);
+        const double len = barQuarters (styleOf (sec.style));
         for (int i = 0; i < std::clamp (sec.bars, 1, 256); ++i) b.push_back (b.back() + len);
     }
     return b;
@@ -696,7 +820,7 @@ inline std::vector<Meter> meters (const std::vector<Settings>& sections)
     double at = 0.0;
     for (const auto& sec : sections)
     {
-        const auto& st = styles()[(size_t) std::clamp (sec.style, 0, (int) styles().size() - 1)];
+        const auto& st = styleOf (sec.style);
         if (m.empty() || m.back().num != st.num || m.back().den != st.den) m.push_back ({ at, st.num, st.den });
         at += lengthBeats (sec);
     }
@@ -741,7 +865,7 @@ inline std::vector<Settings> songFromText (const std::string& t)
                          &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed, &x.diceEvery, &x.varyEvery, &x.fillFeel,
                          &x.part) >= 9)
         {
-            x.style = std::clamp (x.style, 0, (int) styles().size() - 1);
+            if (! isUserStyle (x.style)) x.style = std::clamp (x.style, 0, (int) styles().size() - 1);
             x.bars = std::clamp (x.bars, 1, 256);
             x.crashStart = crash != 0;
             x.seed = seed;
@@ -756,7 +880,7 @@ inline std::vector<Settings> songFromText (const std::string& t)
 // a file name for the groove: "PercForge Rock 8ths 4 bars 17"
 inline std::string describe (const Settings& s)
 {
-    const auto& st = styles()[(size_t) std::clamp (s.style, 0, (int) styles().size() - 1)];
+    const auto& st = styleOf (s.style);
     const bool meterInName = std::string (st.name).find ('/') != std::string::npos;
     return std::string (st.name) + (st.num != 4 || st.den != 4 ? (meterInName ? "" : " " + meterName (st)) : std::string())
          + (s.part != kGroove ? std::string (" ") + (s.part == kOutro ? "Outro" : partName (s.part)) : std::string()) + " " + std::to_string (s.bars) + (s.bars == 1 ? " bar " : " bars ") + std::to_string (s.seed);

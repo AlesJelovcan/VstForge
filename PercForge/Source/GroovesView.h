@@ -7,6 +7,7 @@
 #include "HardwareLook.h"
 #include "BeatGen.h"
 #include "TriggerView.h"
+#include "StepEditor.h"
 
 // Reads a MIDI file: every track's note-ons in seconds, the length rounded up to whole bars
 inline std::shared_ptr<perc::GrooveSeq> loadGroove (const juce::File& f)
@@ -310,6 +311,7 @@ public:
         list.setBounds (r);
         genRect = r.withHeight (kGenHeight);
         layoutGenerator (genRect.reduced (8));
+        stepEditor.setBounds (rollRect);
         showMode();
     }
 
@@ -319,6 +321,7 @@ public:
         for (int i = 0; i < (int) song.size(); ++i)
             if (sectionRect (i).contains (e.position))
             {
+                if (editing) closeEditor (false);
                 const bool wasOn = songOn.getToggleState();
                 songSel = i;
                 gen = song[(size_t) i];
@@ -393,16 +396,10 @@ private:
         filesTab.onClick = [this] { if (filesTab.getToggleState()) setMode (false); };
         genTab.onClick   = [this] { if (genTab.getToggleState()) setMode (true); };
 
-        // styles, grouped (styles added later sit under their group; the item id stays the style number)
+        // your own styles (the step editor) are a user setting, like the last generator settings
+        beatgen::userStylesFromText (settings->getValue ("userStyles").toStdString());
         const auto& st = beatgen::styles();
-        juce::StringArray groups;
-        for (const auto& x : st) groups.addIfNotAlreadyThere (x.group);
-        for (const auto& group : groups)
-        {
-            styleBox.addSectionHeading (group);
-            for (int i = 0; i < (int) st.size(); ++i)
-                if (group == st[(size_t) i].group) styleBox.addItem (st[(size_t) i].name, i + 1);
-        }
+        fillStyleBox();
         for (int b : kBarChoices) barsBox.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), b);
         setupCombo (fillBox, { "No fills", "Fill every bar", "Fill every 2 bars", "Fill every 4 bars", "Fill every 8 bars" });
         setupCombo (fillLenBox, { "1 beat", "2 beats", "Whole bar" });
@@ -510,12 +507,13 @@ private:
         for (auto* b : { &newButton, &surpriseButton }) b->getProperties().set ("noLed", true);
 
         // the last settings (a user setting, like the MIDI folder)
-        gen.style = juce::jlimit (0, (int) st.size() - 1, settings->getIntValue ("genStyle", 0));
+        gen.style = settings->getIntValue ("genStyle", 0);
+        if (gen.style == beatgen::kEditStyle || (! beatgen::isUserStyle (gen.style) && gen.style >= (int) st.size())) gen.style = 0;
         gen.bars = settings->getIntValue ("genBars", 4);
         gen.fillEvery = settings->getIntValue ("genFillEvery", 4);
         gen.fillLength = settings->getIntValue ("genFillLength", 1);
         gen.variation = (float) settings->getDoubleValue ("genVariation", 0.3);
-        gen.swing = (float) settings->getDoubleValue ("genSwing", st[(size_t) gen.style].swing);
+        gen.swing = (float) settings->getDoubleValue ("genSwing", beatgen::styleOf (gen.style).swing);
         gen.cymbal = settings->getIntValue ("genCymbal", 0);
         gen.crashStart = settings->getBoolValue ("genCrash", true);
         gen.seed = (uint32_t) settings->getIntValue ("genSeed", 1);
@@ -531,7 +529,8 @@ private:
         styleBox.onChange = [this]
         {
             // a new style brings its own swing
-            gen.swing = beatgen::styles()[(size_t) juce::jmax (0, styleBox.getSelectedId() - 1)].swing;
+            gen.swing = beatgen::styleOf (juce::jmax (0, styleBox.getSelectedId() - 1)).swing;
+            if (editing) hideEditor();   // a new style chosen: the edit is dropped
             swing.setValue (gen.swing * 100.0, juce::dontSendNotification);
             readGenSettings();
             regenerate (true);
@@ -550,6 +549,42 @@ private:
         surpriseButton.onClick = [this] { surprise(); };
 
         for (juce::Component* c : genControls()) addChildComponent (c);
+        addChildComponent (stepEditor);
+        editSteps.getProperties().set ("noLed", true);
+        editSteps.setTooltip ("Edit the style's pattern step by step, and save it as your own style");
+        editSteps.onClick = [this] { if (editing) closeEditor (false); else openEditor(); };
+        stepEditor.onChange = [this] (const StepEditor::Lines& lines)
+        {
+            beatgen::editedStyle() = beatgen::makeUserStyle (stepEditor.styleName().toStdString(), stepEditor.baseStyle(), lines);
+            gen.style = beatgen::kEditStyle;
+            regenerate (true);
+        };
+        stepEditor.onSave = [this] (const juce::String& name, const StepEditor::Lines& lines)
+        {
+            auto& u = beatgen::userStyles();
+            auto made = beatgen::makeUserStyle (name.toStdString(), stepEditor.baseStyle(), lines);
+            // saving your own style under its own name changes it; any other name makes a new one
+            int idx = editOrigin - beatgen::kUserStyleBase;
+            if (! (editOrigin >= beatgen::kUserStyleBase && idx < (int) u.size() && u[(size_t) idx] != nullptr && u[(size_t) idx]->name == made->name))
+            {
+                idx = (int) u.size();
+                u.push_back (nullptr);
+            }
+            u[(size_t) idx] = std::move (made);
+            saveUserStyles();
+            editOrigin = beatgen::kUserStyleBase + idx;
+            closeEditor (true);
+        };
+        stepEditor.onDelete = [this]
+        {
+            auto& u = beatgen::userStyles();
+            const int idx = editOrigin - beatgen::kUserStyleBase;
+            if (idx >= 0 && idx < (int) u.size()) u[(size_t) idx] = nullptr;   // an empty place: the others keep their numbers
+            saveUserStyles();
+            editOrigin = stepEditor.baseStyle();
+            closeEditor (true);
+        };
+        stepEditor.onDone = [this] { closeEditor (false); };
         const bool startGen = settings->getBoolValue ("genMode", files.isEmpty());
         (startGen ? genTab : filesTab).setToggleState (true, juce::dontSendNotification);
         genMode = startGen;
@@ -573,7 +608,7 @@ private:
 
     std::vector<juce::Component*> genControls()
     {
-        return { &styleBox, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton,
+        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton,
                  &ownTempo, &tempo, &eachLoop, &songOn, &addSection, &removeSection, &moveLeft, &moveRight, &clearSong };
     }
 
@@ -608,6 +643,8 @@ private:
         surpriseButton.setBounds (row3.removeFromLeft (120).reduced (0, 1));
         row3.removeFromLeft (12);
         eachLoop.setBounds (row3.removeFromLeft (220).reduced (0, 1));
+        row3.removeFromLeft (12);
+        editSteps.setBounds (row3.removeFromLeft (110).reduced (0, 1));
         r.removeFromTop (10);
         auto row4 = r.removeFromTop (26);
         songOn.setBounds (row4.removeFromLeft (120));
@@ -642,6 +679,7 @@ private:
     void showMode()
     {
         for (auto* c : genControls()) c->setVisible (genMode);
+        stepEditor.setVisible (genMode && editing);
         for (juce::Component* c : std::initializer_list<juce::Component*> { &list, &filter, &openButton, &revealButton, &autoPlay })
             c->setVisible (! genMode);
         dragHandle.repaint();
@@ -649,7 +687,7 @@ private:
 
     void showGenSettings()
     {
-        styleBox.setSelectedId (gen.style + 1, juce::dontSendNotification);
+        styleBox.setSelectedId ((gen.style == beatgen::kEditStyle ? editOrigin : gen.style) + 1, juce::dontSendNotification);
         int bars = kBarChoices[0];
         for (int b : kBarChoices) if (b <= gen.bars) bars = b;
         barsBox.setSelectedId (bars, juce::dontSendNotification);
@@ -677,7 +715,7 @@ private:
     void readGenSettings()
     {
         const int fe[] { 0, 1, 2, 4, 8 };
-        gen.style = juce::jmax (0, styleBox.getSelectedId() - 1);
+        if (! editing) gen.style = juce::jmax (0, styleBox.getSelectedId() - 1);   // while editing it is the edited pattern
         gen.bars = juce::jmax (1, barsBox.getSelectedId());
         gen.fillEvery = fe[juce::jlimit (0, 4, fillBox.getSelectedId() - 1)];
         gen.fillLength = juce::jlimit (0, 2, fillLenBox.getSelectedId() - 1);
@@ -697,8 +735,9 @@ private:
         auto& r = juce::Random::getSystemRandom();
         const auto& st = beatgen::styles();
         juce::Array<int> family;
+        const auto fam = beatgen::familyOf (st[(size_t) beatgen::baseStyleOf (s.style)]);   // your own style: its base's family
         for (int i = 0; i < (int) st.size(); ++i)
-            if (beatgen::familyOf (st[(size_t) i]) == beatgen::familyOf (st[(size_t) s.style]) && (i != s.style || ! keepLength)) family.add (i);
+            if (beatgen::familyOf (st[(size_t) i]) == fam && (i != s.style || ! keepLength)) family.add (i);
         if (! family.isEmpty()) s.style = family[r.nextInt (family.size())];
         if (! keepLength)
         {
@@ -709,7 +748,7 @@ private:
             s.fillLength = r.nextInt (3);
         }
         s.variation = 0.1f + 0.7f * r.nextFloat();
-        s.swing = st[(size_t) s.style].swing;
+        s.swing = beatgen::styleOf (s.style).swing;
         if (! keepLength)
         {
             const int dicePick[] { 2, 4, 4, 8, 0 };
@@ -724,7 +763,7 @@ private:
     // "Surprise me" picks a tempo too: around the new style's usual one (this switches on "Own tempo")
     static double surprisedTempo (const beatgen::Settings& s)
     {
-        const double usual = beatgen::styles()[(size_t) s.style].bpm;
+        const double usual = beatgen::styleOf (s.style).bpm;
         return std::round (juce::jlimit (40.0, 320.0, usual * (0.85 + 0.3 * juce::Random::getSystemRandom().nextDouble())));
     }
 
@@ -822,7 +861,7 @@ private:
             song[(size_t) songSel] = gen;
         saveGenSettings();
 
-        const auto& style = beatgen::styles()[(size_t) (playingSong() ? song[0].style : gen.style)];
+        const auto& style = beatgen::styleOf (playingSong() ? song[0].style : gen.style);
         genHostBpm = proc.hostBpm.load();
         genBpm = ownTempo.getToggleState() ? tempo.getValue() : genHostBpm > 0.0 ? genHostBpm : (double) style.bpm;
         const auto hits = playingSong() ? beatgen::generateSong (song) : beatgen::generate (gen);
@@ -884,13 +923,13 @@ private:
             {
                 markers.push_back ({ at * fileBpm / genBpm, juce::String ((int) i + 1) + ". "
                                        + (song[i].part != beatgen::kGroove ? juce::String (beatgen::partName (song[i].part)) + ": " : juce::String())
-                                       + beatgen::styles()[(size_t) song[i].style].name });
+                                       + beatgen::styleOf (song[i].style).name });
                 at += beatgen::lengthBeats (song[i]);
             }
         }
         auto sigs = beatgen::meters (isSong ? song : std::vector<beatgen::Settings> { gen });
         for (auto& m : sigs) m.beat *= fileBpm / genBpm;
-        writeMidi (fileHits, fileBpm, genFile, isSong ? "PercForge song" : beatgen::styles()[(size_t) gen.style].name, markers, sigs);
+        writeMidi (fileHits, fileBpm, genFile, isSong ? "PercForge song" : beatgen::styleOf (gen.style).name, markers, sigs);
     }
 
     // "Each loop": the next pass waits in the player and starts exactly at the loop point
@@ -1016,7 +1055,7 @@ private:
             g.setColour (sel ? Colours::text : Colours::outline);
             g.drawRoundedRectangle (r, 4.0f, sel ? 2.0f : 1.0f);
             g.setColour (Colours::text.withAlpha (playingSong() ? 1.0f : 0.6f));
-            g.drawFittedText (juce::String (i + 1) + ". " + beatgen::styles()[(size_t) sec.style].name + "\n"
+            g.drawFittedText (juce::String (i + 1) + ". " + beatgen::styleOf (sec.style).name + "\n"
                                   + (sec.part != beatgen::kGroove ? juce::String (beatgen::partName (sec.part)) + ", " : juce::String())
                                   + juce::String (sec.bars) + (sec.bars == 1 ? " bar" : " bars"),
                               r.reduced (4.0f, 1.0f).toNearestInt(), juce::Justification::centredLeft, 2, 0.8f);
@@ -1287,7 +1326,70 @@ private:
     static constexpr int kBarChoices[] { 1, 2, 4, 8, 12, 16, 24, 32 };
     juce::TextButton filesTab { "My MIDI files" }, genTab { "Beat generator" };
     juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox, partBox;
-    juce::TextButton wholeSong { "Make a whole song" };
+    juce::TextButton wholeSong { "Make a whole song" }, editSteps { "Edit steps" };
+    StepEditor stepEditor;
+    bool editing = false;
+    int editOrigin = 0;   // the style number the editor started from (back to it on Done without saving)
+
+    // styles, grouped (styles added later sit under their group; the item id stays the style number + 1); yours last
+    void fillStyleBox()
+    {
+        styleBox.clear (juce::dontSendNotification);
+        const auto& st = beatgen::styles();
+        juce::StringArray groups;
+        for (const auto& x : st) groups.addIfNotAlreadyThere (x.group);
+        for (const auto& group : groups)
+        {
+            styleBox.addSectionHeading (group);
+            for (int i = 0; i < (int) st.size(); ++i)
+                if (group == st[(size_t) i].group) styleBox.addItem (st[(size_t) i].name, i + 1);
+        }
+        const auto& u = beatgen::userStyles();
+        if (std::any_of (u.begin(), u.end(), [] (const auto& x) { return x != nullptr; }))
+        {
+            styleBox.addSectionHeading ("Your styles");
+            for (int i = 0; i < (int) u.size(); ++i)
+                if (u[(size_t) i] != nullptr) styleBox.addItem (u[(size_t) i]->name, beatgen::kUserStyleBase + i + 1);
+        }
+    }
+
+    void saveUserStyles()
+    {
+        settings->setValue ("userStyles", juce::String (beatgen::userStylesToText()));
+        settings->saveIfNeeded();
+        fillStyleBox();
+    }
+
+    void openEditor()
+    {
+        editOrigin = gen.style;
+        stepEditor.edit (gen.style);
+        editing = true;
+        editSteps.setButtonText ("Close editor");
+        showMode();
+    }
+
+    void hideEditor()
+    {
+        editing = false;
+        editSteps.setButtonText ("Edit steps");
+        beatgen::editedStyle().reset();
+        showMode();
+    }
+
+    // saved: the generator plays the saved style (editOrigin); not saved: back to the style it started from
+    void closeEditor (bool saved)
+    {
+        juce::ignoreUnused (saved);
+        editing = false;
+        editSteps.setButtonText ("Edit steps");
+        if (gen.style == beatgen::kEditStyle || saved) gen.style = editOrigin;
+        for (auto& sec : song) if (sec.style == beatgen::kEditStyle) sec.style = editOrigin;
+        beatgen::editedStyle().reset();
+        showGenSettings();
+        showMode();
+        regenerate (false);
+    }
     juce::ToggleButton crashStart { "Crash at the start" };
     juce::Slider variation, swing;
     juce::TextButton newButton { "New variation (dice)" }, surpriseButton { "Surprise me" };
