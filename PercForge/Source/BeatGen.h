@@ -481,7 +481,13 @@ struct Settings
     bool follow = false;    // the kick follows the band (followPattern(): from a MIDI file or heard on the Trigger input)
     int feel = 0;           // 0 = the style's own, 1 = on the grid, 2 = laid back, 3 = pushed
     bool live = true;       // a live drummer: rushes fills a touch, pushes choruses, sits back in verses, breathes over a song
+    float crescendo = 0.0f; // -1 .. 1: the section gets harder (+: starts softer, ends full) or softer (-: starts full)
 };
+
+inline const char* crescendoName (float c)
+{
+    return c > 0.75f ? "Getting harder (a lot)" : c > 0.0f ? "Getting harder" : c < -0.75f ? "Getting softer (a lot)" : c < 0.0f ? "Getting softer" : "Same level";
+}
 
 // the band's rhythm the kick follows: note starts in quarter notes, looping every `length` quarters. UI thread only.
 struct FollowPattern { std::vector<double> beats; double length = 0.0; };
@@ -1118,6 +1124,12 @@ inline std::vector<Hit> generate (const Settings& set)
                 if (x.fillPos >= 0.0f) t -= 0.014 * x.fillPos;   // rushing into the next bar
             }
             t = std::clamp (bar * barLen + t + feelOf (x.note), 0.0, totalBeats - 1e-6) - bar * barLen;
+            if (set.crescendo != 0.0f)
+            {
+                // over the whole section: up to 60 % softer at the quiet end
+                const float progress = (float) ((bar * barLen + t) / totalBeats), c = std::clamp (set.crescendo, -1.0f, 1.0f);
+                accent *= c > 0.0f ? 1.0f - 0.6f * c * (1.0f - progress) : 1.0f + 0.6f * c * progress;
+            }
             out.push_back ({ bar * barLen + t, x.note, std::clamp (x.vel * partGain * accent, 1.0f / 127.0f, 1.0f) });
         }
     }
@@ -1194,9 +1206,10 @@ inline std::string songToText (const std::vector<Settings>& sections)
     char buf[160];
     for (const auto& x : sections)
     {
-        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d %d %d %d %d %d %d;", x.style, x.bars, x.fillEvery, x.fillLength,
+        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d %d %d %d %d %d %d %.2f;", x.style, x.bars, x.fillEvery, x.fillLength,
                        (double) x.variation, (double) x.swing, x.cymbal, x.crashStart ? 1 : 0, (unsigned) x.seed,
-                       x.diceEvery, x.varyEvery, x.fillFeel, x.part, x.stops, x.dynamics ? 1 : 0, x.follow ? 1 : 0, x.feel, x.live ? 1 : 0);
+                       x.diceEvery, x.varyEvery, x.fillFeel, x.part, x.stops, x.dynamics ? 1 : 0, x.follow ? 1 : 0, x.feel, x.live ? 1 : 0,
+                       (double) x.crescendo);
         t += buf;
     }
     return t;
@@ -1213,9 +1226,9 @@ inline std::vector<Settings> songFromText (const std::string& t)
         int crash = 1, dyn = 0, follow = 0, live = 0;   // older songs play without a live drummer, as they did   // older songs (13 fields) play without the parts' dynamics, as they did
         unsigned seed = 1;
         // older songs have the first 9 fields: their bars each roll their own variation, as they did
-        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d %d %d %d %d %d %d", &x.style, &x.bars, &x.fillEvery,
+        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d %d %d %d %d %d %d %f", &x.style, &x.bars, &x.fillEvery,
                          &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed, &x.diceEvery, &x.varyEvery, &x.fillFeel,
-                         &x.part, &x.stops, &dyn, &follow, &x.feel, &live) >= 9)
+                         &x.part, &x.stops, &dyn, &follow, &x.feel, &live, &x.crescendo) >= 9)
         {
             if (! isUserStyle (x.style)) x.style = std::clamp (x.style, 0, (int) styles().size() - 1);
             x.bars = std::clamp (x.bars, 1, 256);
@@ -1227,6 +1240,7 @@ inline std::vector<Settings> songFromText (const std::string& t)
             x.dynamics = dyn != 0;
             x.follow = follow != 0;
             x.live = live != 0;
+            x.crescendo = std::clamp (x.crescendo, -1.0f, 1.0f);
             x.feel = std::clamp (x.feel, 0, 3);
             out.push_back (x);
         }

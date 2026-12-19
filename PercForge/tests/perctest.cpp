@@ -1068,6 +1068,26 @@ static void testBeatGen()
         check (! songFromText ("0 4 4 1 0.300 0.000 0 1 5 4 4 0 2 0 1 0 0;")[0].live && songFromText (songToText ({ lv }))[0].live,
                "song text keeps live; older songs play without it");
     }
+    // crescendo / decrescendo over a section
+    {
+        using namespace beatgen;
+        auto halves = [] (const Settings& x)
+        {
+            double a = 0, b = 0; int na = 0, nb = 0;
+            for (const auto& h : generate (x)) (h.beat < 8.0 ? (a += h.vel, ++na) : (b += h.vel, ++nb));
+            return std::make_pair (a / na, b / nb);
+        };
+        Settings c; c.style = 0; c.bars = 4; c.variation = 0.0f; c.fillEvery = 0; c.crashStart = false; c.live = false;
+        const auto flat = halves (c);
+        c.crescendo = 1.0f;
+        const auto up = halves (c);
+        c.crescendo = -1.0f;
+        const auto down = halves (c);
+        check (up.first < up.second * 0.8 && down.first > down.second * 1.25 && std::abs (flat.first - flat.second) < flat.first * 0.1,
+               "crescendo: harder over the section, or softer", up.second / up.first);
+        c.crescendo = 0.5f;
+        check (std::abs (songFromText (songToText ({ c }))[0].crescendo - 0.5f) < 1e-3f, "song text keeps the crescendo");
+    }
     // your own styles (step editor): saved as text, numbered apart from the built-in ones, deleting keeps the numbers
     {
         using namespace beatgen;
@@ -1183,8 +1203,31 @@ static void testCymbalPlates()
     check (finite, "cymbals: per-stroke tone keeps the output finite");
 }
 
+// Play harder: the whole kit and each bus scale how hard every hit is played
+static void testPlayHarder()
+{
+    auto level = [] (float harder, float busHarder, int pad)
+    {
+        auto ePtr = std::make_unique<Engine>();
+        auto& e = *ePtr;
+        e.prepare (48000.0);
+        e.pads[(size_t) pad].velSens = 1.0f;
+        e.harder = harder;
+        e.busHarder[(size_t) e.pads[(size_t) pad].bus] = busHarder;
+        e.triggerPad (pad, 0.5f);
+        std::vector<float> L (24000), R (24000);
+        e.render (L.data(), R.data(), 24000);
+        double sum = 0; for (float x : L) sum += x * x;
+        return std::sqrt (sum / 24000.0);
+    };
+    const double base = level (0.0f, 0.0f, 0), harder = level (0.5f, 0.0f, 0), softer = level (-0.5f, 0.0f, 0), bus = level (0.0f, 0.5f, 0);
+    check (harder > base * 1.2 && softer < base * 0.8 && std::abs (bus - harder) < base * 0.01,
+           "play harder: the kit and each bus hit harder or softer", harder / base);
+}
+
 int main()
 {
+    testPlayHarder();
     testCymbalPlates();
     testDetection ("snare", 40, 0.40f);
     testDetection ("kick", 32, 0.45f);

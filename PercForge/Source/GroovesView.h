@@ -410,6 +410,8 @@ private:
                              "(one hit, the crash grabbed, a pickup), stop-time (a hit on every 1), band hits, or pushes (the crash on "
                              "the last \"and\" before every 4th bar). In a song, a section before a chorus builds up by itself");
         for (int i = 0; i < 4; ++i) timeFeelBox.addItem (beatgen::feelName (i), i + 1);
+        for (int i = 0; i < 5; ++i) crescBox.addItem (beatgen::crescendoName (kCresc[i]), i + 1);
+        crescBox.setTooltip ("Over this groove (or song section): play gradually harder, or gradually softer");
         timeFeelBox.setTooltip ("Where the drums sit against the beat: laid back (the snare a little late, hip hop, soul, reggae), "
                             "pushed (on top of the beat, punk, thrash), on the grid, or what the style usually does");
         followButton.getProperties().set ("noLed", true);
@@ -536,6 +538,7 @@ private:
         gen.follow = settings->getBoolValue ("genFollowOn", false);
         gen.dynamics = settings->getBoolValue ("genDynamics", true);
         gen.live = settings->getBoolValue ("genLive", true);
+        gen.crescendo = (float) settings->getDoubleValue ("genCresc", 0.0);
         gen.variation = (float) settings->getDoubleValue ("genVariation", 0.3);
         gen.swing = (float) settings->getDoubleValue ("genSwing", beatgen::styleOf (gen.style).swing);
         gen.cymbal = settings->getIntValue ("genCymbal", 0);
@@ -559,7 +562,7 @@ private:
             readGenSettings();
             regenerate (true);
         };
-        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox, &partBox, &stopsBox, &timeFeelBox }) b->onChange = changed;
+        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox, &partBox, &stopsBox, &timeFeelBox, &crescBox }) b->onChange = changed;
         dynamicsButton.onClick = changed;
         liveButton.onClick = changed;
         liveButton.setTooltip ("Plays like a person: fills rush a touch, choruses push ahead, verses sit back, and the "
@@ -636,7 +639,7 @@ private:
 
     std::vector<juce::Component*> genControls()
     {
-        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton, &stopsBox, &dynamicsButton, &liveButton, &timeFeelBox, &followButton, &perDrum,
+        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton, &stopsBox, &dynamicsButton, &liveButton, &crescBox, &timeFeelBox, &followButton, &perDrum,
                  &ownTempo, &tempo, &eachLoop, &songOn, &addSection, &removeSection, &moveLeft, &moveRight, &clearSong };
     }
 
@@ -677,10 +680,12 @@ private:
         stopsBox.setBounds (row3.removeFromLeft (170).reduced (0, 1));
         r.removeFromTop (8);
         auto row35 = r.removeFromTop (28);
-        timeFeelBox.setBounds (row35.removeFromLeft (190).reduced (0, 1));
-        row35.removeFromLeft (12);
-        followButton.setBounds (row35.removeFromLeft (210).reduced (0, 1));
-        perDrum.setBounds (row35.removeFromRight (230));
+        timeFeelBox.setBounds (row35.removeFromLeft (180).reduced (0, 1));
+        row35.removeFromLeft (10);
+        crescBox.setBounds (row35.removeFromLeft (175).reduced (0, 1));
+        row35.removeFromLeft (10);
+        followButton.setBounds (row35.removeFromLeft (200).reduced (0, 1));
+        perDrum.setBounds (row35.removeFromRight (205));
         followRect = row35.withTrimmedLeft (8);
         r.removeFromTop (8);
         auto row4 = r.removeFromTop (26);
@@ -740,6 +745,11 @@ private:
         dynamicsButton.setToggleState (gen.dynamics, juce::dontSendNotification);
         liveButton.setToggleState (gen.live, juce::dontSendNotification);
         timeFeelBox.setSelectedId (juce::jlimit (0, 3, gen.feel) + 1, juce::dontSendNotification);
+        {
+            int best = 0;
+            for (int i = 0; i < 5; ++i) if (std::abs (kCresc[i] - gen.crescendo) < std::abs (kCresc[best] - gen.crescendo)) best = i;
+            crescBox.setSelectedId (best + 1, juce::dontSendNotification);
+        }
         updateFollowButton();
         cymBox.setSelectedId (juce::jlimit (0, beatgen::kNumCymbals - 1, gen.cymbal) + 1, juce::dontSendNotification);
         crashStart.setToggleState (gen.crashStart, juce::dontSendNotification);
@@ -768,6 +778,7 @@ private:
         gen.dynamics = dynamicsButton.getToggleState();
         gen.live = liveButton.getToggleState();
         gen.feel = juce::jlimit (0, 3, timeFeelBox.getSelectedId() - 1);
+        gen.crescendo = kCresc[juce::jlimit (0, 4, crescBox.getSelectedId() - 1)];
         gen.cymbal = juce::jmax (0, cymBox.getSelectedId() - 1);
         gen.crashStart = crashStart.getToggleState();
         gen.variation = (float) variation.getValue() / 100.0f;
@@ -888,6 +899,7 @@ private:
         settings->setValue ("genStops", gen.stops);
         settings->setValue ("genDynamics", gen.dynamics);
         settings->setValue ("genLive", gen.live);
+        settings->setValue ("genCresc", gen.crescendo);
         settings->setValue ("genFeel", gen.feel);
         settings->setValue ("genFollowOn", gen.follow);
         settings->setValue ("genVariation", gen.variation);
@@ -1404,7 +1416,8 @@ private:
     juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox, partBox, stopsBox;
     juce::ToggleButton liveButton { "Live drummer" };
     juce::ToggleButton dynamicsButton { "Part dynamics" }, perDrum { "Drag: one track per drum" };
-    juce::ComboBox timeFeelBox;
+    juce::ComboBox timeFeelBox, crescBox;
+    static constexpr float kCresc[] { 0.0f, 0.5f, 1.0f, -0.5f, -1.0f };
     juce::TextButton followButton { "Kick follows the band..." };
     juce::Rectangle<int> followRect;
     std::unique_ptr<juce::FileChooser> followChooser;
@@ -1422,6 +1435,10 @@ private:
     void updateFollowButton()
     {
         followButton.setButtonText (proc.isListening() ? "Stop listening" : gen.follow ? "Kick follows the band: on" : "Kick follows the band...");
+        const auto info = followInfo();
+        followButton.setTooltip ((info.isNotEmpty() ? info + ". " : juce::String())
+                                 + "The kick plays where the band plays: take the rhythm from a bass or guitar MIDI file, or "
+                                   "listen to it on PercForge's Trigger input while your song plays");
         repaint (followRect);
     }
 

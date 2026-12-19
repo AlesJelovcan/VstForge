@@ -214,6 +214,8 @@ songo, mozambique, the Purdie shuffle and gospel chops), then:
   1, the hi-hat foot keeps time), **Band hits** (every 4th bar: 1, the "and" of 2 and 4 with the whole band), **Pushes**
   (the crash lands on the last "and" before every 4th bar instead of on 1). In a song, a section before a chorus builds
   up by itself. **Part dynamics** (on): the verse plays softer, intro and bridge a little, the chorus full.
+- **Getting harder / softer:** over the groove, or each song section: gradually harder (starting up to 60 % softer and
+  ending full) or gradually softer. "(a lot)" is the strong version.
 - **Feel:** where the drums sit against the beat: **laid back** (the snare a little late, the hats a touch: hip hop,
   neo-soul, reggae, gospel do this by themselves), **pushed** (on top of the beat: punk, thrash, drum and bass, train
   beat), **on the grid**, or the style's own.
@@ -287,6 +289,12 @@ bus (the **Bus** knob on its channel strip; the usual one by default). Each bus 
 mid, high shelf), a compressor (threshold, ratio, attack, release, makeup, gain reduction meter), a Room send into the
 Space, pan and a level fader. Then everything goes through Glue (bus compressor) and Master.
 Signal flow: pad -> its strip (EQ + compressor) -> bus (EQ, compressor, **plug-in**) -> Space / Glue -> Master.
+
+**How hard it's played.** **Play harder** at the top makes every hit of the kit harder (+) or softer (-), up to 50 %;
+each bus has its own **Harder** knob (snare harder, cymbals softer...). It changes the hit itself, not only the volume:
+harder picks harder recorded takes (brighter, fuller), softer picks softer ones. Both are plugin parameters, so for a
+crescendo over your own MIDI or e-drums, automate **Play Harder** in your DAW (REAPER: the track's envelope button).
+For generated grooves there is also **Same level / Getting harder / Getting softer** in the beat generator.
 
 **Separate outputs (mix the drums in your DAW).** PercForge has 8 stereo outputs: 1 = main, 2 = Kick, 3 = Snare,
 4 = Toms, 5 = Hats, 6 = Cymbals, 7 = Perc, 8 = Room (Space). The **Main / Out n** button under each bus name (and
