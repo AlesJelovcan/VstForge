@@ -56,7 +56,9 @@ never `styles()[id]`; saved as text in the user setting `userStyles`, a deleted 
   "id=value" strings (applied over the section's reset by `applyValues`) and e-drum `midiMaps()` (incoming note -> pad note,
   processor `noteMap`, state props `midiMap`/`midiMapName`; Learn adds an entry instead of changing the pad's note; poly aftertouch chokes), `Humanizer.h` = live
   timing/velocity humanize of all incoming MIDI + previews (params `humOn`, `kHumanSpecs`; its lookahead is reported as latency only while on); DrumView draws
-  `perc::HitPreview`, an offline render of one hit). Packs come as Lite (premixed stereo) and Full (`make_packs.py --full`:
+  `perc::HitPreview`, an offline render of one hit). Cymbals: `Engine::plateOf(pad)` groups pads per cymbal (pad indices, hats = kHatPlate);
+  a new stroke `duck`s tails on the same plate, steals fade 150 ms, hat chokes 35 ms, `setStroke` = per-stroke tone tilt +
+  pan (`strokeVariation`); `realCymbals = false` / `strokeVariation = 0` give the old behaviour for A/B renders. Packs come as Lite (premixed stereo) and Full (`make_packs.py --full`:
   per-mic-group files close/oh/room -> `Sample::mics`, mixed by the pad's `micClose/micOH/micRoom` + global `micClose/...`). Packs are built
   outside git by `tools/make_packs.py` (FLAC), then `tools/pack_to_ogg.py SRC OUT --q 4` makes the Ogg Vorbis packs that
   ship (~3x smaller, same level: each hit's original `peak` is in pack.json -> `Sample::sourcePeak`, used for kit levelling;

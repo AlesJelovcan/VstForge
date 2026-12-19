@@ -1125,8 +1125,30 @@ static void testBeatGen()
     check (metal >= 30, "beat generator: metal styles", metal);
 }
 
+// cymbals: one plate per cymbal (a new stroke sinks the tails already ringing on it, bell and bow alike), other pads untouched
+static void testCymbalPlates()
+{
+    auto ePtr = std::make_unique<Engine>();
+    auto& e = *ePtr;
+    e.prepare (48000.0);
+    e.triggerPad (12, 0.8f);   // ride
+    e.triggerPad (13, 0.8f);   // ride bell: the same plate
+    e.triggerPad (12, 0.8f);
+    e.triggerPad (0, 0.8f);    // kick
+    e.triggerPad (0, 0.8f);
+    check (std::abs (e.voiceAt (12, 0).duckLevel() - 0.36f) < 1e-4f && std::abs (e.voiceAt (13, 0).duckLevel() - 0.6f) < 1e-4f
+           && e.voiceAt (12, 1).duckLevel() == 1.0f, "cymbals: a new stroke sinks the tails already ringing on the same cymbal", e.voiceAt (12, 0).duckLevel());
+    check (e.voiceAt (0, 0).duckLevel() == 1.0f, "cymbals: drums are not ducked");
+    std::vector<float> L (48000), R (48000);
+    e.render (L.data(), R.data(), 48000);
+    bool finite = true;
+    for (float x : L) finite = finite && std::isfinite (x);
+    check (finite, "cymbals: per-stroke tone keeps the output finite");
+}
+
 int main()
 {
+    testCymbalPlates();
     testDetection ("snare", 40, 0.40f);
     testDetection ("kick", 32, 0.45f);
     testDetection ("tom", 24, 1.0f);

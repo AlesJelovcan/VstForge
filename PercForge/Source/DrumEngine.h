@@ -270,6 +270,9 @@ public:
         active = true;
         choking = false;
         chokeGain = 1.0f;
+        chokeMs = 15.0f;
+        duckGain = duckTarget = 1.0f;
+        strokeTone = 0.0f; toneLp = 0.0f;
         phase = modPhase = lfoPhase = 0.0f;
         for (auto& m : metalPhase) m = 0.0f;
         ic1 = ic2 = jc1 = jc2 = 0.0f;
@@ -414,11 +417,30 @@ public:
         samplesLeft = (int) (20.0 * sr); // hard safety cap
     }
 
-    void choke() { choking = true; }
+    // fades the hit out: 15 ms = grabbed; longer = a hi-hat closing, or an old cymbal tail making room for new ones
+    void choke (float ms = 15.0f)
+    {
+        if (choking) { chokeMs = std::min (chokeMs, ms); return; }
+        choking = true;
+        chokeMs = ms;
+    }
+    // a new stroke on the same cymbal: the plate is already moving, so this tail sinks a little under the new hit
+    void duck (float amount) { duckTarget *= amount; }
+    float duckLevel() const { return duckTarget; }
+    // each stroke lands a little differently: tone -1 (darker) .. 1 (brighter), and a slightly different place
+    void setStroke (float tone, float pan)
+    {
+        strokeTone = std::clamp (tone, -1.0f, 1.0f);
+        const float a = std::clamp (pan, -0.2f, 0.2f);
+        gainL *= 1.0f - a;
+        gainR *= 1.0f + a;
+    }
 
     void render (float* L, float* R, float* sendL, float* sendR, int n)
     {
-        const float chokeCoef = decayCoef (15.0f, sr);
+        const float chokeCoef = decayCoef (chokeMs, sr);
+        const float duckCoef = 1.0f - std::exp (-1.0f / (0.012f * (float) sr));   // ~12 ms glide
+        const float toneCoef = 1.0f - std::exp (-2.0f * kPi * 3500.0f / (float) sr);
         for (int i = 0; i < n && active; ++i)
         {
             // --- repeats ---
@@ -624,11 +646,18 @@ public:
 
             if (choking)
                 chokeGain *= chokeCoef;
-            const float out = x * chokeGain;
+            duckGain += (duckTarget - duckGain) * duckCoef;
+            if (strokeTone != 0.0f)
+            {
+                // tilt around 3.5 kHz: the highs of this stroke up to +3.5 dB or down to -6 dB
+                toneLp += (x - toneLp) * toneCoef;
+                x = toneLp + (x - toneLp) * (1.0f + strokeTone * 0.5f);
+            }
+            const float out = x * chokeGain * duckGain;
             float l = out * gainL, r = out * gainR;
             if (sideNow != 0.0f)
             {
-                const float sd = sideNow * sampleEnv * prm.sampleLevel * sampleGain * repeatGain * chokeGain * gainS;
+                const float sd = sideNow * sampleEnv * prm.sampleLevel * sampleGain * repeatGain * chokeGain * duckGain * gainS;
                 l += sd; r -= sd;
             }
             L[i] += l;
@@ -646,7 +675,7 @@ public:
                              && noiseEnv * noiseLvl * synthLvl < 1e-4f
                              && clickEnv * clickLvl * synthLvl < 1e-4f
                              && (prm.resMix <= 0.0f || resPeak < 1e-4f);
-            if (silent || chokeGain < 1e-4f || --samplesLeft <= 0)
+            if (silent || chokeGain * duckGain < 1e-4f || --samplesLeft <= 0)
                 active = false;
         }
     }
@@ -748,6 +777,7 @@ private:
     float invSr = 1.0f / 44100.0f;
     uint32_t rng = 1;
     bool choking = false, crushOn = false, lfoOn = false, swellDone = true;
+    float chokeMs = 15.0f, duckGain = 1.0f, duckTarget = 1.0f, strokeTone = 0.0f, toneLp = 0.0f;
     float chokeGain = 1.0f;
     float chaosSemis = 0, chaosFilter = 1, chaosDecay = 1, chaosLevel = 1;
     float baseHz = 60, pAmt = 0, pEnv = 0, pCoef = 0;
@@ -1157,19 +1187,29 @@ public:
     void triggerPad (int p, float velocity)
     {
         const auto& prm = pads[(size_t) p];
+        const int plate = realCymbals ? plateOf (p) : 0;
         if (prm.choke > 0)
             for (int o = 0; o < kNumPads; ++o)
                 if (o != p && pads[(size_t) o].choke == prm.choke)
                     for (auto& v : voices[(size_t) o])
-                        if (v.active) v.choke();
+                        if (v.active) v.choke (plate == kHatPlate ? 35.0f : 15.0f);   // a hi-hat closes, a crash is grabbed
 
         auto& pv = voices[(size_t) p];
         auto& slot = nextVoice[(size_t) p];
+        if (plate > kHatPlate)
+        {
+            // a cymbal is one plate: every tail already ringing on it (bow, bell, edge) sinks a little under the new stroke
+            for (int o = 0; o < kNumPads; ++o)
+                if (plateOf (o) == plate)
+                    for (auto& v : voices[(size_t) o])
+                        if (v.active) v.duck (0.6f);
+        }
         if (prm.bodyLevel > 0.0f || (prm.synthLevel < 0.01f && sampleSets[(size_t) p].load() != nullptr))
         {
-            // acoustic and sampled: hits ring on and overlap like a real drum; only the oldest is faded
+            // acoustic and sampled: hits ring on and overlap like a real drum; the oldest fades out to make room
+            // (slowly on cymbals, so the wash never drops away)
             auto& oldest = pv[(size_t) ((slot + 1) % kVoicesPerPad)];
-            if (oldest.active) oldest.choke();
+            if (oldest.active) oldest.choke (plate > kHatPlate ? 150.0f : 15.0f);
         }
         else
         {
@@ -1181,10 +1221,41 @@ public:
         const Sample* smp = pickSample (p, velocity, sampleGain);
         pv[(size_t) slot].trigger (prm, velocity, sr, seed += 0x9E3779B9u, smp, hatPedal, sampleGain, micLevelDb);
         pv[(size_t) slot].sampleGen = gen;
+        if (plate >= kHatPlate && strokeVariation > 0.0f)
+        {
+            // no two strokes alike: brighter or darker, a touch left or right (where the stick lands)
+            seed = seed * 1664525u + 1013904223u;
+            const float a = (float) ((seed >> 8) & 0xffff) / 32768.0f - 1.0f;
+            seed = seed * 1664525u + 1013904223u;
+            const float b = (float) ((seed >> 8) & 0xffff) / 32768.0f - 1.0f;
+            pv[(size_t) slot].setStroke (a * 0.6f * strokeVariation, b * 0.08f * strokeVariation);
+        }
         slot = (slot + 1) % kVoicesPerPad;
         hitVelocity[(size_t) p].store (velocity);
         hitCounter[(size_t) p].fetch_add (1);
     }
+
+    // which cymbal a pad plays (pads that share one ring together): 0 = not a cymbal, kHatPlate = the hi-hat
+    static constexpr int kHatPlate = 1;
+    static int plateOf (int pad)
+    {
+        switch (pad)
+        {
+            case 4: case 5: case 6: case 19: case 20: return kHatPlate;
+            case 10: return 2;                  // crash 1
+            case 11: return 3;                  // crash 2
+            case 12: case 13: case 23: return 4; // ride: bow, bell, edge
+            case 14: return 5;                  // china
+            case 15: return 6;                  // splash
+            case 24: return 7;                  // crash 3
+            case 25: return 8;                  // splash 2
+            case 26: return 9;                  // stack
+            default: return 0;
+        }
+    }
+    float strokeVariation = 1.0f;   // 0 = every cymbal stroke the same (tests, renders)
+    bool realCymbals = true;        // false = the old behaviour (A/B renders): every hit its own full tail
+    const Voice& voiceAt (int pad, int v) const { return voices[(size_t) pad][(size_t) v]; }   // tests
 
     // Separate outputs: each bus and the room can go to its own pair instead of the main L/R (nullptr = main).
     // Index kNumBuses is the room (Space). The glue compressor works on the main output only.

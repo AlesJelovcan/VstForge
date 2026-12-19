@@ -76,6 +76,11 @@ pedal, and the left foot holds the hi-hat closed (lets it open for open hats) or
 Kick 2. Hide them with the **Drummer** button (top right of the kit); clicks pass through them to the drums. The picture behind the panels comes from
 `PercForge/art/` (first picture, built in).
 
+Cymbals behave like cymbals: each one is a single plate, so a new stroke rides on the ring that is already there (the
+older tails sink under it and fade out, the bell and bow of the ride share one ring) instead of piling up, and every
+stroke lands a little differently (a touch brighter or darker, a touch left or right). The hi-hat closes with a short
+natural fade when the pedal or a closed hit cuts an open one.
+
 The kit is a model you can replace: export your own as `PercForge/model/drumkit.obj` + `drumkit.mtl` (from Blender:
 Y up) and rebuild. Parts are matched to pads by object name: `Kick`, `Snare`, `Tom1`, `Tom2`, `Tom3` / `FloorTom`,
 `FloorTom2` / `Tom4`, `HiHat`, `Ride`, `Crash1`, `Crash2`, `Crash3`, `Splash`, `Splash2`, `China`, `Stack`, `Cowbell`,
