@@ -402,7 +402,12 @@ private:
         fillStyleBox();
         for (int b : kBarChoices) barsBox.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), b);
         setupCombo (fillBox, { "No fills", "Fill every bar", "Fill every 2 bars", "Fill every 4 bars", "Fill every 8 bars" });
-        setupCombo (fillLenBox, { "1 beat", "2 beats", "Whole bar" });
+        setupCombo (fillLenBox, { "1 beat", "2 beats", "Whole bar", "Pickup (the and of 4)", "One hit" });
+        for (int i = 0; i < beatgen::kNumStops; ++i) stopsBox.addItem (beatgen::stopsName (i), i + 1);
+        stopsBox.setTooltip ("Where the band breaks the groove: a build-up (louder, a snare build, a cymbal swell), a stop at the end "
+                             "(one hit, the crash grabbed, a pickup), stop-time (a hit on every 1), band hits, or pushes (the crash on "
+                             "the last \"and\" before every 4th bar). In a song, a section before a chorus builds up by itself");
+        dynamicsButton.setTooltip ("Each part at its own level: the verse softer, intro and bridge a little, the chorus full");
         setupCombo (feelBox, { "Auto", "Straight", "Triplets" });
         for (int i = 0; i < beatgen::kNumParts; ++i) partBox.addItem (beatgen::partName (i), i + 1);
         partBox.setTooltip ("Which part of a song this is, played in the chosen style: Intro (the drums come in), Verse "
@@ -423,7 +428,7 @@ private:
         styleBox.setTooltip ("The basic pattern");
         barsBox.setTooltip ("How long the groove is");
         fillBox.setTooltip ("A fill at the end of every Nth bar, then a crash");
-        fillLenBox.setTooltip ("How long each fill is");
+        fillLenBox.setTooltip ("How long each fill is: a pickup is just the last eighth, one hit = a single big snare before the crash");
         cymBox.setTooltip ("What plays the time: hi-hat, ride, crash, china... (\"Style's own\" = what the style uses)");
         crashStart.setTooltip ("A crash on the very first beat");
         setupCombo (eachLoop, { "Same every loop", "New variation every loop", "Surprise me every loop" });
@@ -512,6 +517,8 @@ private:
         gen.bars = settings->getIntValue ("genBars", 4);
         gen.fillEvery = settings->getIntValue ("genFillEvery", 4);
         gen.fillLength = settings->getIntValue ("genFillLength", 1);
+        gen.stops = settings->getIntValue ("genStops", 0);
+        gen.dynamics = settings->getBoolValue ("genDynamics", true);
         gen.variation = (float) settings->getDoubleValue ("genVariation", 0.3);
         gen.swing = (float) settings->getDoubleValue ("genSwing", beatgen::styleOf (gen.style).swing);
         gen.cymbal = settings->getIntValue ("genCymbal", 0);
@@ -535,7 +542,8 @@ private:
             readGenSettings();
             regenerate (true);
         };
-        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox, &partBox }) b->onChange = changed;
+        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox, &partBox, &stopsBox }) b->onChange = changed;
+        dynamicsButton.onClick = changed;
         crashStart.onClick = changed;
         ownTempo.onClick = [this] { updateTempoEnabled(); regenerate (false); };
         tempo.onDragEnd = [this] { regenerate (false); };
@@ -608,7 +616,7 @@ private:
 
     std::vector<juce::Component*> genControls()
     {
-        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton,
+        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton, &stopsBox, &dynamicsButton,
                  &ownTempo, &tempo, &eachLoop, &songOn, &addSection, &removeSection, &moveLeft, &moveRight, &clearSong };
     }
 
@@ -645,6 +653,8 @@ private:
         eachLoop.setBounds (row3.removeFromLeft (220).reduced (0, 1));
         row3.removeFromLeft (12);
         editSteps.setBounds (row3.removeFromLeft (110).reduced (0, 1));
+        row3.removeFromLeft (12);
+        stopsBox.setBounds (row3.removeFromLeft (170).reduced (0, 1));
         r.removeFromTop (10);
         auto row4 = r.removeFromTop (26);
         songOn.setBounds (row4.removeFromLeft (120));
@@ -653,6 +663,8 @@ private:
             b->setBounds (row4.removeFromLeft (b == &addSection ? 120 : b == &wholeSong ? 150 : b == &moveLeft || b == &moveRight ? 36 : 80).reduced (0, 1));
             row4.removeFromLeft (6);
         }
+        row4.removeFromLeft (6);
+        dynamicsButton.setBounds (row4.removeFromLeft (130));
         songHint = row4.withTrimmedLeft (6);
         r.removeFromTop (6);
         songRect = r.removeFromTop (34);
@@ -695,7 +707,9 @@ private:
         int fi = 0;
         for (int i = 0; i < 5; ++i) if (fe[i] == gen.fillEvery) fi = i;
         fillBox.setSelectedId (fi + 1, juce::dontSendNotification);
-        fillLenBox.setSelectedId (juce::jlimit (0, 2, gen.fillLength) + 1, juce::dontSendNotification);
+        fillLenBox.setSelectedId (juce::jlimit (0, 4, gen.fillLength) + 1, juce::dontSendNotification);
+        stopsBox.setSelectedId (juce::jlimit (0, beatgen::kNumStops - 1, gen.stops) + 1, juce::dontSendNotification);
+        dynamicsButton.setToggleState (gen.dynamics, juce::dontSendNotification);
         cymBox.setSelectedId (juce::jlimit (0, beatgen::kNumCymbals - 1, gen.cymbal) + 1, juce::dontSendNotification);
         crashStart.setToggleState (gen.crashStart, juce::dontSendNotification);
         variation.setValue (gen.variation * 100.0, juce::dontSendNotification);
@@ -718,7 +732,9 @@ private:
         if (! editing) gen.style = juce::jmax (0, styleBox.getSelectedId() - 1);   // while editing it is the edited pattern
         gen.bars = juce::jmax (1, barsBox.getSelectedId());
         gen.fillEvery = fe[juce::jlimit (0, 4, fillBox.getSelectedId() - 1)];
-        gen.fillLength = juce::jlimit (0, 2, fillLenBox.getSelectedId() - 1);
+        gen.fillLength = juce::jlimit (0, 4, fillLenBox.getSelectedId() - 1);
+        gen.stops = juce::jlimit (0, beatgen::kNumStops - 1, stopsBox.getSelectedId() - 1);
+        gen.dynamics = dynamicsButton.getToggleState();
         gen.cymbal = juce::jmax (0, cymBox.getSelectedId() - 1);
         gen.crashStart = crashStart.getToggleState();
         gen.variation = (float) variation.getValue() / 100.0f;
@@ -745,7 +761,7 @@ private:
             s.bars = barsPick[r.nextInt (6)];
             const int fillPick[] { 0, 2, 4, 4, 8 };
             s.fillEvery = juce::jmin (s.bars, fillPick[r.nextInt (5)]);
-            s.fillLength = r.nextInt (3);
+            s.fillLength = r.nextInt (5);
         }
         s.variation = 0.1f + 0.7f * r.nextFloat();
         s.swing = beatgen::styleOf (s.style).swing;
@@ -836,6 +852,8 @@ private:
         settings->setValue ("genBars", gen.bars);
         settings->setValue ("genFillEvery", gen.fillEvery);
         settings->setValue ("genFillLength", gen.fillLength);
+        settings->setValue ("genStops", gen.stops);
+        settings->setValue ("genDynamics", gen.dynamics);
         settings->setValue ("genVariation", gen.variation);
         settings->setValue ("genSwing", gen.swing);
         settings->setValue ("genCymbal", gen.cymbal);
@@ -1325,7 +1343,8 @@ private:
     // beat generator
     static constexpr int kBarChoices[] { 1, 2, 4, 8, 12, 16, 24, 32 };
     juce::TextButton filesTab { "My MIDI files" }, genTab { "Beat generator" };
-    juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox, partBox;
+    juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox, partBox, stopsBox;
+    juce::ToggleButton dynamicsButton { "Part dynamics" };
     juce::TextButton wholeSong { "Make a whole song" }, editSteps { "Edit steps" };
     StepEditor stepEditor;
     bool editing = false;

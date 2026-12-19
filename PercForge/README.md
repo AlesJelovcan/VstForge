@@ -169,7 +169,8 @@ hammer, bomb, euro; also Motown, train beat, open-hat chorus, floor-tom eighths,
 drum and bass; and **Odd time**: waltz, rock and jazz waltz and a metal waltz in 3/4, 6/8 ballad and rock, 5/4,
 7/8 counted 2+2+3 or 3+2+2 (also prog on the ride and djent), 9/8; plus Afro 12/8 with a bell), then:
 - **Length:** 1 to 32 bars. **Fills:** a fill at the end of every bar / 2 / 4 / 8 bars, then a crash. **Fill length:**
-  1 beat, 2 beats or the whole bar. **Fill feel:** Straight (sixteenths, eighths, accents, 3+3+2 groups, linear
+  1 beat, 2 beats, the whole bar, a **pickup** (just the last eighth, the "and of 4") or **one hit** (the last beat goes
+  quiet but for one big snare, then the crash). **Fill feel:** Straight (sixteenths, eighths, accents, 3+3+2 groups, linear
   hand-hand-foot, build-ups), Triplets over the straight beat (eighth triplets down the toms, sixteenth triplets,
   snare-tom-kick triplets, quarter-note triplets), or Auto (now and then a triplet fill). The same fill never comes twice
   in a row.
@@ -187,6 +188,14 @@ drum and bass; and **Odd time**: waltz, rock and jazz waltz and a metal waltz in
   bars. You hear it while you edit, with the variation, fills and part on top. **Save as my style** keeps it under
   **Your styles** at the bottom of the Style list (saved on this computer, for every project); open one of yours again
   to change or **Delete** it. **Done** without saving goes back to the style you started from.
+- **Stops / hits:** **Build-up at the end** (louder and louder, a snare build from eighths to sixteenths, a cymbal
+  swell), **Stop at the end** (one hit with the crash grabbed, silence, a pickup), **Stop-time** (the band hits on every
+  1, the hi-hat foot keeps time), **Band hits** (every 4th bar: 1, the "and" of 2 and 4 with the whole band), **Pushes**
+  (the crash lands on the last "and" before every 4th bar instead of on 1). In a song, a section before a chorus builds
+  up by itself. **Part dynamics** (on): the verse plays softer, intro and bridge a little, the chorus full.
+- **Cymbal touches** come with the variation: a half-open hi-hat on an offbeat, ride bell on the beats; stops grab
+  (choke) the crash. These use PercForge's half-open and crash-choke pads (notes 23, 28, 29), so in another drum
+  plugin they need mapping.
 - **Cymbal:** what plays the time (hi-hat, open hat, ride, bell, crash, china; or the style's own).
 - **Variation:** 0 = the plain pattern; more = extra kicks, ghost notes, open hats, hat rolls, jazz comping.
   **Same groove:** how long one roll of that dice lasts: for 2 / 4 / 8 bars or the whole groove the bars repeat (a groove

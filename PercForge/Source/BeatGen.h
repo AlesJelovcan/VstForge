@@ -25,7 +25,8 @@
 namespace beatgen
 {
 // General MIDI drum notes
-enum Note { kKick = 36, kSide = 37, kSnare = 38, kRim = 40, kFloorLow = 41, kHat = 42, kFloor = 43, kPedal = 44, kTomMid = 45,
+enum Note { kHalfOpen = 23, kChoke = 28, kChoke2 = 29,   // PercForge's articulation pads: hi-hat half-open, crash chokes
+            kKick = 36, kSide = 37, kSnare = 38, kRim = 40, kFloorLow = 41, kHat = 42, kFloor = 43, kPedal = 44, kTomMid = 45,
             kOpenHat = 46, kTomHi = 48, kCrash = 49, kRide = 51, kChina = 52, kBell = 53, kCowbell = 56, kCrash2 = 57 };
 constexpr int kCym = -1;   // a line played on "the cymbal": the style's own, or the one chosen in the settings
 
@@ -436,7 +437,7 @@ struct Settings
     int style = 0;
     int bars = 4;
     int fillEvery = 4;      // 0 = no fills
-    int fillLength = 1;     // 0 = one beat, 1 = two beats, 2 = whole bar
+    int fillLength = 1;     // 0 = one beat, 1 = two beats, 2 = whole bar, 3 = pickup (the last eighth), 4 = one hit
     float variation = 0.3f; // 0 = the plain pattern every bar
     float swing = -1.0f;    // < 0 = the style's own
     int cymbal = 0;
@@ -446,7 +447,19 @@ struct Settings
     int varyEvery = 0;      // 0 = off; N = every Nth bar adds a little extra variation on top
     int fillFeel = 0;       // 0 = auto (now and then triplets in straight styles), 1 = straight, 2 = triplets
     int part = 0;           // the song part the groove is for (Part): changes how any style is played
+    int stops = 0;          // Stops: none, build-up, stop at the end, stop-time, band hits, pushes
+    bool dynamics = true;   // parts play at their own level (verse softer, chorus full)
+    bool buildUp = false;   // build up into the next section (set by generateSong before a chorus; not saved)
 };
+
+// stops and hits: how the band (and the drums with it) breaks the groove
+enum Stops { kNoStops, kBuildUp, kStopAtEnd, kStopTime, kBandHits, kPushes, kNumStops };
+inline const char* stopsName (int s)
+{
+    static const char* n[kNumStops] { "No stops or hits", "Build-up at the end", "Stop at the end", "Stop-time", "Band hits (every 4th bar)",
+                                      "Pushes (into every 4th bar)" };
+    return n[std::clamp (s, 0, kNumStops - 1)];
+}
 
 // Parts: the same style played for a part of a song
 enum Part { kGroove, kIntro, kVerse, kChorus, kBridge, kBreakdown, kOutro, kCountIn, kNumParts };
@@ -524,6 +537,13 @@ inline std::vector<Hit> generate (const Settings& set)
 
     struct StepHit { int step; int note; float vel; double sub; };   // sub: fraction of a step (rolls)
     std::vector<Hit> out;
+    // dynamics: the verse sits back, intro and bridge a little, the chorus is full
+    const float partGain = ! set.dynamics ? 1.0f : part == kVerse ? 0.84f : part == kIntro || part == kBridge ? 0.9f : 1.0f;
+    const bool buildUp = set.stops == kBuildUp || set.buildUp;
+    const int buildBars = bars >= 4 ? 2 : 1;
+    const int eighth = std::max (1, spq / 2);
+    auto chokeOf = [] (int crash) { return crash == kCrash2 ? kChoke2 : kChoke; };
+    bool pushed = false;   // the last bar pushed this bar's downbeat onto its last "and"
     bool crashNext = set.crashStart;
     int crashAlt = 0;
     int lastFill = -1;   // a different fill each time
@@ -617,6 +637,25 @@ inline std::vector<Hit> generate (const Settings& set)
         };
         const float partVar = part == kVerse ? var * 0.6f : part == kChorus ? std::min (1.0f, var * 1.25f) : var;
         if (partVar > 0.0f) vary (partVar, rng);
+        // cymbal touches (their own dice, so the rest of the groove stays as it was): a half-open hat on one offbeat,
+        // ride bell on the beats
+        if (partVar > 0.0f)
+        {
+            Rng touch (set.seed * 40503u + (uint32_t) roll * 2246822519u + (uint32_t) set.style * 13u);
+            if (cym == kHat && touch.chance (partVar * 0.4f))
+            {
+                std::vector<int> offbeats;
+                for (const auto& x : h) if (x.note == kHat && x.sub == 0.0 && ! onPulse (x.step) && x.step % eighth == 0) offbeats.push_back (x.step);
+                if (! offbeats.empty())
+                {
+                    const int at = offbeats[(size_t) touch.below ((int) offbeats.size())];
+                    remove (at, kHat);
+                    h.push_back ({ at, kHalfOpen, 88.0f / 127.0f, 0.0 });
+                }
+            }
+            if (cym == kRide && touch.chance (partVar * 0.5f))
+                for (auto& x : h) if (x.note == kRide && x.sub == 0.0 && onPulse (x.step)) { x.note = kBell; x.vel = std::min (1.0f, x.vel + 0.08f); }
+        }
         if (part == kChorus && ! st.fixedKick && ! has (steps / 2 + steps / 8, kKick) && ! has (steps / 2 + steps / 8, kSnare))
             h.push_back ({ steps / 2 + steps / 8, kKick, 88.0f / 127.0f, 0.0 });   // a push into the second half
         if (part == kIntro && bars > 1 && bar < bars / 2)
@@ -649,10 +688,31 @@ inline std::vector<Hit> generate (const Settings& set)
             crashNext = false;
             continue;
         }
-        if (fill)
+        // stops and band hits replace the bar (and its fill); worked out before the fill
+        int stopKind = kNoStops;
+        if (part != kCountIn)
+        {
+            if (set.stops == kStopAtEnd && bar == bars - 1) stopKind = kStopAtEnd;
+            else if (set.stops == kStopTime && ! fill) stopKind = kStopTime;
+            else if (set.stops == kBandHits && (bar + 1) % 4 == 0) stopKind = kBandHits;
+        }
+        if (stopKind == kStopAtEnd || stopKind == kBandHits) fill = false;
+        const bool push = set.stops == kPushes && (bar + 1) % 4 == 0 && bar != bars - 1;
+        if (fill && set.fillLength == 4)
+        {
+            // one-hit fill: the last beat goes quiet but for one big snare (with the kick), the crash answers on 1
+            const int from = steps - spq;
+            h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.step >= from; }), h.end());
+            const int at = barRng.chance (0.5f) ? from : from + eighth;
+            h.push_back ({ at, kSnare, 122.0f / 127.0f, 0.0 });
+            h.push_back ({ at, kKick, 110.0f / 127.0f, 0.0 });
+            if (cymIsHat) h.push_back ({ at, kOpenHat, 96.0f / 127.0f, 0.0 });
+        }
+        else if (fill)
         {
             const int beat = spq;
-            const int len = std::min (steps, set.fillLength <= 0 ? beat : set.fillLength == 1 ? 2 * beat : steps);
+            // 1 beat, 2 beats, the whole bar, or a pickup: just the last eighth (the "and of 4")
+            const int len = std::min (steps, set.fillLength <= 0 ? beat : set.fillLength == 1 ? 2 * beat : set.fillLength == 3 ? eighth : steps);
             const int from = steps - len;
             h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.step >= from && (x.note != kKick || ! st.metal); }), h.end());
             // straight or triplets: the style's grid, or (Auto) a triplet fill now and then over a straight beat
@@ -754,23 +814,107 @@ inline std::vector<Hit> generate (const Settings& set)
                 for (int s0 = from; s0 < steps; s0 += steps >= 32 ? 2 : 1)
                     if (! has (s0, kKick)) h.push_back ({ s0, kKick, 0.7f, 0.0 });
         }
+        // stops, band hits, pushes, build-ups
+        const int crashSide = crashAlt % 2 == 0 ? kCrash : kCrash2;
+        if (stopKind == kStopAtEnd)
+        {
+            // the band stops: one hit on 1, the crash grabbed, silence, then a pickup on the last "and" into what comes next
+            h.clear();
+            h.push_back ({ 0, kKick, 1.0f, 0.0 });
+            h.push_back ({ 0, kSnare, 0.95f, 0.0 });
+            h.push_back ({ 0, crashSide, 1.0f, 0.0 });
+            h.push_back ({ eighth, chokeOf (crashSide), 0.7f, 0.0 });
+            h.push_back ({ steps - eighth, kSnare, 0.8f, 0.0 });
+            if (eighth > 1) h.push_back ({ steps - eighth / 2, kSnare, 0.9f, 0.0 });
+            ++crashAlt;
+        }
+        else if (stopKind == kStopTime)
+        {
+            // stop-time: the band hits on 1 and lets it ring short; the hi-hat foot keeps the time
+            h.erase (std::remove_if (h.begin(), h.end(), [] (const StepHit& x) { return x.step != 0 || x.sub != 0.0; }), h.end());
+            for (int n : { kHat, kOpenHat, kRide, kBell, kHalfOpen }) remove (0, n);
+            if (! has (0, kKick)) h.push_back ({ 0, kKick, 1.0f, 0.0 });
+            if (! has (0, kCrash) && ! has (0, kCrash2) && ! has (0, kChina)) h.push_back ({ 0, crashSide, 0.95f, 0.0 });
+            h.push_back ({ eighth, chokeOf (crashSide), 0.6f, 0.0 });
+            for (size_t b = 1; b < pulses.size(); ++b) h.push_back ({ pulses[b], kPedal, 0.55f, 0.0 });
+            ++crashAlt;
+        }
+        else if (stopKind == kBandHits)
+        {
+            // band hits: three accents with the whole band (1, the "and" of the 2nd beat, the last beat), silence between
+            h.clear();
+            const int hits[] { 0, std::min (steps - 1, (pulses.size() > 1 ? pulses[1] : spq) + eighth), pulses.back() };
+            for (int k = 0; k < 3; ++k)
+            {
+                const int c = (crashAlt + k) % 2 == 0 ? kCrash : kCrash2;
+                h.push_back ({ hits[k], kKick, 1.0f, 0.0 });
+                h.push_back ({ hits[k], kSnare, 0.95f, 0.0 });
+                h.push_back ({ hits[k], c, k == 2 ? 1.0f : 0.92f, 0.0 });
+                if (k == 1) h.push_back ({ std::min (steps - 1, hits[k] + eighth), chokeOf (c), 0.6f, 0.0 });
+            }
+            ++crashAlt;
+        }
+        const bool wasPushed = pushed;
+        if (wasPushed)
+        {
+            // last bar pushed this downbeat early: nothing on 1 but the snare / toms
+            for (int n : { kKick, kHat, kOpenHat, kRide, kBell, kCrash, kCrash2, kChina, kHalfOpen }) remove (0, n);
+            crashNext = false;
+        }
+        pushed = false;
+        if (push && stopKind == kNoStops)
+        {
+            // a push: the next bar's crash comes on this bar's last "and"
+            const int at = steps - eighth;
+            h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.step >= at && x.note != kSnare && x.note != kTomHi && x.note != kTomMid && x.note != kFloor; }), h.end());
+            h.push_back ({ at, kKick, 1.0f, 0.0 });
+            h.push_back ({ at, crashSide, 1.0f, 0.0 });
+            ++crashAlt;
+            pushed = true;
+        }
+        if (buildUp && stopKind == kNoStops && part != kOutro && bar >= bars - buildBars)
+        {
+            // build-up: louder and louder, a snare build in the last bar (eighths, then sixteenths) and a cymbal swell
+            for (auto& x : h)
+            {
+                const double progress = ((bar - (bars - buildBars)) + (x.step + x.sub) / steps) / buildBars;
+                x.vel *= (float) (0.62 + 0.38 * progress);
+            }
+            if (bar == bars - 1)
+            {
+                const int limit = fill ? steps - std::min (steps, set.fillLength <= 0 ? spq : set.fillLength == 1 ? 2 * spq : set.fillLength == 3 ? eighth : steps)
+                                       : steps;
+                const int fine = spq % 3 == 0 ? std::max (1, spq / 3) : std::max (1, spq / 4);
+                for (int s0 = 0; s0 < limit; ++s0)
+                    if ((s0 < steps / 2 ? s0 % eighth == 0 : s0 % fine == 0) && ! has (s0, kSnare))
+                        h.push_back ({ s0, kSnare, (40.0f + 76.0f * (float) s0 / (float) steps) / 127.0f, 0.0 });
+                // the swell: soft crash strokes getting louder over the second half (a mallet roll)
+                for (int n : { kHat, kOpenHat, kRide, kBell, kHalfOpen })
+                    h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.note == n && x.step >= steps / 2; }), h.end());
+                for (int s0 = steps / 2; s0 < steps; ++s0)
+                    for (double sub : { 0.0, 0.5 })
+                        h.push_back ({ s0, kCrash, (14.0f + 80.0f * (float) ((s0 + sub - steps / 2) / (steps / 2))) / 127.0f, sub });
+            }
+        }
+
         // 4. a crash on the first beat (song start, after a fill; every two bars in a chorus)
-        if (part == kChorus && bar % 2 == 0) crashNext = true;
-        if (crashNext)
+        if (part == kChorus && bar % 2 == 0 && ! wasPushed) crashNext = true;
+        if (crashNext && stopKind == kNoStops)
         {
             for (int n : { kHat, kOpenHat, kRide, kBell }) remove (0, n);
             if (! has (0, kCrash) && ! has (0, kCrash2) && ! has (0, kChina))
                 h.push_back ({ 0, crashAlt++ % 2 == 0 ? kCrash : kCrash2, 110.0f / 127.0f, 0.0 });
             if (! has (0, kKick)) h.push_back ({ 0, kKick, 100.0f / 127.0f, 0.0 });
         }
-        crashNext = fill;
+        crashNext = fill && ! pushed;
 
         // 5. to beats, with swing on the off sixteenths
         for (const auto& x : h)
         {
             double t = (x.step + x.sub) * stepBeats;
             if (straightSixteenths && x.step % 2 == 1 && x.sub == 0.0) t += swing * stepBeats / 3.0;
-            out.push_back ({ bar * barLen + t, x.note, std::clamp (x.vel, 1.0f / 127.0f, 1.0f) });
+            const float accent = part == kChorus && set.dynamics && (x.note == kKick || x.note == kSnare) ? 1.05f : 1.0f;
+            out.push_back ({ bar * barLen + t, x.note, std::clamp (x.vel * partGain * accent, 1.0f / 127.0f, 1.0f) });
         }
     }
     std::stable_sort (out.begin(), out.end(), [] (const Hit& a, const Hit& b) { return a.beat < b.beat; });
@@ -782,8 +926,12 @@ inline std::vector<Hit> generateSong (const std::vector<Settings>& sections)
 {
     std::vector<Hit> out;
     double at = 0.0;
-    for (const auto& sec : sections)
+    for (size_t i = 0; i < sections.size(); ++i)
     {
+        auto sec = sections[i];
+        // a section going into a chorus builds up to it (unless it is a chorus itself or brings its own stops)
+        if (i + 1 < sections.size() && sections[i + 1].part == kChorus && sec.part != kChorus && sec.part != kCountIn && sec.stops == kNoStops)
+            sec.buildUp = true;
         for (auto h : generate (sec))
         {
             h.beat += at;
@@ -842,9 +990,9 @@ inline std::string songToText (const std::vector<Settings>& sections)
     char buf[160];
     for (const auto& x : sections)
     {
-        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d %d;", x.style, x.bars, x.fillEvery, x.fillLength,
+        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d %d %d %d;", x.style, x.bars, x.fillEvery, x.fillLength,
                        (double) x.variation, (double) x.swing, x.cymbal, x.crashStart ? 1 : 0, (unsigned) x.seed,
-                       x.diceEvery, x.varyEvery, x.fillFeel, x.part);
+                       x.diceEvery, x.varyEvery, x.fillFeel, x.part, x.stops, x.dynamics ? 1 : 0);
         t += buf;
     }
     return t;
@@ -858,18 +1006,21 @@ inline std::vector<Settings> songFromText (const std::string& t)
     {
         const size_t end = std::min (t.find (';', pos), t.size());
         Settings x;
-        int crash = 1;
+        int crash = 1, dyn = 0;   // older songs (13 fields) play without the parts' dynamics, as they did
         unsigned seed = 1;
         // older songs have the first 9 fields: their bars each roll their own variation, as they did
-        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d %d", &x.style, &x.bars, &x.fillEvery,
+        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d %d %d %d", &x.style, &x.bars, &x.fillEvery,
                          &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed, &x.diceEvery, &x.varyEvery, &x.fillFeel,
-                         &x.part) >= 9)
+                         &x.part, &x.stops, &dyn) >= 9)
         {
             if (! isUserStyle (x.style)) x.style = std::clamp (x.style, 0, (int) styles().size() - 1);
             x.bars = std::clamp (x.bars, 1, 256);
             x.crashStart = crash != 0;
             x.seed = seed;
             x.part = std::clamp (x.part, 0, kNumParts - 1);
+            x.stops = std::clamp (x.stops, 0, kNumStops - 1);
+            x.fillLength = std::clamp (x.fillLength, 0, 4);
+            x.dynamics = dyn != 0;
             out.push_back (x);
         }
         pos = end + 1;

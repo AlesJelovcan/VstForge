@@ -42,9 +42,11 @@ time signature `num/den` (+ `groups` "223" for odd /8): `barQuarters`, `pulseSte
 (MIDI time-signature events); never assume 4 beats a bar; `GrooveSeq::barStarts` holds bar times; your own styles (`StepEditor.h`, "Edit steps"):
 `userStyles()` numbered from `kUserStyleBase` (1000; `kEditStyle` 999 = being edited), look styles up with `styleOf(id)`,
 never `styles()[id]`; saved as text in the user setting `userStyles`, a deleted one leaves an empty place; append styles only: the user setting `genStyle` stores the index; groups "Family: sub" (familyOf); fills (straight kinds + triplet kinds over a straight beat, `fillFeel`, `pickFill` never repeats), variation
-  rolled per `diceEvery` bars + extra on every `varyEvery`-th bar; `Settings::part` (Part: Intro, Verse, Chorus, Bridge =
-  half-time, Breakdown, Outro = last hit, Count-in = sticks) changes how any style plays; GroovesView "Make a whole song" (song text
-  has 13 fields; 9- and 12-field texts still read); deterministic
+  rolled per `diceEvery` bars + extra on every `varyEvery`-th bar; `Settings::stops` (Stops: build-up, stop at end, stop-time,
+  band hits, pushes; `buildUp` set by generateSong before a chorus), `dynamics` (part levels), fillLength 3 = pickup /
+  4 = one hit, cymbal touches with their own Rng (half-open 23, chokes 28/29); song text has 15 fields; `Settings::part` (Part: Intro, Verse, Chorus, Bridge =
+  half-time, Breakdown, Outro = last hit, Count-in = sticks) changes how any style plays; GroovesView "Make a whole song" (9-, 12- and
+  13-field song texts still read; older ones play without part dynamics); deterministic
   per seed; GM notes), `Presets.h` = Drum page section / Mixer / Humanize presets as
   "id=value" strings (applied over the section's reset by `applyValues`) and e-drum `midiMaps()` (incoming note -> pad note,
   processor `noteMap`, state props `midiMap`/`midiMapName`; Learn adds an entry instead of changing the pad's note; poly aftertouch chokes), `Humanizer.h` = live

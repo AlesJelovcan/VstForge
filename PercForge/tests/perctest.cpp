@@ -748,7 +748,7 @@ static void testBeatGen()
         const auto a = beatgen::generate (s);
         const double L = beatgen::barQuarters (st[(size_t) i]);   // the bar in quarter notes (7/8 = 3.5)
         for (const auto& h : a)
-            inside = inside && h.beat >= 0.0 && h.beat < 8.0 * L - 1e-9 && h.vel > 0.0f && h.vel <= 1.0f && h.note >= 35 && h.note <= 81;
+            inside = inside && h.beat >= 0.0 && h.beat < 8.0 * L - 1e-9 && h.vel > 0.0f && h.vel <= 1.0f && h.note >= 21 && h.note <= 81;
         const auto b = beatgen::generate (s);
         sameSeed = sameSeed && a.size() == b.size() && std::equal (a.begin(), a.end(), b.begin(), [] (const auto& x, const auto& y)
                                                                     { return x.beat == y.beat && x.note == y.note && x.vel == y.vel; });
@@ -833,7 +833,7 @@ static void testBeatGen()
             {
                 Settings s; s.style = i; s.bars = 4; s.part = part; s.variation = 0.5f; s.seed = 9;
                 const auto a = generate (s), b = generate (s);
-                for (const auto& h : a) okInside = okInside && h.beat >= 0.0 && h.beat < lengthBeats (s) - 1e-9 && h.note >= 35 && h.note <= 81;
+                for (const auto& h : a) okInside = okInside && h.beat >= 0.0 && h.beat < lengthBeats (s) - 1e-9 && h.note >= 21 && h.note <= 81;
                 okSame = okSame && a.size() == b.size() && ! a.empty();
             }
         check (okInside && okSame, "beat generator: every part of every style is in range and the same for the same seed");
@@ -892,6 +892,78 @@ static void testBeatGen()
         bool songInside = true;
         for (const auto& h : generateSong (song)) songInside = songInside && h.beat < 28.0;
         check (songInside, "time signatures: the song's hits stay inside it");
+    }
+    // dynamics, build-ups, stops, band hits, pushes, pickup and one-hit fills, cymbal touches
+    {
+        using namespace beatgen;
+        auto avgVel = [] (const std::vector<Hit>& g) { double v = 0; for (const auto& h : g) v += h.vel; return g.empty() ? 0.0 : v / (double) g.size(); };
+        Settings b; b.style = 0; b.bars = 4; b.variation = 0.0f; b.fillEvery = 0; b.crashStart = false; b.seed = 4;
+        Settings verse = b, chorus = b; verse.part = kVerse; chorus.part = kChorus;
+        check (avgVel (generate (verse)) < avgVel (generate (chorus)) * 0.9, "dynamics: the verse is softer than the chorus");
+        Settings flat = verse; flat.dynamics = false;
+        check (avgVel (generate (flat)) > avgVel (generate (verse)), "dynamics: off = every part at full level");
+
+        Settings st = b; st.stops = kStopAtEnd;
+        bool stopOk = true; int chokes = 0;
+        for (const auto& h : generate (st))
+            if (h.beat >= 12.0)
+            {
+                chokes += h.note == kChoke || h.note == kChoke2;
+                stopOk = stopOk && (h.beat < 12.0 + 0.6 || h.beat >= 15.5);   // 1 (+ the grab), then only the pickup
+            }
+        check (stopOk && chokes == 1, "stops: stop at the end = a hit, the crash grabbed, a pickup", chokes);
+
+        Settings bh = b; bh.stops = kBandHits; bh.bars = 4;
+        std::vector<double> at;
+        for (const auto& h : generate (bh)) if (h.beat >= 12.0 && h.note == kKick) at.push_back (h.beat - 12.0);
+        check (at == std::vector<double> { 0.0, 1.5, 3.0 }, "stops: band hits on 1, the and of 2, and 4", (double) at.size());
+
+        Settings pu = b; pu.stops = kPushes; pu.bars = 8; pu.part = kChorus;
+        bool pushOk = false, downbeatEmpty = true;
+        for (const auto& h : generate (pu))
+        {
+            if (std::abs (h.beat - 15.5) < 1e-9 && (h.note == kCrash || h.note == kCrash2)) pushOk = true;
+            if (std::abs (h.beat - 16.0) < 1e-9 && (h.note == kKick || h.note == kCrash || h.note == kCrash2)) downbeatEmpty = false;
+        }
+        check (pushOk && downbeatEmpty, "stops: a push lands the crash on the and of 4, not on 1");
+
+        std::vector<Settings> song { b, b };
+        song[0].part = kVerse; song[1].part = kChorus;
+        int swell = 0, buildSnares = 0;
+        for (const auto& h : generateSong (song))
+            if (h.beat >= 12.0 && h.beat < 16.0)
+            {
+                swell += h.note == kCrash && h.beat >= 14.0;
+                buildSnares += h.note == kSnare;
+            }
+        check (swell >= 12 && buildSnares >= 8, "build-up: into the chorus, a snare build and a cymbal swell", swell);
+
+        Settings one = b; one.fillEvery = 4; one.fillLength = 4;
+        int lastBeat = 0;
+        for (const auto& h : generate (one)) lastBeat += h.beat >= 15.0 && h.beat < 16.0;
+        check (lastBeat >= 2 && lastBeat <= 3, "fills: a one-hit fill is one hit (snare + kick)", lastBeat);
+        Settings pick = b; pick.fillEvery = 4; pick.fillLength = 3; pick.fillFeel = 1;
+        int toms = 0, early = 0;
+        for (const auto& h : generate (pick))
+            if (h.note == kTomHi || h.note == kTomMid || h.note == kFloor) { ++toms; early += h.beat < 15.5 ? 1 : 0; }
+        int snaresLate = 0;
+        for (const auto& h : generate (pick)) snaresLate += h.note == kSnare && h.beat >= 15.5;
+        check (early == 0 && toms + snaresLate >= 1, "fills: a pickup fill is just the last eighth", toms + snaresLate);
+
+        int halfOpen = 0, bells = 0;
+        for (uint32_t seed = 1; seed <= 20; ++seed)
+        {
+            Settings h = b; h.variation = 0.8f; h.seed = seed; h.cymbal = 1;   // closed hi-hat
+            for (const auto& x : generate (h)) halfOpen += x.note == kHalfOpen;
+            h.cymbal = 3;   // ride
+            for (const auto& x : generate (h)) bells += x.note == kBell;
+        }
+        check (halfOpen > 0 && bells > 0, "cymbal touches: half-open hats and ride bell accents", halfOpen + bells);
+
+        Settings t = b; t.stops = kPushes; t.dynamics = false; t.fillLength = 4;
+        const auto back = songFromText (songToText ({ t }));
+        check (back.size() == 1 && back[0].stops == kPushes && ! back[0].dynamics && back[0].fillLength == 4, "song text keeps stops, dynamics, one-hit fills");
+        check (! songFromText ("0 4 4 1 0.300 0.000 0 1 5 4 4 0 2;")[0].dynamics, "an older song text plays without part dynamics");
     }
     // your own styles (step editor): saved as text, numbered apart from the built-in ones, deleting keeps the numbers
     {
