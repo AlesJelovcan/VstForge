@@ -205,6 +205,9 @@ struct Sample
     struct Mic { std::vector<float> data, side; };
     std::array<Mic, 3> mics;
     bool multiMic = false;
+    // the recording's own peak (max |L|, |R|, all mics summed) when the pack lists it: Ogg packs smear the sharpest
+    // peaks a little, so kits are levelled by the original recording's peak and sound the same as from FLAC
+    float sourcePeak = 0.0f;
     size_t length() const
     {
         if (! multiMic) return data.size();

@@ -1469,6 +1469,7 @@ void PercForgeProcessor::buildKit (const realkits::KitChoice& choice, juce::uint
                     {
                         hit->recVel = vel;
                         hit->spanDb = 18.0f;   // nudges the level between recorded velocity layers
+                        if (! h["peak"].isVoid()) hit->sourcePeak = (float) (double) h["peak"];
                     }
                 kitProgress.store ((float) ++done / (float) juce::jmax (1, total));
                 if (hit != nullptr)
@@ -1488,7 +1489,9 @@ void PercForgeProcessor::buildKit (const realkits::KitChoice& choice, juce::uint
             float peak = 0.0f;
             for (auto* h : slotHits[(size_t) s])
             {
-                if (! h->multiMic)
+                if (h->sourcePeak > 0.0f)
+                    peak = std::max (peak, h->sourcePeak);
+                else if (! h->multiMic)
                     for (size_t i = 0; i < h->data.size(); ++i)
                         peak = std::max (peak, std::abs (h->data[i]) + (h->side.empty() ? 0.0f : std::abs (h->side[i])));
                 else   // all mics at their default level, as they play

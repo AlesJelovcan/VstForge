@@ -5,11 +5,11 @@
 namespace realkits
 {
 inline constexpr Pack kPacks[] {
-    { "virtuosity", "Virtuosity (jazz club kit)", "CC0 1.0", 42, "Jazz club house kit, sticks; plus cowbell and tambourine", 114 },
-    { "bigrusty", "Big Rusty (Karoryfer)", "CC0 1.0", 141, "Huge 1980s rock kit: 24\" kick, four toms, crashes, china, stack", 191 },
-    { "unruly", "Unruly (Karoryfer)", "CC0 1.0", 160, "Funky small kit with left/right overheads; brushes on snare, hats, ride, crash", 211 },
-    { "smdrums", "SM Drums (deeply sampled)", "Public domain", 158, "Deeply sampled, punchy: rock and metal", 0 },
-    { "frankensnare", "Frankensnare (snare collection)", "CC0 1.0", 34, "Sixteen snares from 10\" to 22\"", 48 },
+    { "virtuosity", "Virtuosity (jazz club kit)", "CC0 1.0", 15, "Jazz club house kit, sticks; plus cowbell and tambourine", 44 },
+    { "bigrusty", "Big Rusty (Karoryfer)", "CC0 1.0", 43, "Huge 1980s rock kit: 24\" kick, four toms, crashes, china, stack", 71 },
+    { "unruly", "Unruly (Karoryfer)", "CC0 1.0", 53, "Funky small kit with left/right overheads; brushes on snare, hats, ride, crash", 85 },
+    { "smdrums", "SM Drums (deeply sampled)", "Public domain", 51, "Deeply sampled, punchy: rock and metal", 0 },
+    { "frankensnare", "Frankensnare (snare collection)", "CC0 1.0", 11, "Sixteen snares from 10\" to 22\"", 20 },
 };
 
 inline constexpr CatPiece kCatalog[] {

@@ -129,8 +129,10 @@ Open the **Build kit** page (top right). Click a starting kit, then swap any pie
   - **Lite**: small downloads, every hit already mixed to stereo. Good for most songs.
   - **Full**: the mics kept apart: **close** mics, **overheads** and **room** (the room only where the library recorded
     one: Virtuosity), and up to 16 velocity layers. Mix them per drum on the **Drum** page (Close / Overheads / Room Mic)
-    and for the whole kit next to Space (Kit mics). Bigger downloads (roughly 2-3x). SM Drums exists only as Lite.
+    and for the whole kit next to Space (Kit mics). Bigger downloads (roughly 1.5-3x). SM Drums exists only as Lite.
     Switching reloads the kit; both editions can be installed side by side.
+- Packs are Ogg Vorbis (11 to 53 MB each, all five Lite packs about 170 MB); packs you already have as FLAC keep
+  working and play at the same level.
 - A pack downloads the first time one of its pieces is picked (the size is shown), into your user folder (Linux
   `~/.config/PercForge/Kits`, Windows `%APPDATA%\PercForge\Kits`), and works offline from then on.
 - **Natural cymbals:** every hit is stereo (overheads and room blended the way the library was recorded, left/right
