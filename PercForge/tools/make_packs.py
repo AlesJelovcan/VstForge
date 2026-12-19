@@ -20,7 +20,10 @@ SRC, OUT = args[0], args[1]
 ONLY = set(args[2:])
 # which mic group each library mic belongs to (Full edition)
 MIC_GROUP = {"kick": "close", "top": "close", "btm": "close", "cl": "close", "kickmic": "close", "snaremic": "close",
-             "mid": "close", "in": "close", "out": "close", "close": "close", "oh": "oh", "ohl": "oh", "ohr": "oh", "room": "room"}
+             "mid": "close", "in": "close", "out": "close", "close": "close", "oh": "oh", "ohl": "oh", "ohr": "oh", "room": "room",
+             # Swirly: dry close mics, "wet" ambience, "wetter" far ambience; Gogodze: kick/snare close, a stereo pair, rooms
+             "scl": "close", "swet": "oh", "swetter": "room",
+             "gkick": "close", "gsnare": "close", "goh": "oh", "gside": "oh", "gfront": "room", "gwndw": "room", "gretro": "room"}
 GROUPS = ["close", "oh", "room"]
 SR = 44100
 MAX_LAYERS, MAX_RR = (16 if "--full" in sys.argv else 10), 4
@@ -313,7 +316,94 @@ def frankensnare():
     return {"id": "frankensnare", "name": "Frankensnare (snare collection)", "licence": "CC0 1.0",
             "credits": "Frankensnare by Karoryfer Samples (karoryfer.com), CC0. Snares from the small to the huge.", "pieces": pieces}
 
-LIBS = {"bigrusty": big_rusty, "virtuosity": virtuosity, "unruly": unruly, "smdrums": smdrums, "frankensnare": frankensnare}
+def swirly():
+    repo = os.path.join(SRC, "karoryfer.swirly-drums")
+    # every hit: its close file(s) in Samples/<piece>/ (snare top + bottom...), the "wet" and "wetter" ambience of the same take
+    spec = [
+        ("kickmarch", "marching bass drum as kick", "kick", {"main": ("marching_kick", None)}),
+        ("kickcajon", "cajon as kick", "kick", {"main": ("cajon_kick", None)}),
+        ("snare", "snare, brushes", "snare", {"main": ("snare_main", None), "rimshot": ("snare_edge", None), "sidestick": ("snare_dig", None)}),
+        ("hat", "hi-hat, brushes", "hihat", {"closed": ("hat_tight", None), "pedal": ("hat_foot", None), "open": ("hat_open", None),
+                                            "half": ("hat_half", None), "splash": ("hat_footsplash", None)}),
+        ("hatquarter", "hi-hat, a quarter open", "hihat", {"closed": ("hat_closed", None), "pedal": ("hat_foot", None), "open": ("hat_quarter", None),
+                                                          "half": ("hat_sizzling", None), "splash": ("hat_footsplash", None)}),
+        ("tomvhi", "8\" tom", "tom", {"main": ("tom_vhi", None)}),
+        ("tommhi", "10\" tom", "tom", {"main": ("tom_mhi", None)}),
+        ("tomxmed", "12\" tom", "tom", {"main": ("tom_xmed", None)}),
+        ("tommlow", "13\" tom", "tom", {"main": ("tom_mlow", None)}),
+        ("tomfloor", "floor tom", "tom", {"main": ("tom_floor", None)}),
+        ("crash", "crash", "crash", {"main": ("crash", None)}),
+        ("crashbroken", "broken crash", "crash", {"main": ("crash_broken", None)}),
+        ("ride", "ride", "ride", {"main": ("ride", None)}),
+        ("china", "china", "china", {"main": ("china", None)}),
+        ("splash", "splash", "splash", {"main": ("splash", None)}),
+        ("splashcracked", "cracked splash", "splash", {"main": ("splash_broken", None)}),
+        ("cowbell", "cowbell", "cowbell", {"main": ("cowbell", None)}),
+        # hand drums: play them from the tom slots
+        ("djembe", "djembe (as a tom)", "tom", {"main": ("djembe", None)}),
+        ("darbouka", "darbouka (as a tom)", "tom", {"main": ("darbouka", None)}),
+        ("bongohi", "high bongo (as a tom)", "tom", {"main": ("hbongo", None)}),
+        ("bongolo", "low bongo (as a tom)", "tom", {"main": ("lbongo", None)}),
+    ]
+    AMB = {"swet": 0.55, "swetter": 0.3}
+    checkout(repo, [f"/Samples/{w}{z[0]}/" for *_, zs in spec for z in zs.values() for w in ("", "wet/", "wetter/")])
+    pieces = []
+    for pid, name, kind, zones in spec:
+        zd = {}
+        for zone, (folder, _) in zones.items():
+            hits = {}
+            for f in files_under(repo, f"Samples/{folder}"):
+                m = re.search(r"_vl(\d+)_rr(\d+)(?:_[a-z]+)?\.wav$", os.path.basename(f))
+                if not m: continue
+                key = (int(m.group(1)), int(m.group(2)))
+                hits.setdefault(key, []).append((f, 1.0, "c", "scl"))
+            for key, parts in hits.items():
+                # the ambience folders mirror the close files (one per close mic of the take)
+                for f, *_ in list(parts):
+                    for mic, g in AMB.items():
+                        w = os.path.join(repo, "Samples", "wet" if mic == "swet" else "wetter", folder, os.path.basename(f))
+                        if os.path.exists(w): parts.append((w, g, "c", mic))
+            zd[zone] = layered(hits)
+        pieces.append({"id": pid, "name": name, "kind": kind, "zones": zd})
+    return {"id": "swirly", "name": "Swirly (Karoryfer)", "licence": "CC0 1.0",
+            "credits": "Swirly Drums by Karoryfer Samples (karoryfer.com), CC0. Punk / indie kit played with brushes, plus hand percussion.",
+            "pieces": pieces}
+
+def gogodze():
+    repo = os.path.join(SRC, "karoryfer.gogodze-phu-vol-ii")
+    # seven mics on every hit: kick and snare close, a stereo pair (oh right, side left), front, window and "retro" rooms
+    MICS = {"gkick": ("kick_mic", 1.0, "c"), "gsnare": ("snare_mic", 1.0, "c"), "goh": ("oh_mic", 0.8, "R"), "gside": ("side_mic", 0.8, "L"),
+            "gfront": ("front_mic", 0.5, "c"), "gwndw": ("wndw_mic", 0.4, "c"), "gretro": ("retro_mic", 0.3, "c")}
+    def drop(**g): return {k: v for k, v in MICS.items() if g.get(k, True)}
+    KICK, SNARE = drop(gsnare=False), drop(gkick=False)
+    spec = [
+        ("kick", "kick", "kick", {"main": ("ks", KICK)}),
+        ("snare", "snare", "snare", {"main": ("sc", SNARE), "rimshot": ("se", SNARE), "sidestick": ("ss", SNARE)}),
+        ("hat", "hi-hat", "hihat", {"closed": ("hc", SNARE), "pedal": ("hf", SNARE), "open": ("ho", SNARE), "half": ("hh", SNARE)}),
+        ("hattight", "hi-hat, tight", "hihat", {"closed": ("ht", SNARE), "pedal": ("hf", SNARE), "open": ("hl", SNARE), "half": ("hh", SNARE)}),
+        ("tomhi", "high tom", "tom", {"main": ("th", SNARE)}),
+        ("tommid", "mid tom", "tom", {"main": ("tm", SNARE)}),
+        ("tomlo", "floor tom", "tom", {"main": ("tl", SNARE)}),
+    ]
+    checkout(repo, [f"/Samples/{folder}/" for folder, *_ in MICS.values()])
+    pieces = []
+    for pid, name, kind, zones in spec:
+        zd = {}
+        for zone, (art, mm) in zones.items():
+            hits = {}
+            for f in files_under(repo, "Samples/kick_mic"):
+                m = re.match(rf"{art}_vl(\d+)_rr(\d+)\.wav$", os.path.basename(f))
+                if not m: continue
+                b = os.path.basename(f)
+                hits[(int(m.group(1)), int(m.group(2)))] = [(os.path.join(repo, "Samples", folder, b), g, place, mic)
+                                                            for mic, (folder, g, place) in mm.items()]
+            zd[zone] = layered(hits)
+        pieces.append({"id": pid, "name": name, "kind": kind, "zones": zd})
+    return {"id": "gogodze", "name": "Gogodze Phu II (Karoryfer)", "licence": "CC0 1.0",
+            "credits": "Gogodze Phu Vol II by Karoryfer Samples (karoryfer.com), CC0. A small kit with seven mics, from lo-fi rooms to close.",
+            "pieces": pieces}
+
+LIBS = {"bigrusty": big_rusty, "virtuosity": virtuosity, "unruly": unruly, "smdrums": smdrums, "frankensnare": frankensnare, "swirly": swirly, "gogodze": gogodze}
 
 # ------------------------------------------------------------------ build
 def finish_window(x, max_s):

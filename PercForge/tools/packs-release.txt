@@ -1,1 +1,1 @@
-kits-2 (2): Ogg Vorbis packs (pack_to_ogg.py --q 4). Change this line to rebuild and re-upload the packs.
+kits-2 (3, + Swirly and Gogodze): Ogg Vorbis packs (pack_to_ogg.py --q 4). Change this line to rebuild and re-upload the packs.

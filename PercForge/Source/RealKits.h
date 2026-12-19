@@ -129,6 +129,18 @@ inline const std::vector<Recipe>& recipes()
           { "unruly/kick20dirty", "frankensnare/maple14muted", "unruly/hat14shank", "unruly/tom13", "", "unruly/tom22", "",
             "unruly/crash16bow", "bigrusty/crashsizzle17", "", "bigrusty/ridesizzle19", "", "", "", "",
             "", "virtuosity/tambourine" } },
+        { "Punk brushes", "Swirly: a marching bass drum as kick, brushed snare and hats, five toms, broken crash and splash",
+          { "swirly/kickmarch", "swirly/snare", "swirly/hat", "swirly/tommhi", "swirly/tommlow", "swirly/tomfloor", "",
+            "swirly/crash", "swirly/crashbroken", "", "swirly/ride", "swirly/china", "swirly/splash", "swirly/splashcracked", "",
+            "swirly/cowbell", "virtuosity/tambourine" } },
+        { "Garage (lo-fi)", "Gogodze: a small kit heard through seven mics, close to far rooms; cymbals from Swirly",
+          { "gogodze/kick", "gogodze/snare", "gogodze/hat", "gogodze/tomhi", "gogodze/tommid", "gogodze/tomlo", "",
+            "swirly/crashbroken", "unruly/crash16bow", "", "swirly/ride", "", "swirly/splashcracked", "", "",
+            "", "virtuosity/tambourine" } },
+        { "Hand drums", "Cajon kick, brushed snare and hats, djembe, darbouka and bongos on the toms",
+          { "swirly/kickcajon", "swirly/snare", "swirly/hatquarter", "swirly/bongohi", "swirly/bongolo", "swirly/djembe", "swirly/darbouka",
+            "swirly/splash", "virtuosity/crashsizzle", "", "virtuosity/ride", "", "", "", "",
+            "swirly/cowbell", "virtuosity/tambourine" } },
     };
     return r;
 }
