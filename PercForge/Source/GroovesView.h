@@ -535,6 +535,7 @@ private:
         gen.feel = settings->getIntValue ("genFeel", 0);
         gen.follow = settings->getBoolValue ("genFollowOn", false);
         gen.dynamics = settings->getBoolValue ("genDynamics", true);
+        gen.live = settings->getBoolValue ("genLive", true);
         gen.variation = (float) settings->getDoubleValue ("genVariation", 0.3);
         gen.swing = (float) settings->getDoubleValue ("genSwing", beatgen::styleOf (gen.style).swing);
         gen.cymbal = settings->getIntValue ("genCymbal", 0);
@@ -560,6 +561,9 @@ private:
         };
         for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox, &partBox, &stopsBox, &timeFeelBox }) b->onChange = changed;
         dynamicsButton.onClick = changed;
+        liveButton.onClick = changed;
+        liveButton.setTooltip ("Plays like a person: fills rush a touch, choruses push ahead, verses sit back, and the "
+                               "playing breathes louder and softer over a song");
         crashStart.onClick = changed;
         ownTempo.onClick = [this] { updateTempoEnabled(); regenerate (false); };
         tempo.onDragEnd = [this] { regenerate (false); };
@@ -632,7 +636,7 @@ private:
 
     std::vector<juce::Component*> genControls()
     {
-        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton, &stopsBox, &dynamicsButton, &timeFeelBox, &followButton, &perDrum,
+        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton, &stopsBox, &dynamicsButton, &liveButton, &timeFeelBox, &followButton, &perDrum,
                  &ownTempo, &tempo, &eachLoop, &songOn, &addSection, &removeSection, &moveLeft, &moveRight, &clearSong };
     }
 
@@ -688,6 +692,7 @@ private:
         }
         row4.removeFromLeft (6);
         dynamicsButton.setBounds (row4.removeFromLeft (130));
+        liveButton.setBounds (row4.removeFromLeft (120));
         songHint = row4.withTrimmedLeft (6);
         r.removeFromTop (6);
         songRect = r.removeFromTop (34);
@@ -733,6 +738,7 @@ private:
         fillLenBox.setSelectedId (juce::jlimit (0, 4, gen.fillLength) + 1, juce::dontSendNotification);
         stopsBox.setSelectedId (juce::jlimit (0, beatgen::kNumStops - 1, gen.stops) + 1, juce::dontSendNotification);
         dynamicsButton.setToggleState (gen.dynamics, juce::dontSendNotification);
+        liveButton.setToggleState (gen.live, juce::dontSendNotification);
         timeFeelBox.setSelectedId (juce::jlimit (0, 3, gen.feel) + 1, juce::dontSendNotification);
         updateFollowButton();
         cymBox.setSelectedId (juce::jlimit (0, beatgen::kNumCymbals - 1, gen.cymbal) + 1, juce::dontSendNotification);
@@ -760,6 +766,7 @@ private:
         gen.fillLength = juce::jlimit (0, 4, fillLenBox.getSelectedId() - 1);
         gen.stops = juce::jlimit (0, beatgen::kNumStops - 1, stopsBox.getSelectedId() - 1);
         gen.dynamics = dynamicsButton.getToggleState();
+        gen.live = liveButton.getToggleState();
         gen.feel = juce::jlimit (0, 3, timeFeelBox.getSelectedId() - 1);
         gen.cymbal = juce::jmax (0, cymBox.getSelectedId() - 1);
         gen.crashStart = crashStart.getToggleState();
@@ -880,6 +887,7 @@ private:
         settings->setValue ("genFillLength", gen.fillLength);
         settings->setValue ("genStops", gen.stops);
         settings->setValue ("genDynamics", gen.dynamics);
+        settings->setValue ("genLive", gen.live);
         settings->setValue ("genFeel", gen.feel);
         settings->setValue ("genFollowOn", gen.follow);
         settings->setValue ("genVariation", gen.variation);
@@ -1394,6 +1402,7 @@ private:
     static constexpr int kBarChoices[] { 1, 2, 4, 8, 12, 16, 24, 32 };
     juce::TextButton filesTab { "My MIDI files" }, genTab { "Beat generator" };
     juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox, partBox, stopsBox;
+    juce::ToggleButton liveButton { "Live drummer" };
     juce::ToggleButton dynamicsButton { "Part dynamics" }, perDrum { "Drag: one track per drum" };
     juce::ComboBox timeFeelBox;
     juce::TextButton followButton { "Kick follows the band..." };

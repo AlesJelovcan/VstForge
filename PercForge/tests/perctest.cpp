@@ -1,4 +1,5 @@
 #include <cstring>
+#include <set>
 // PercForge engine tests: multi-hit detection, channel strip, glue, velocity-aware sample picking.
 // Plain g++, no JUCE:  PercForge/tests/run.sh
 #include "DrumEngine.h"
@@ -780,8 +781,9 @@ static void testBeatGen()
         {
             std::vector<std::pair<long, int>> v;
             for (const auto& x : g)
-                if (x.beat >= bar * 4.0 + 0.01 && x.beat < bar * 4.0 + 4.0)   // (beat 1 may hold a crash)
-                    v.push_back ({ std::lround ((x.beat - bar * 4.0) * 1000.0), x.note });
+                if (x.beat >= bar * 4.0 + 0.02 && x.beat < bar * 4.0 + 4.0 - 0.02)   // (beat 1 may hold a crash; strokes are loose)
+                    v.push_back ({ std::lround ((x.beat - bar * 4.0) * 24.0), x.note });   // (cymbal strokes are a little loose in time)
+            std::sort (v.begin(), v.end());
             return v;
         };
         Settings d;
@@ -806,7 +808,7 @@ static void testBeatGen()
         int tripletHits = 0, fillsSeen = 0;
         for (uint32_t seed = 1; seed <= 12; ++seed)
         {
-            Settings t; t.style = 0; t.bars = 4; t.fillEvery = 4; t.fillLength = 1; t.fillFeel = 2; t.seed = seed;
+            Settings t; t.style = 0; t.bars = 4; t.fillEvery = 4; t.fillLength = 1; t.fillFeel = 2; t.seed = seed; t.live = false;
             bool any = false;
             for (const auto& x : generate (t))
                 if (x.beat >= 14.0 && x.beat < 16.0)
@@ -1020,7 +1022,7 @@ static void testBeatGen()
         for (uint32_t seed = 1; seed <= 30; ++seed)
         {
             Settings f; f.style = 0; f.bars = 2; f.fillEvery = 2; f.fillLength = 1; f.variation = 0.0f; f.crashStart = false;
-            f.fillFeel = 1; f.seed = seed;
+            f.fillFeel = 1; f.seed = seed; f.live = false;
             std::vector<double> spots;
             for (const auto& h : generate (f))
             {
@@ -1030,6 +1032,41 @@ static void testBeatGen()
             fillsWithDoubles += spots.empty() ? 0 : 1;
         }
         check (fillsWithDoubles >= 5 && fillsWithDoubles <= 25, "fills: some have doubles (32nds), not all", fillsWithDoubles);
+    }
+    // a drummer, not a machine: cymbal strokes vary, the crash after a fill is harder, the foot closes an open hat,
+    // chorus hats are loose, a live drummer pushes the chorus
+    {
+        using namespace beatgen;
+        Settings r; r.style = 0; r.bars = 4; r.variation = 0.0f; r.fillEvery = 2; r.crashStart = false; r.cymbal = 3; r.seed = 11;   // ride
+        std::set<int> rideVels;
+        float afterFill = 0.0f, plain = 0.0f;
+        for (const auto& h : generate (r))
+        {
+            if (h.note == kRide) rideVels.insert ((int) std::lround (h.vel * 127.0f));
+            if ((h.note == kCrash || h.note == kCrash2) && std::abs (h.beat - 8.0) < 1e-9) afterFill = h.vel;
+        }
+        Settings c = r; c.crashStart = true; c.fillEvery = 0;
+        for (const auto& h : generate (c)) if ((h.note == kCrash || h.note == kCrash2) && h.beat < 1e-9) plain = h.vel;
+        check (rideVels.size() >= 8, "drummer: no two ride strokes alike", (double) rideVels.size());
+        check (afterFill > plain + 0.05f, "drummer: the crash after a fill comes harder", afterFill * 127.0);
+        Settings o; o.style = 0; o.bars = 2; o.variation = 0.0f; o.fillEvery = 0; o.crashStart = false; o.seed = 2;
+        // a pattern with an open hat on the "and" of 1 and nothing on 2: the foot closes it on 2
+        editedStyle() = makeUserStyle ("open", 0, { { kKick, "x.......x......." }, { kSnare, "....x.......x..." }, { kCym, "x.......x.x.x.x." },
+                                                    { kOpenHat, "..x............." } });
+        Settings op = o; op.style = kEditStyle;
+        bool closedOn2 = false;
+        for (const auto& h : generate (op)) closedOn2 = closedOn2 || (h.note == kPedal && std::abs (h.beat - 1.0) < 0.02);
+        editedStyle().reset();
+        check (closedOn2, "drummer: the foot closes an open hat on the next beat");
+        Settings ch = o; ch.part = kChorus; ch.variation = 0.0f; ch.live = false;
+        int half = 0, open = 0;
+        for (const auto& h : generate (ch)) { half += h.note == kHalfOpen; open += h.note == kOpenHat; }
+        check (half > 0 && open > 0, "drummer: chorus hats open on the beats, half-open between", half);
+        auto firstSnare = [] (const std::vector<Hit>& g) { for (const auto& h : g) if (h.note == kSnare) return h.beat; return -1.0; };
+        Settings lv = ch; lv.live = true;
+        check (firstSnare (generate (lv)) < firstSnare (generate (ch)) - 0.005, "drummer: live pushes the chorus a touch");
+        check (! songFromText ("0 4 4 1 0.300 0.000 0 1 5 4 4 0 2 0 1 0 0;")[0].live && songFromText (songToText ({ lv }))[0].live,
+               "song text keeps live; older songs play without it");
     }
     // your own styles (step editor): saved as text, numbered apart from the built-in ones, deleting keeps the numbers
     {
