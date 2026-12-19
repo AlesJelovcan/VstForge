@@ -48,7 +48,22 @@ struct Style
     bool metal = false;        // fills keep a double kick under them
     int num = 4, den = 4;      // time signature; the bar is num * 4 / den quarter notes long (7/8 = 3.5)
     const char* groups = nullptr;   // odd meters: the pulse groups in eighths ("223" = 2+2+3); none = every beat
+    float feel = 0.0f;         // where the style sits: > 0 laid back (snare late), < 0 pushed (on top); 0 = from its group
 };
+
+// where a style sits against the beat (beats the snare moves; + = late): its own, or its group's habit
+inline float styleFeel (const Style& st)
+{
+    if (st.feel != 0.0f) return st.feel;
+    const std::string g (st.group), n (st.name);
+    if (g == "Hip hop" && n != "Drum and bass") return 0.035f;   // behind the beat
+    if (n.find ("Neo-soul") != std::string::npos || n.find ("Gospel") != std::string::npos || n.find ("Reggae") != std::string::npos
+        || n.find ("dembow") != std::string::npos || n.find ("Purdie") != std::string::npos)
+        return 0.03f;
+    if (g == "Punk" || n.find ("Thrash") != std::string::npos || n == "Drum and bass" || n.find ("Train") != std::string::npos)
+        return -0.02f;   // on top of the beat
+    return 0.0f;
+}
 
 // a style's bar in quarter notes, and where its pulses fall (steps): every quarter, or the eighth-note groups
 inline double barQuarters (const Style& st) { return st.num * 4.0 / st.den; }
@@ -284,6 +299,19 @@ inline const std::vector<Style>& styles()
           0.0f, false, false, false, false, false, 9, 8, "2223" },
         { "Afro 12/8 (bell)", "Latin / Reggae", 12, 100, kCowbell,
           { { kKick, "x.....x....." }, { kRim, "...x.....x.." }, { kCym, "x.x.xx.x.x.x" } } },
+        // ---- more Latin, funk and gospel
+        { "Son clave (3-2) on the side stick", "Latin / Reggae", 16, 100, kHat,
+          { { kKick, "......x.....x..." }, { kSide, "x..x..x.............x...x......." }, { kCym, "x.x.x.x.x.x.x.x." } } },
+        { "Cascara (2-3) on the ride", "Latin / Reggae", 16, 105, kRide,
+          { { kKick, "......x.....x..." }, { kSide, "....x...x.......x..x..x........." }, { kCym, "x.xx.x.xx.x.x.x." } } },
+        { "Songo", "Latin / Reggae", 16, 110, kCowbell,
+          { { kKick, "...x..x....x..x." }, { kSnare, "g.gXg.g.gXg.gx.g" }, { kCym, "x.x.x.x.x.x.x.x." } }, 0.0f, true },
+        { "Mozambique", "Latin / Reggae", 16, 115, kCowbell,
+          { { kKick, "x...x...x...x..." }, { kSnare, "..x..x.x..x..x.x" }, { kCym, "x.x.x.xx.xx.x.xx" } } },
+        { "Purdie shuffle (half-time)", "Shuffle / Jazz", 12, 90, kHat,
+          { { kKick, "x.......x.x.x.....x.x..." }, { kSnare, ".g..g.X..g...g..g.X..g.g" }, { kCym, "x.xx.xx.xx.x" } }, 0.0f, true },
+        { "Gospel chops (16th triplets)", "Funk / Soul", 24, 100, kHat,
+          { { kKick, "x.....x..x..x.....x..x.." }, { kSnare, "...X.....g.g..g...X...gg" }, { kCym, "..x.x...x.x...x.x...x.x." } }, 0.0f, true },
     };
     return s;
 }
@@ -450,7 +478,31 @@ struct Settings
     int stops = 0;          // Stops: none, build-up, stop at the end, stop-time, band hits, pushes
     bool dynamics = true;   // parts play at their own level (verse softer, chorus full)
     bool buildUp = false;   // build up into the next section (set by generateSong before a chorus; not saved)
+    bool follow = false;    // the kick follows the band (followPattern(): from a MIDI file or heard on the Trigger input)
+    int feel = 0;           // 0 = the style's own, 1 = on the grid, 2 = laid back, 3 = pushed
 };
+
+// the band's rhythm the kick follows: note starts in quarter notes, looping every `length` quarters. UI thread only.
+struct FollowPattern { std::vector<double> beats; double length = 0.0; };
+inline FollowPattern& followPattern() { static FollowPattern f; return f; }
+// note starts (quarter notes) -> a pattern: chords and flams merged, looping over whole bars of barLen
+inline FollowPattern makeFollow (std::vector<double> starts, double barLen, double from = -1.0)
+{
+    FollowPattern f;
+    if (starts.empty() || barLen <= 0.0) return f;
+    std::sort (starts.begin(), starts.end());
+    if (from < 0.0) from = std::floor (starts.front() / barLen + 1e-9) * barLen;
+    for (double b : starts)
+        if (b >= from - 1e-9 && (f.beats.empty() || b - from - f.beats.back() > 0.12)) f.beats.push_back (std::max (0.0, b - from));
+    const int bars = std::clamp ((int) std::ceil ((f.beats.empty() ? 0.0 : f.beats.back() + 1e-6) / barLen), 1, 64);
+    f.length = bars * barLen;
+    return f;
+}
+inline const char* feelName (int f)
+{
+    static const char* n[] { "Feel: the style's own", "Feel: on the grid", "Feel: laid back", "Feel: pushed" };
+    return n[std::clamp (f, 0, 3)];
+}
 
 // stops and hits: how the band (and the drums with it) breaks the groove
 enum Stops { kNoStops, kBuildUp, kStopAtEnd, kStopTime, kBandHits, kPushes, kNumStops };
@@ -537,6 +589,16 @@ inline std::vector<Hit> generate (const Settings& set)
 
     struct StepHit { int step; int note; float vel; double sub; };   // sub: fraction of a step (rolls)
     std::vector<Hit> out;
+    // feel: the snare (and a little the cymbals) late = laid back, early = pushed
+    const float feelBeats = set.feel == 1 ? 0.0f : set.feel == 2 ? 0.035f : set.feel == 3 ? -0.02f : styleFeel (st);
+    auto feelOf = [feelBeats] (int note)
+    {
+        if (note == kSnare || note == kSide || note == kRim) return feelBeats;
+        if (note == kHat || note == kOpenHat || note == kHalfOpen || note == kRide || note == kBell || note == kPedal || note == kCowbell)
+            return feelBeats * (feelBeats > 0.0f ? 0.4f : 1.0f);
+        return 0.0f;
+    };
+    const double totalBeats = bars * barLen;
     // dynamics: the verse sits back, intro and bridge a little, the chorus is full
     const float partGain = ! set.dynamics ? 1.0f : part == kVerse ? 0.84f : part == kIntro || part == kBridge ? 0.9f : 1.0f;
     const bool buildUp = set.stops == kBuildUp || set.buildUp;
@@ -571,6 +633,20 @@ inline std::vector<Hit> generate (const Settings& set)
                 const float v = i < len ? velocityOf (ln.steps[i]) : 0.0f;
                 if (v > 0.0f) h.push_back ({ s, ln.note == kCym ? cym : ln.note, v, 0.0 });
             }
+        }
+        // the kick follows the band: its note starts on this style's grid (the pattern loops)
+        if (set.follow && ! followPattern().beats.empty() && followPattern().length > 0.0)
+        {
+            const auto& fp = followPattern();
+            h.erase (std::remove_if (h.begin(), h.end(), [] (const StepHit& x) { return x.note == kKick; }), h.end());
+            const double barStart = bar * barLen;
+            for (double rep = std::floor ((barStart - stepBeats) / fp.length) * fp.length; rep < barStart + barLen; rep += fp.length)
+                for (double b : fp.beats)
+                {
+                    const int s0 = (int) std::lround ((rep + b - barStart) / stepBeats);
+                    if (s0 >= 0 && s0 < steps && ! has (s0, kKick))
+                        h.push_back ({ s0, kKick, (onPulse (s0) ? 104.0f : 92.0f) / 127.0f, 0.0 });
+                }
         }
         // the part: count-in = sticks on every beat and nothing else
         if (part == kCountIn)
@@ -914,6 +990,7 @@ inline std::vector<Hit> generate (const Settings& set)
             double t = (x.step + x.sub) * stepBeats;
             if (straightSixteenths && x.step % 2 == 1 && x.sub == 0.0) t += swing * stepBeats / 3.0;
             const float accent = part == kChorus && set.dynamics && (x.note == kKick || x.note == kSnare) ? 1.05f : 1.0f;
+            t = std::clamp (bar * barLen + t + feelOf (x.note), 0.0, totalBeats - 1e-6) - bar * barLen;
             out.push_back ({ bar * barLen + t, x.note, std::clamp (x.vel * partGain * accent, 1.0f / 127.0f, 1.0f) });
         }
     }
@@ -990,9 +1067,9 @@ inline std::string songToText (const std::vector<Settings>& sections)
     char buf[160];
     for (const auto& x : sections)
     {
-        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d %d %d %d;", x.style, x.bars, x.fillEvery, x.fillLength,
+        std::snprintf (buf, sizeof (buf), "%d %d %d %d %.3f %.3f %d %d %u %d %d %d %d %d %d %d %d;", x.style, x.bars, x.fillEvery, x.fillLength,
                        (double) x.variation, (double) x.swing, x.cymbal, x.crashStart ? 1 : 0, (unsigned) x.seed,
-                       x.diceEvery, x.varyEvery, x.fillFeel, x.part, x.stops, x.dynamics ? 1 : 0);
+                       x.diceEvery, x.varyEvery, x.fillFeel, x.part, x.stops, x.dynamics ? 1 : 0, x.follow ? 1 : 0, x.feel);
         t += buf;
     }
     return t;
@@ -1006,12 +1083,12 @@ inline std::vector<Settings> songFromText (const std::string& t)
     {
         const size_t end = std::min (t.find (';', pos), t.size());
         Settings x;
-        int crash = 1, dyn = 0;   // older songs (13 fields) play without the parts' dynamics, as they did
+        int crash = 1, dyn = 0, follow = 0;   // older songs (13 fields) play without the parts' dynamics, as they did
         unsigned seed = 1;
         // older songs have the first 9 fields: their bars each roll their own variation, as they did
-        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d %d %d %d", &x.style, &x.bars, &x.fillEvery,
+        if (std::sscanf (t.substr (pos, end - pos).c_str(), "%d %d %d %d %f %f %d %d %u %d %d %d %d %d %d %d %d", &x.style, &x.bars, &x.fillEvery,
                          &x.fillLength, &x.variation, &x.swing, &x.cymbal, &crash, &seed, &x.diceEvery, &x.varyEvery, &x.fillFeel,
-                         &x.part, &x.stops, &dyn) >= 9)
+                         &x.part, &x.stops, &dyn, &follow, &x.feel) >= 9)
         {
             if (! isUserStyle (x.style)) x.style = std::clamp (x.style, 0, (int) styles().size() - 1);
             x.bars = std::clamp (x.bars, 1, 256);
@@ -1021,6 +1098,8 @@ inline std::vector<Settings> songFromText (const std::string& t)
             x.stops = std::clamp (x.stops, 0, kNumStops - 1);
             x.fillLength = std::clamp (x.fillLength, 0, 4);
             x.dynamics = dyn != 0;
+            x.follow = follow != 0;
+            x.feel = std::clamp (x.feel, 0, 3);
             out.push_back (x);
         }
         pos = end + 1;

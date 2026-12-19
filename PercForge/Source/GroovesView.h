@@ -114,7 +114,7 @@ public:
         o.osxLibrarySubFolder = "Application Support";
         settings = std::make_unique<juce::PropertiesFile> (o);
 
-        dragHandle.fileToDrag = [this] { return currentFile(); };
+        dragHandle.fileToDrag = [this] { return genMode && perDrum.getToggleState() ? perDrumFile (genFile) : currentFile(); };
         dragHandle.setTooltip ("Press here and drag onto a track (or the empty space below the tracks) to put this groove in your song");
         addAndMakeVisible (dragHandle);
         saveButton.setTooltip ("Save this groove as a .mid file, e.g. into your project folder. In REAPER: Insert > Media file.");
@@ -230,6 +230,8 @@ public:
         if (genMode && proc.hostBpm.load() > 0.0 && std::abs (proc.hostBpm.load() - genHostBpm) > 0.01)
             regenerate (false);   // the song's tempo changed (the file is written in it, also with an own tempo)
         updateQueue();
+        if (proc.isListening())
+            followButton.setButtonText ("Stop listening (" + juce::String (proc.heardCount()) + " hits)");
     }
 
     void paint (juce::Graphics& g) override
@@ -407,6 +409,18 @@ private:
         stopsBox.setTooltip ("Where the band breaks the groove: a build-up (louder, a snare build, a cymbal swell), a stop at the end "
                              "(one hit, the crash grabbed, a pickup), stop-time (a hit on every 1), band hits, or pushes (the crash on "
                              "the last \"and\" before every 4th bar). In a song, a section before a chorus builds up by itself");
+        for (int i = 0; i < 4; ++i) timeFeelBox.addItem (beatgen::feelName (i), i + 1);
+        timeFeelBox.setTooltip ("Where the drums sit against the beat: laid back (the snare a little late, hip hop, soul, reggae), "
+                            "pushed (on top of the beat, punk, thrash), on the grid, or what the style usually does");
+        followButton.getProperties().set ("noLed", true);
+        followButton.setTooltip ("The kick plays where the band plays: take the rhythm from a bass or guitar MIDI file, or "
+                                 "listen to it on PercForge's Trigger input while your song plays");
+        followButton.onClick = [this] { followMenu(); };
+        perDrum.setTooltip ("Dragging gives a MIDI file with one track per drum (kick, snare, hi-hat, toms, cymbals...), "
+                            "so each lands on its own track");
+        perDrum.setToggleState (settings->getBoolValue ("genPerDrum", false), juce::dontSendNotification);
+        perDrum.onClick = [this] { settings->setValue ("genPerDrum", perDrum.getToggleState()); regenerate (false); };
+        loadFollow();
         dynamicsButton.setTooltip ("Each part at its own level: the verse softer, intro and bridge a little, the chorus full");
         setupCombo (feelBox, { "Auto", "Straight", "Triplets" });
         for (int i = 0; i < beatgen::kNumParts; ++i) partBox.addItem (beatgen::partName (i), i + 1);
@@ -518,6 +532,8 @@ private:
         gen.fillEvery = settings->getIntValue ("genFillEvery", 4);
         gen.fillLength = settings->getIntValue ("genFillLength", 1);
         gen.stops = settings->getIntValue ("genStops", 0);
+        gen.feel = settings->getIntValue ("genFeel", 0);
+        gen.follow = settings->getBoolValue ("genFollowOn", false);
         gen.dynamics = settings->getBoolValue ("genDynamics", true);
         gen.variation = (float) settings->getDoubleValue ("genVariation", 0.3);
         gen.swing = (float) settings->getDoubleValue ("genSwing", beatgen::styleOf (gen.style).swing);
@@ -542,7 +558,7 @@ private:
             readGenSettings();
             regenerate (true);
         };
-        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox, &partBox, &stopsBox }) b->onChange = changed;
+        for (auto* b : { &barsBox, &fillBox, &fillLenBox, &cymBox, &feelBox, &sameBox, &varyBox, &partBox, &stopsBox, &timeFeelBox }) b->onChange = changed;
         dynamicsButton.onClick = changed;
         crashStart.onClick = changed;
         ownTempo.onClick = [this] { updateTempoEnabled(); regenerate (false); };
@@ -616,7 +632,7 @@ private:
 
     std::vector<juce::Component*> genControls()
     {
-        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton, &stopsBox, &dynamicsButton,
+        return { &styleBox, &editSteps, &partBox, &wholeSong, &barsBox, &fillBox, &fillLenBox, &feelBox, &sameBox, &varyBox, &cymBox, &crashStart, &variation, &swing, &newButton, &surpriseButton, &stopsBox, &dynamicsButton, &timeFeelBox, &followButton, &perDrum,
                  &ownTempo, &tempo, &eachLoop, &songOn, &addSection, &removeSection, &moveLeft, &moveRight, &clearSong };
     }
 
@@ -655,7 +671,14 @@ private:
         editSteps.setBounds (row3.removeFromLeft (110).reduced (0, 1));
         row3.removeFromLeft (12);
         stopsBox.setBounds (row3.removeFromLeft (170).reduced (0, 1));
-        r.removeFromTop (10);
+        r.removeFromTop (8);
+        auto row35 = r.removeFromTop (28);
+        timeFeelBox.setBounds (row35.removeFromLeft (190).reduced (0, 1));
+        row35.removeFromLeft (12);
+        followButton.setBounds (row35.removeFromLeft (210).reduced (0, 1));
+        perDrum.setBounds (row35.removeFromRight (230));
+        followRect = row35.withTrimmedLeft (8);
+        r.removeFromTop (8);
         auto row4 = r.removeFromTop (26);
         songOn.setBounds (row4.removeFromLeft (120));
         for (auto* b : { &addSection, &removeSection, &moveLeft, &moveRight, &clearSong, &wholeSong })
@@ -710,6 +733,8 @@ private:
         fillLenBox.setSelectedId (juce::jlimit (0, 4, gen.fillLength) + 1, juce::dontSendNotification);
         stopsBox.setSelectedId (juce::jlimit (0, beatgen::kNumStops - 1, gen.stops) + 1, juce::dontSendNotification);
         dynamicsButton.setToggleState (gen.dynamics, juce::dontSendNotification);
+        timeFeelBox.setSelectedId (juce::jlimit (0, 3, gen.feel) + 1, juce::dontSendNotification);
+        updateFollowButton();
         cymBox.setSelectedId (juce::jlimit (0, beatgen::kNumCymbals - 1, gen.cymbal) + 1, juce::dontSendNotification);
         crashStart.setToggleState (gen.crashStart, juce::dontSendNotification);
         variation.setValue (gen.variation * 100.0, juce::dontSendNotification);
@@ -735,6 +760,7 @@ private:
         gen.fillLength = juce::jlimit (0, 4, fillLenBox.getSelectedId() - 1);
         gen.stops = juce::jlimit (0, beatgen::kNumStops - 1, stopsBox.getSelectedId() - 1);
         gen.dynamics = dynamicsButton.getToggleState();
+        gen.feel = juce::jlimit (0, 3, timeFeelBox.getSelectedId() - 1);
         gen.cymbal = juce::jmax (0, cymBox.getSelectedId() - 1);
         gen.crashStart = crashStart.getToggleState();
         gen.variation = (float) variation.getValue() / 100.0f;
@@ -854,6 +880,8 @@ private:
         settings->setValue ("genFillLength", gen.fillLength);
         settings->setValue ("genStops", gen.stops);
         settings->setValue ("genDynamics", gen.dynamics);
+        settings->setValue ("genFeel", gen.feel);
+        settings->setValue ("genFollowOn", gen.follow);
         settings->setValue ("genVariation", gen.variation);
         settings->setValue ("genSwing", gen.swing);
         settings->setValue ("genCymbal", gen.cymbal);
@@ -948,6 +976,7 @@ private:
         auto sigs = beatgen::meters (isSong ? song : std::vector<beatgen::Settings> { gen });
         for (auto& m : sigs) m.beat *= fileBpm / genBpm;
         writeMidi (fileHits, fileBpm, genFile, isSong ? "PercForge song" : beatgen::styleOf (gen.style).name, markers, sigs);
+        writeMidi (fileHits, fileBpm, perDrumFile (genFile), isSong ? "PercForge song" : beatgen::styleOf (gen.style).name, markers, sigs, true);
     }
 
     // "Each loop": the next pass waits in the player and starts exactly at the loop point
@@ -1035,7 +1064,8 @@ private:
     {
         g.setFont (juce::FontOptions (11.0f));
         g.setColour (Colours::dimText);
-        g.setColour (Colours::dimText);
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawText (followInfo(), followRect, juce::Justification::centredLeft, true);
         if (song.empty())
         {
             g.setColour (Colours::outline);
@@ -1082,34 +1112,48 @@ private:
 
     static void writeMidi (const std::vector<beatgen::Hit>& hits, double bpm, const juce::File& f, const char* trackName,
                            const std::vector<std::pair<double, juce::String>>& markers = {},
-                           const std::vector<beatgen::Meter>& sigs = {})
+                           const std::vector<beatgen::Meter>& sigs = {}, bool perDrumTracks = false)
     {
         constexpr int ppq = 960;
-        juce::MidiMessageSequence seq;
-        auto meta = juce::MidiMessage::textMetaEvent (3, trackName);
-        meta.setTimeStamp (0);
-        seq.addEvent (meta);
-        auto tempo = juce::MidiMessage::tempoMetaEvent ((int) std::lround (60000000.0 / bpm));
-        tempo.setTimeStamp (0);
-        seq.addEvent (tempo);
-        if (sigs.empty())
-            seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4), 0.0);
-        for (const auto& m : sigs)   // the DAW's bars follow the groove's time signatures
-            seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (m.num, m.den), std::round (m.beat * ppq));
-        for (const auto& [beat, name] : markers)
-            seq.addEvent (juce::MidiMessage::textMetaEvent (6, name), std::round (beat * ppq));   // 6 = marker
-        for (const auto& h : hits)
+        static const char* groupNames[] { "Kick", "Snare", "Hi-hat", "Toms", "Cymbals", "Ride", "Percussion" };
+        // one track, or one per drum group (the first one that plays carries the tempo, time signatures and markers,
+        // so no empty track lands in the DAW)
+        std::vector<int> groups;
+        if (perDrumTracks)
         {
-            const double t = std::round (h.beat * ppq);
-            const auto vel = (juce::uint8) juce::jlimit (1, 127, (int) std::lround (h.vel * 127.0f));
-            seq.addEvent (juce::MidiMessage::noteOn (10, h.note, vel), t);
-            seq.addEvent (juce::MidiMessage::noteOff (10, h.note), t + ppq / 8);
+            for (int g = 0; g < 7; ++g)
+                if (std::any_of (hits.begin(), hits.end(), [g] (const beatgen::Hit& h) { return drumGroup (h.note) == g; })) groups.push_back (g);
         }
-        seq.sort();
-        seq.updateMatchedPairs();
+        if (groups.empty()) groups.push_back (-1);
         juce::MidiFile mf;
         mf.setTicksPerQuarterNote (ppq);
-        mf.addTrack (seq);
+        for (size_t gi = 0; gi < groups.size(); ++gi)
+        {
+            const int g = groups[gi];
+            juce::MidiMessageSequence seq;
+            seq.addEvent (juce::MidiMessage::textMetaEvent (3, g < 0 ? juce::String (trackName) : juce::String (groupNames[g])), 0.0);
+            if (gi == 0)
+            {
+                seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::lround (60000000.0 / bpm)), 0.0);
+                if (sigs.empty())
+                    seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4), 0.0);
+                for (const auto& m : sigs)   // the DAW's bars follow the groove's time signatures
+                    seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (m.num, m.den), std::round (m.beat * ppq));
+                for (const auto& [beat, name] : markers)
+                    seq.addEvent (juce::MidiMessage::textMetaEvent (6, name), std::round (beat * ppq));   // 6 = marker
+            }
+            for (const auto& h : hits)
+            {
+                if (g >= 0 && drumGroup (h.note) != g) continue;
+                const double t = std::round (h.beat * ppq);
+                const auto vel = (juce::uint8) juce::jlimit (1, 127, (int) std::lround (h.vel * 127.0f));
+                seq.addEvent (juce::MidiMessage::noteOn (10, h.note, vel), t);
+                seq.addEvent (juce::MidiMessage::noteOff (10, h.note), t + ppq / 8);
+            }
+            seq.sort();
+            seq.updateMatchedPairs();
+            mf.addTrack (seq);
+        }
         f.deleteFile();
         juce::FileOutputStream out (f);
         if (out.openedOk())
@@ -1344,7 +1388,133 @@ private:
     static constexpr int kBarChoices[] { 1, 2, 4, 8, 12, 16, 24, 32 };
     juce::TextButton filesTab { "My MIDI files" }, genTab { "Beat generator" };
     juce::ComboBox styleBox, barsBox, fillBox, fillLenBox, cymBox, feelBox, sameBox, varyBox, partBox, stopsBox;
-    juce::ToggleButton dynamicsButton { "Part dynamics" };
+    juce::ToggleButton dynamicsButton { "Part dynamics" }, perDrum { "Drag: one track per drum" };
+    juce::ComboBox timeFeelBox;
+    juce::TextButton followButton { "Kick follows the band..." };
+    juce::Rectangle<int> followRect;
+    std::unique_ptr<juce::FileChooser> followChooser;
+
+    juce::String followInfo() const
+    {
+        const auto& f = beatgen::followPattern();
+        if (proc.isListening()) return "Play your song: PercForge listens on its Trigger input";
+        if (f.beats.empty()) return {};
+        const int bars = (int) std::lround (f.length / 4.0);
+        return juce::String (gen.follow ? "Kick follows: " : "Kick follow is off: ") + juce::String ((int) f.beats.size()) + " notes over "
+               + juce::String (juce::jmax (1, bars)) + (bars == 1 ? " bar" : " bars");
+    }
+
+    void updateFollowButton()
+    {
+        followButton.setButtonText (proc.isListening() ? "Stop listening" : gen.follow ? "Kick follows the band: on" : "Kick follows the band...");
+        repaint (followRect);
+    }
+
+    void followMenu()
+    {
+        if (proc.isListening()) { stopListening(); return; }
+        juce::PopupMenu m;
+        const bool have = ! beatgen::followPattern().beats.empty();
+        m.addItem (1, "Off (the style's own kick)", true, ! gen.follow);
+        m.addItem (2, "On (the rhythm taken last time)", have, gen.follow && have);
+        m.addSeparator();
+        m.addItem (3, "Take the rhythm from a MIDI file (bass, guitar)...");
+        m.addItem (4, "Listen: play your song into the Trigger input");
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (followButton), [this] (int r)
+        {
+            if (r == 1 || r == 2) { gen.follow = r == 2; updateFollowButton(); regenerate (true); }
+            if (r == 3) chooseFollowFile();
+            if (r == 4) { proc.setListening (true); updateFollowButton(); repaint(); }
+        });
+    }
+
+    void stopListening()
+    {
+        proc.setListening (false);
+        double barStart = 0.0, barLen = 4.0;
+        const auto hits = proc.heardHits (barStart, barLen);
+        if (hits.size() >= 2)
+        {
+            setFollow (beatgen::makeFollow (hits, barLen, barStart < 0.0 ? -1.0 : barStart));
+            gen.follow = true;
+        }
+        updateFollowButton();
+        regenerate (true);
+    }
+
+    void chooseFollowFile()
+    {
+        followChooser = std::make_unique<juce::FileChooser> ("A MIDI file with the band's rhythm (bass or guitar)", folder, "*.mid;*.midi");
+        followChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            auto pattern = followFromMidi (f);
+            if (pattern.beats.empty()) return;
+            setFollow (pattern);
+            gen.follow = true;
+            updateFollowButton();
+            regenerate (true);
+        });
+    }
+
+    // the note starts of a MIDI file in quarter notes: the melodic channels (not 10, the drums) if there are any
+    static beatgen::FollowPattern followFromMidi (const juce::File& f)
+    {
+        juce::FileInputStream in (f);
+        juce::MidiFile mf;
+        if (! in.openedOk() || ! mf.readFrom (in) || mf.getTimeFormat() <= 0) return {};
+        const double tpq = mf.getTimeFormat();
+        std::vector<double> melodic, all;
+        int num = 4, den = 4;
+        bool sigFound = false;
+        for (int t = 0; t < mf.getNumTracks(); ++t)
+            for (const auto* ev : *mf.getTrack (t))
+            {
+                const auto& m = ev->message;
+                if (m.isTimeSignatureMetaEvent() && ! sigFound) { m.getTimeSignatureInfo (num, den); sigFound = true; }
+                if (! m.isNoteOn() || m.getVelocity() == 0) continue;
+                all.push_back (m.getTimeStamp() / tpq);
+                if (m.getChannel() != 10) melodic.push_back (m.getTimeStamp() / tpq);
+            }
+        return beatgen::makeFollow (melodic.empty() ? all : melodic, num * 4.0 / juce::jmax (1, den));
+    }
+
+    void setFollow (const beatgen::FollowPattern& p)
+    {
+        beatgen::followPattern() = p;
+        juce::String t (p.length, 4);
+        t << ";";
+        for (double b : p.beats) t << juce::String (b, 4) << " ";
+        settings->setValue ("genFollow", t);
+        settings->saveIfNeeded();
+    }
+
+    void loadFollow()
+    {
+        const auto t = settings->getValue ("genFollow");
+        beatgen::FollowPattern p;
+        p.length = t.upToFirstOccurrenceOf (";", false, false).getDoubleValue();
+        for (const auto& b : juce::StringArray::fromTokens (t.fromFirstOccurrenceOf (";", false, false), " ", ""))
+            if (b.isNotEmpty()) p.beats.push_back (b.getDoubleValue());
+        if (p.length > 0.0 && ! p.beats.empty()) beatgen::followPattern() = p;
+    }
+
+    // one track per drum: grouped the way a mix is (kick, snare, hats, toms, cymbals, ride, the rest)
+    static int drumGroup (int note)
+    {
+        switch (note)
+        {
+            case 35: case 36: return 0;
+            case 37: case 38: case 39: case 40: return 1;
+            case 22: case 23: case 26: case 42: case 44: case 46: case 21: return 2;
+            case 41: case 43: case 45: case 47: case 48: case 50: case 58: case 33: return 3;
+            case 49: case 52: case 55: case 57: case 28: case 29: case 31: case 32: case 34: return 4;
+            case 51: case 53: case 59: return 5;
+            default: return 6;
+        }
+    }
+    static juce::File perDrumFile (const juce::File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + "_per_drum.mid"); }
     juce::TextButton wholeSong { "Make a whole song" }, editSteps { "Edit steps" };
     StepEditor stepEditor;
     bool editing = false;
@@ -1423,7 +1593,7 @@ private:
     double queuedBpm = 120.0;
     std::vector<beatgen::Settings> queuedSong;
     // the song
-    static constexpr int kGenHeight = 236;
+    static constexpr int kGenHeight = 272;
     std::vector<beatgen::Settings> song;
     int songSel = -1;
     juce::ToggleButton songOn { "Play the song" };

@@ -44,7 +44,10 @@ time signature `num/den` (+ `groups` "223" for odd /8): `barQuarters`, `pulseSte
 never `styles()[id]`; saved as text in the user setting `userStyles`, a deleted one leaves an empty place; append styles only: the user setting `genStyle` stores the index; groups "Family: sub" (familyOf); fills (straight kinds + triplet kinds over a straight beat, `fillFeel`, `pickFill` never repeats), variation
   rolled per `diceEvery` bars + extra on every `varyEvery`-th bar; `Settings::stops` (Stops: build-up, stop at end, stop-time,
   band hits, pushes; `buildUp` set by generateSong before a chorus), `dynamics` (part levels), fillLength 3 = pickup /
-  4 = one hit, cymbal touches with their own Rng (half-open 23, chokes 28/29); song text has 15 fields; `Settings::part` (Part: Intro, Verse, Chorus, Bridge =
+  4 = one hit, cymbal touches with their own Rng (half-open 23, chokes 28/29); `Style::feel` / `styleFeel()` + `Settings::feel` (laid back /
+  pushed timing at the output), `Settings::follow` + `followPattern()` (kick from a MIDI file or heard: processor
+  `setListening`/`heardHits`, Trigger input, host ppq; user setting `genFollow`), per-drum MIDI (`writeMidi(..., true)`,
+  `*_per_drum.mid`, toggle `genPerDrum`); song text has 17 fields; `Settings::part` (Part: Intro, Verse, Chorus, Bridge =
   half-time, Breakdown, Outro = last hit, Count-in = sticks) changes how any style plays; GroovesView "Make a whole song" (9-, 12- and
   13-field song texts still read; older ones play without part dynamics); deterministic
   per seed; GM notes), `Presets.h` = Drum page section / Mixer / Humanize presets as

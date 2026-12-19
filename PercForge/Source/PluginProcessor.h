@@ -123,6 +123,25 @@ public:
     bool hasTriggerInput() const { return getBusCount (true) > 0; }
     bool isTriggerInputOn() const { return getBusCount (true) > 0 && getBus (true, 0)->isEnabled(); }
     float getTriggerLevel (int lane) const { return trigLanes[(size_t) lane].level.load(); }
+
+    // "Kick follows the band", by ear: while on, every hit heard on the Trigger input (either channel, lane 1's
+    // threshold) while the host plays is kept as a host position in quarter notes, for the beat generator
+    static constexpr int kListenMax = 4096;
+    void setListening (bool on)
+    {
+        if (on) { listenWrite.store (0); listenBarStart.store (-1.0); listenBarLen.store (4.0); }
+        listening.store (on);
+    }
+    bool isListening() const { return listening.load(); }
+    // after listening: the hits, and where the first bar heard started (host quarter notes) and how long a bar is
+    std::vector<double> heardHits (double& barStart, double& barLen) const
+    {
+        const int n = juce::jmin (listenWrite.load(), kListenMax);
+        barStart = listenBarStart.load();
+        barLen = listenBarLen.load();
+        return { listenRing.begin(), listenRing.begin() + n };
+    }
+    int heardCount() const { return juce::jmin (listenWrite.load(), kListenMax); }
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     // ---- presets and resets (Presets.h), message thread ----
@@ -334,6 +353,14 @@ private:
     std::array<std::array<std::atomic<float>*, 4>, kNumTrigLanes> trigRaw {};
     struct TrigHit { int offset = 0, pad = 0; float velocity = 0.0f; };
     std::array<TrigHit, 64> trigFound;
+    std::atomic<bool> listening { false };
+    std::array<perc::TriggerLane, 2> listenLanes;
+    std::array<int, 64> listenOffsets {};   // audio thread: this block's hits, placed once the host position is known
+    int listenCount = 0;
+    double listenSr = 48000.0;
+    std::array<double, kListenMax> listenRing {};
+    std::atomic<int> listenWrite { 0 };
+    std::atomic<double> listenBarStart { -1.0 }, listenBarLen { 4.0 };
     juce::SmoothedValue<float> masterGain;
     int currentKit = 0;
     juce::Random random;

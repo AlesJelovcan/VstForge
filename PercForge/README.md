@@ -167,7 +167,8 @@ On the Grooves page press **Beat generator** (next to "My MIDI files"). Pick a *
 jazz, latin / reggae, hip hop, punk, metal: double kick, gallop, thrash, breakdown and the blast beats: traditional,
 hammer, bomb, euro; also Motown, train beat, open-hat chorus, floor-tom eighths, country two-beat, afrobeat, dembow,
 drum and bass; and **Odd time**: waltz, rock and jazz waltz and a metal waltz in 3/4, 6/8 ballad and rock, 5/4,
-7/8 counted 2+2+3 or 3+2+2 (also prog on the ride and djent), 9/8; plus Afro 12/8 with a bell), then:
+7/8 counted 2+2+3 or 3+2+2 (also prog on the ride and djent), 9/8; plus Afro 12/8 with a bell; son clave, cascara,
+songo, mozambique, the Purdie shuffle and gospel chops), then:
 - **Length:** 1 to 32 bars. **Fills:** a fill at the end of every bar / 2 / 4 / 8 bars, then a crash. **Fill length:**
   1 beat, 2 beats, the whole bar, a **pickup** (just the last eighth, the "and of 4") or **one hit** (the last beat goes
   quiet but for one big snare, then the crash). **Fill feel:** Straight (sixteenths, eighths, accents, 3+3+2 groups, linear
@@ -193,6 +194,15 @@ drum and bass; and **Odd time**: waltz, rock and jazz waltz and a metal waltz in
   1, the hi-hat foot keeps time), **Band hits** (every 4th bar: 1, the "and" of 2 and 4 with the whole band), **Pushes**
   (the crash lands on the last "and" before every 4th bar instead of on 1). In a song, a section before a chorus builds
   up by itself. **Part dynamics** (on): the verse plays softer, intro and bridge a little, the chorus full.
+- **Feel:** where the drums sit against the beat: **laid back** (the snare a little late, the hats a touch: hip hop,
+  neo-soul, reggae, gospel do this by themselves), **pushed** (on top of the beat: punk, thrash, drum and bass, train
+  beat), **on the grid**, or the style's own.
+- **Kick follows the band:** the kick plays where your bass or guitar plays; snare and cymbals stay the style's. Take
+  the rhythm **from a MIDI file** (its bass/guitar notes; drums on channel 10 are left out), or **Listen**: send the bass
+  or guitar track into PercForge's Trigger input (as for drum replacement; lane 1's threshold is used), press Listen,
+  play the song for a few bars, then **Stop listening**. The rhythm loops over the bars it covers and is kept for later.
+- **Drag: one track per drum:** the dragged MIDI file has a track each for kick, snare, hi-hat, toms, cymbals, ride and
+  percussion (REAPER asks how to import it: choose separate tracks).
 - **Cymbal touches** come with the variation: a half-open hi-hat on an offbeat, ride bell on the beats; stops grab
   (choke) the crash. These use PercForge's half-open and crash-choke pads (notes 23, 28, 29), so in another drum
   plugin they need mapping.

@@ -965,6 +965,35 @@ static void testBeatGen()
         check (back.size() == 1 && back[0].stops == kPushes && ! back[0].dynamics && back[0].fillLength == 4, "song text keeps stops, dynamics, one-hit fills");
         check (! songFromText ("0 4 4 1 0.300 0.000 0 1 5 4 4 0 2;")[0].dynamics, "an older song text plays without part dynamics");
     }
+    // feel, kick follows the band, the newer styles
+    {
+        using namespace beatgen;
+        auto find = [&st] (const char* name) { for (int i = 0; i < (int) st.size(); ++i) if (std::string (st[(size_t) i].name) == name) return i; return -1; };
+        Settings b; b.style = find ("Boom bap"); b.bars = 2; b.variation = 0.0f; b.fillEvery = 0; b.crashStart = false;
+        auto snareOffset = [] (const std::vector<Hit>& g)
+        {
+            for (const auto& h : g) if (h.note == kSnare && h.beat > 0.5) return h.beat - std::round (h.beat * 4.0) / 4.0;
+            return -1.0;
+        };
+        check (snareOffset (generate (b)) > 0.02, "feel: boom bap's snare sits behind the beat");
+        b.feel = 1;
+        check (std::abs (snareOffset (generate (b))) < 1e-9, "feel: on the grid = exactly on the beat");
+        b.style = 0; b.feel = 3;
+        check (snareOffset (generate (b)) < -0.01, "feel: pushed = the snare a little early");
+
+        followPattern() = makeFollow ({ 8.0, 8.02, 9.5, 10.5, 11.0 }, 4.0);   // a chord at 8 merges into one
+        check (followPattern().beats == std::vector<double> { 0.0, 1.5, 2.5, 3.0 } && followPattern().length == 4.0, "follow: note starts -> a pattern from the bar");
+        Settings f; f.style = 0; f.bars = 2; f.variation = 0.0f; f.fillEvery = 0; f.crashStart = false; f.follow = true;
+        std::vector<double> kicks;
+        for (const auto& h : generate (f)) if (h.note == kKick) kicks.push_back (h.beat);
+        check (kicks == std::vector<double> { 0.0, 1.5, 2.5, 3.0, 4.0, 5.5, 6.5, 7.0 }, "follow: the kick plays the band's rhythm", (double) kicks.size());
+        followPattern() = {};
+        for (const char* n : { "Son clave (3-2) on the side stick", "Cascara (2-3) on the ride", "Songo", "Mozambique", "Purdie shuffle (half-time)", "Gospel chops (16th triplets)" })
+            check (find (n) >= 0, n);
+        Settings t; t.follow = true; t.feel = 2;
+        const auto back = songFromText (songToText ({ t }));
+        check (back.size() == 1 && back[0].follow && back[0].feel == 2, "song text keeps follow and feel");
+    }
     // your own styles (step editor): saved as text, numbered apart from the built-in ones, deleting keeps the numbers
     {
         using namespace beatgen;

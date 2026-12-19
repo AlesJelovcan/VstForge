@@ -216,6 +216,8 @@ void PercForgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     masterGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (masterRaw->load()));
     humanizer.prepare (sampleRate);
     for (auto& t : trigLanes) t.prepare (sampleRate);
+    for (auto& t : listenLanes) t.prepare (sampleRate);
+    listenSr = sampleRate;
     for (auto& bp : busPlugs) bp.prepare (sampleRate, samplesPerBlock);
     updateLatency();
 }
@@ -526,6 +528,26 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             if (const auto bpm = pos->getBpm())
                 hostBpm.store (*bpm);
             songPlaying = pos->getIsPlaying();
+            // the hits heard for "kick follows the band", as host quarter notes
+            const auto ppq = pos->getPpqPosition();
+            if (listenCount > 0 && songPlaying && ppq.hasValue() && pos->getBpm().hasValue())
+            {
+                if (listenBarStart.load() < 0.0)
+                {
+                    listenBarStart.store (pos->getPpqPositionOfLastBarStart().orFallback (std::floor (*ppq / 4.0) * 4.0));
+                    if (const auto sig = pos->getTimeSignature()) listenBarLen.store (sig->numerator * 4.0 / juce::jmax (1, sig->denominator));
+                }
+                std::sort (listenOffsets.begin(), listenOffsets.begin() + listenCount);
+                for (int i = 0; i < listenCount; ++i)
+                {
+                    const int w = listenWrite.load();
+                    if (w >= kListenMax) break;
+                    const double at = *ppq + listenOffsets[(size_t) i] / listenSr * *pos->getBpm() / 60.0;
+                    if (w > 0 && at - listenRing[(size_t) w - 1] < 0.1 * *pos->getBpm() / 60.0) continue;   // one note, heard twice
+                    listenRing[(size_t) w] = at;
+                    listenWrite.store (w + 1);
+                }
+            }
         }
 
     // this block's hits: the host's MIDI and a groove previewed from the Grooves page, in time order
@@ -648,10 +670,30 @@ void PercForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 // Drum replacement: the hits in the Trigger input's channels (lane 1 = left / mono, lane 2 = right)
 int PercForgeProcessor::collectTriggers (juce::AudioBuffer<float>& buffer, int numSamples)
 {
+    listenCount = 0;
     if (getBusCount (true) == 0 || ! getBus (true, 0)->isEnabled())
         return 0;
     auto in = getBusBuffer (buffer, true, 0);
     int found = 0;
+    if (listening.load())
+    {
+        // the band's hits (bass, guitar...): both channels, merged when they land together
+        perc::TriggerParams lp;
+        lp.pad = 0;
+        lp.threshDb = trigRaw[0][1]->load();
+        lp.retrigMs = 100.0f;
+        for (int c = 0; c < juce::jmin (2, in.getNumChannels()); ++c)
+        {
+            std::array<perc::TriggerLane::Hit, 16> hits;
+            const int n = listenLanes[(size_t) c].process (in.getReadPointer (c), numSamples, lp, hits.data(), (int) hits.size());
+            for (int i = 0; i < n && listenCount < (int) listenOffsets.size(); ++i)
+            {
+                bool near = false;
+                for (int k = 0; k < listenCount; ++k) near = near || std::abs (listenOffsets[(size_t) k] - hits[(size_t) i].offset) < (int) (0.03 * listenSr);
+                if (! near) listenOffsets[(size_t) listenCount++] = hits[(size_t) i].offset;
+            }
+        }
+    }
     for (int l = 0; l < kNumTrigLanes && l < in.getNumChannels(); ++l)
     {
         perc::TriggerParams tp;
