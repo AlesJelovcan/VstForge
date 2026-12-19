@@ -101,7 +101,15 @@ inline const Section& mixer()
             "snare.eqLow=1 snare.eqMidFreq=1600 snare.eqMid=5 snare.eqHigh=7 snare.compThresh=-32 snare.compRatio=10 snare.compAttack=1 snare.compRelease=60 snare.compMakeup=11 snare.room=0.12 "
             "toms.eqMidFreq=400 toms.eqMid=-7 toms.eqHigh=6 toms.compThresh=-30 toms.compRatio=8 toms.compAttack=1 toms.compMakeup=9 toms.room=0.1 "
             "hats.eqLow=-12 hats.level=-6 hats.pan=0.25 cymbals.eqLow=-10 cymbals.eqHigh=-1 cymbals.level=-4 "
-            "perc.level=-6 glue=0.75 spaceSize=0.3 spaceDark=0.3 spaceLevel=0.15" } } };
+            "perc.level=-6 glue=0.75 spaceSize=0.3 spaceDark=0.3 spaceLevel=0.15" },
+          // the big hall and the same EQ as "huge hall", but compressors that only catch the peaks (slow attack, low ratio),
+          // so a soft verse stays soft and the chorus comes in big
+          { "Metal: huge, dynamic",
+            "kick.eqLow=5 kick.eqMidFreq=350 kick.eqMid=-9 kick.eqHigh=8 kick.compThresh=-12 kick.compRatio=3 kick.compAttack=8 kick.compRelease=80 kick.compMakeup=3 kick.level=1 kick.room=0.05 "
+            "snare.eqLow=3 snare.eqMidFreq=2200 snare.eqMid=4 snare.eqHigh=5 snare.compThresh=-14 snare.compRatio=3 snare.compAttack=10 snare.compRelease=100 snare.compMakeup=3 snare.room=0.55 "
+            "toms.eqLow=5 toms.eqMidFreq=450 toms.eqMid=-6 toms.eqHigh=4 toms.compThresh=-14 toms.compRatio=2.5 toms.compAttack=10 toms.compMakeup=2 toms.room=0.6 "
+            "hats.eqLow=-12 hats.eqHigh=1 hats.level=-6 hats.pan=0.3 cymbals.eqLow=-9 cymbals.eqHigh=2 cymbals.level=-3 cymbals.room=0.4 "
+            "perc.level=-6 perc.room=0.4 glue=0.25 spaceSize=0.9 spaceDark=0.5 spaceLevel=0.45" } } };
     return m;
 }
 
