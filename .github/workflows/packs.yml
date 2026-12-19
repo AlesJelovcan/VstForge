@@ -1,0 +1,51 @@
+# PercForge's drum packs: built from the free sample libraries (sfzinstruments on GitHub), turned into Ogg Vorbis and
+# published on the release "kits-2", where the plugin downloads them. No audio is kept in git.
+# Runs when PercForge/tools/packs-release.txt changes on main, or by hand (Actions > Drum packs > Run workflow).
+name: Drum packs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['PercForge/tools/packs-release.txt']
+
+permissions:
+  contents: write
+
+jobs:
+  packs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m pip install numpy
+      - name: Sample libraries (blobless clones: only the files used are downloaded)
+        run: |
+          mkdir -p src
+          for r in karoryfer.big-rusty-drums karoryfer.frankensnare karoryfer.unruly-drums virtuosity_drums SMDrums; do
+            git clone --filter=blob:none --no-checkout "https://github.com/sfzinstruments/$r" "src/$r"
+          done
+      - name: Lite packs (FLAC)
+        run: python PercForge/tools/make_packs.py src flac
+      - name: Full packs (FLAC)
+        run: python PercForge/tools/make_packs.py src flac_full --full
+      - name: Ogg Vorbis
+        run: |
+          rm -rf src
+          python PercForge/tools/pack_to_ogg.py flac ogg --q 4
+          python PercForge/tools/pack_to_ogg.py flac_full ogg --q 4
+          ls -la ogg/*.zip
+      - name: Publish on kits-2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view kits-2 > /dev/null 2>&1 || gh release create kits-2 --target "$GITHUB_SHA" \
+            --title "PercForge drum packs (kits-2)" \
+            --notes "Sample packs PercForge downloads by itself when you pick a kit (Ogg Vorbis). Lite = every hit premixed to stereo; -full = close, overhead and room mics apart. All libraries are CC0 or public domain: see LICENSE.txt in each pack."
+          gh release upload kits-2 ogg/*.zip --clobber

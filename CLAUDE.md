@@ -60,7 +60,8 @@ never `styles()[id]`; saved as text in the user setting `userStyles`, a deleted 
   per-mic-group files close/oh/room -> `Sample::mics`, mixed by the pad's `micClose/micOH/micRoom` + global `micClose/...`). Packs are built
   outside git by `tools/make_packs.py` (FLAC), then `tools/pack_to_ogg.py SRC OUT --q 4` makes the Ogg Vorbis packs that
   ship (~3x smaller, same level: each hit's original `peak` is in pack.json -> `Sample::sourcePeak`, used for kit levelling;
-  re-run `make_catalog.py` on the Ogg dirs for the sizes) and live on the GitHub release `kits-2`; the kit choice is saved under `KIT`. 32 pads: 0-15 = kit slots (`kNumBasePads`), 16-31 =
+  re-run `make_catalog.py` on the Ogg dirs for the sizes) and live on the GitHub release `kits-2`, built and uploaded by
+  `.github/workflows/packs.yml` (the owner approved it; runs when `PercForge/tools/packs-release.txt` changes); the kit choice is saved under `KIT`. 32 pads: 0-15 = kit slots (`kNumBasePads`), 16-31 =
   articulations/extra pieces derived per kit (`extraPad()` in Sounds.h). Their params come after `glue` in the host order, `HardwareLook.h` (a copy of MasterForge's
   plus PercForge's section colours: keep in step), backdrop = first picture in `PercForge/art/`, processor (`importTake`: slices saved as
   file + start/end/vel in `SAMPLES`), editor. Host parameter order: original per-pad specs, globals, then specs from
