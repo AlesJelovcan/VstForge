@@ -17,6 +17,7 @@ struct GrooveSeq
     double length = 0.0;         // seconds, whole bars
     double bpm = 120.0;
     int bars = 0;
+    std::vector<double> barStarts;   // seconds, one per bar + the end (bars may differ in length); empty = equal bars
 };
 
 class GroovePlayer

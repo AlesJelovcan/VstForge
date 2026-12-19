@@ -746,8 +746,9 @@ static void testBeatGen()
         beatgen::Settings s;
         s.style = i; s.bars = 8; s.fillEvery = 4; s.variation = 0.6f; s.seed = 5;
         const auto a = beatgen::generate (s);
+        const double L = beatgen::barQuarters (st[(size_t) i]);   // the bar in quarter notes (7/8 = 3.5)
         for (const auto& h : a)
-            inside = inside && h.beat >= 0.0 && h.beat < 32.0 && h.vel > 0.0f && h.vel <= 1.0f && h.note >= 35 && h.note <= 81;
+            inside = inside && h.beat >= 0.0 && h.beat < 8.0 * L - 1e-9 && h.vel > 0.0f && h.vel <= 1.0f && h.note >= 35 && h.note <= 81;
         const auto b = beatgen::generate (s);
         sameSeed = sameSeed && a.size() == b.size() && std::equal (a.begin(), a.end(), b.begin(), [] (const auto& x, const auto& y)
                                                                     { return x.beat == y.beat && x.note == y.note && x.vel == y.vel; });
@@ -768,8 +769,8 @@ static void testBeatGen()
             return n;
         };
         using namespace beatgen;
-        fills = fills && countIn (14.0, 16.0, { kSnare, kTomHi, kTomMid, kFloor, kCrash }) >= 2 && countIn (30.0, 32.0, { kSnare, kTomHi, kTomMid, kFloor, kCrash }) >= 2;
-        crashes = crashes && countIn (16.0, 16.01, { kCrash, kCrash2, kChina }) == 1 && countIn (0.0, 0.01, { kCrash, kCrash2, kChina }) == 1;
+        fills = fills && countIn (4 * L - 2.0, 4 * L, { kSnare, kTomHi, kTomMid, kFloor, kCrash }) >= 2 && countIn (8 * L - 2.0, 8 * L, { kSnare, kTomHi, kTomMid, kFloor, kCrash }) >= 2;
+        crashes = crashes && countIn (4 * L, 4 * L + 0.01, { kCrash, kCrash2, kChina }) == 1 && countIn (0.0, 0.01, { kCrash, kCrash2, kChina }) == 1;
         if (! (fills && crashes)) { std::printf ("   style %s\n", st[(size_t) i].name); fills = crashes = true; inside = false; }
     }
     // the same groove for several bars, a variation bar every 2nd bar, triplet fills over a straight beat
@@ -832,7 +833,7 @@ static void testBeatGen()
             {
                 Settings s; s.style = i; s.bars = 4; s.part = part; s.variation = 0.5f; s.seed = 9;
                 const auto a = generate (s), b = generate (s);
-                for (const auto& h : a) okInside = okInside && h.beat >= 0.0 && h.beat < 16.0 && h.note >= 35 && h.note <= 81;
+                for (const auto& h : a) okInside = okInside && h.beat >= 0.0 && h.beat < lengthBeats (s) - 1e-9 && h.note >= 35 && h.note <= 81;
                 okSame = okSame && a.size() == b.size() && ! a.empty();
             }
         check (okInside && okSame, "beat generator: every part of every style is in range and the same for the same seed");
@@ -854,6 +855,43 @@ static void testBeatGen()
         int earlySnares = 0, lateSnares = 0;
         for (const auto& h : generate (p)) if (h.note == kSnare) (h.beat < 8.0 ? earlySnares : lateSnares)++;
         check (earlySnares == 0 && lateSnares > 0, "beat generator: intro = the snare comes in halfway", lateSnares);
+    }
+    // time signatures: bar lengths, beats where the groups start, songs that change meter
+    {
+        using namespace beatgen;
+        auto find = [&st] (const char* name) { for (int i = 0; i < (int) st.size(); ++i) if (std::string (st[(size_t) i].name) == name) return i; return -1; };
+        const int waltz = find ("Waltz (3/4)"), sevenEight = find ("7/8 (2 + 2 + 3)"), sixEight = find ("6/8 ballad"), five = find ("5/4 rock (3 + 2)");
+        check (waltz >= 0 && sevenEight >= 0 && sixEight >= 0 && five >= 0, "time signatures: the odd-meter styles are there");
+        check (barQuarters (st[(size_t) waltz]) == 3.0 && barQuarters (st[(size_t) sevenEight]) == 3.5 && barQuarters (st[(size_t) sixEight]) == 3.0
+               && barQuarters (st[(size_t) five]) == 5.0, "time signatures: bar lengths 3/4, 7/8, 6/8, 5/4");
+        const auto pulses = pulseSteps (st[(size_t) sevenEight]);
+        check (pulses == std::vector<int> { 0, 4, 8 }, "time signatures: 7/8 counts 2 + 2 + 3");
+        check (pulseSteps (st[(size_t) sixEight]) == std::vector<int> { 0, 6 }, "time signatures: 6/8 counts in two");
+        Settings c; c.style = sevenEight; c.bars = 2; c.part = kCountIn; c.crashStart = false;
+        std::vector<double> clicks;
+        for (const auto& h : generate (c)) clicks.push_back (h.beat);
+        check (clicks == std::vector<double> { 0.0, 1.0, 2.0, 3.5, 4.5, 5.5 }, "time signatures: a 7/8 count-in clicks on the groups", (double) clicks.size());
+        bool everyStyleFits = true;
+        for (int i = 0; i < (int) st.size(); ++i)
+            for (const auto& ln : st[(size_t) i].lines)
+            {
+                const int len = (int) std::strlen (ln.steps);
+                everyStyleFits = everyStyleFits && (len < st[(size_t) i].steps ? st[(size_t) i].steps % len == 0 : len % st[(size_t) i].steps == 0);
+                if (! everyStyleFits) { std::printf ("   style %s line %s\n", st[(size_t) i].name, ln.steps); break; }
+            }
+        check (everyStyleFits, "time signatures: every style's lines fit its bar");
+        std::vector<Settings> song (3);
+        song[0].style = 0; song[0].bars = 2;
+        song[1].style = sevenEight; song[1].bars = 4;
+        song[2].style = waltz; song[2].bars = 2;
+        const auto starts = barStarts (song);
+        const auto m = meters (song);
+        check (std::abs (songBeats (song) - (8.0 + 14.0 + 6.0)) < 1e-9 && starts.size() == 9 && std::abs (starts[3] - 11.5) < 1e-9
+               && m.size() == 3 && m[1].num == 7 && m[1].den == 8 && m[1].beat == 8.0 && m[2].beat == 22.0,
+               "time signatures: a song changes meter where its sections do");
+        bool songInside = true;
+        for (const auto& h : generateSong (song)) songInside = songInside && h.beat < 28.0;
+        check (songInside, "time signatures: the song's hits stay inside it");
     }
     check (inside, "beat generator: every style, hits inside the groove", (double) st.size());
     check (sameSeed, "beat generator: same seed, same groove");

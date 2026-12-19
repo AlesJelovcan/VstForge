@@ -826,7 +826,7 @@ private:
         genHostBpm = proc.hostBpm.load();
         genBpm = ownTempo.getToggleState() ? tempo.getValue() : genHostBpm > 0.0 ? genHostBpm : (double) style.bpm;
         const auto hits = playingSong() ? beatgen::generateSong (song) : beatgen::generate (gen);
-        auto seq = makeSeq (hits, playingSong() ? beatgen::songBars (song) : gen.bars, genBpm);
+        auto seq = makeSeq (hits, playingSong() ? song : std::vector<beatgen::Settings> { gen }, genBpm);
         writeGenFile (hits);
 
         const bool wasOn = proc.groovePlayer.nowPlaying() != nullptr;
@@ -843,15 +843,17 @@ private:
         repaint();
     }
 
-    std::shared_ptr<perc::GrooveSeq> makeSeq (const std::vector<beatgen::Hit>& hits, int bars, double bpm) const
+    // the sections give the bars (their time signatures set each bar's length)
+    std::shared_ptr<perc::GrooveSeq> makeSeq (const std::vector<beatgen::Hit>& hits, const std::vector<beatgen::Settings>& sections, double bpm) const
     {
         auto seq = std::make_shared<perc::GrooveSeq>();
         const double secPerBeat = 60.0 / bpm;
         for (const auto& h : hits)
             seq->events.push_back ({ h.beat * secPerBeat, h.note, h.vel });
         seq->bpm = bpm;
-        seq->bars = bars;
-        seq->length = bars * 4.0 * secPerBeat;
+        for (double b : beatgen::barStarts (sections)) seq->barStarts.push_back (b * secPerBeat);
+        seq->bars = (int) seq->barStarts.size() - 1;
+        seq->length = seq->barStarts.back();
         return seq;
     }
 
@@ -883,10 +885,12 @@ private:
                 markers.push_back ({ at * fileBpm / genBpm, juce::String ((int) i + 1) + ". "
                                        + (song[i].part != beatgen::kGroove ? juce::String (beatgen::partName (song[i].part)) + ": " : juce::String())
                                        + beatgen::styles()[(size_t) song[i].style].name });
-                at += 4.0 * song[i].bars;
+                at += beatgen::lengthBeats (song[i]);
             }
         }
-        writeMidi (fileHits, fileBpm, genFile, isSong ? "PercForge song" : beatgen::styles()[(size_t) gen.style].name, markers);
+        auto sigs = beatgen::meters (isSong ? song : std::vector<beatgen::Settings> { gen });
+        for (auto& m : sigs) m.beat *= fileBpm / genBpm;
+        writeMidi (fileHits, fileBpm, genFile, isSong ? "PercForge song" : beatgen::styles()[(size_t) gen.style].name, markers, sigs);
     }
 
     // "Each loop": the next pass waits in the player and starts exactly at the loop point
@@ -946,14 +950,14 @@ private:
             queuedSong = song;
             for (auto& sec : queuedSong) sec = nextPass (sec);
             queuedHits = beatgen::generateSong (queuedSong);
-            queuedSeq = makeSeq (queuedHits, beatgen::songBars (queuedSong), genBpm);
+            queuedSeq = makeSeq (queuedHits, queuedSong, genBpm);
         }
         else
         {
             queuedGen = nextPass (gen);
             queuedBpm = eachLoop.getSelectedId() == 3 ? surprisedTempo (queuedGen) : genBpm;
             queuedHits = beatgen::generate (queuedGen);
-            queuedSeq = makeSeq (queuedHits, queuedGen.bars, queuedBpm);
+            queuedSeq = makeSeq (queuedHits, { queuedGen }, queuedBpm);
         }
         proc.queueGroove (queuedSeq);
     }
@@ -989,7 +993,10 @@ private:
         int playingIdx = -1;
         if (playingSong() && current != nullptr && proc.groovePlayer.nowPlaying() != nullptr && current->length > 0.0)
         {
-            const double bar = proc.groovePlayer.position() / current->length * current->bars;
+            const double pos = proc.groovePlayer.position();
+            double bar = pos / current->length * current->bars;
+            if (! current->barStarts.empty())   // bars of different lengths
+                bar = (double) (std::upper_bound (current->barStarts.begin(), current->barStarts.end(), pos) - current->barStarts.begin() - 1);
             int acc = 0;
             for (int i = 0; i < (int) song.size(); ++i)
             {
@@ -1017,7 +1024,8 @@ private:
     }
 
     static void writeMidi (const std::vector<beatgen::Hit>& hits, double bpm, const juce::File& f, const char* trackName,
-                           const std::vector<std::pair<double, juce::String>>& markers = {})
+                           const std::vector<std::pair<double, juce::String>>& markers = {},
+                           const std::vector<beatgen::Meter>& sigs = {})
     {
         constexpr int ppq = 960;
         juce::MidiMessageSequence seq;
@@ -1027,9 +1035,10 @@ private:
         auto tempo = juce::MidiMessage::tempoMetaEvent ((int) std::lround (60000000.0 / bpm));
         tempo.setTimeStamp (0);
         seq.addEvent (tempo);
-        auto sig = juce::MidiMessage::timeSignatureMetaEvent (4, 4);
-        sig.setTimeStamp (0);
-        seq.addEvent (sig);
+        if (sigs.empty())
+            seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4), 0.0);
+        for (const auto& m : sigs)   // the DAW's bars follow the groove's time signatures
+            seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (m.num, m.den), std::round (m.beat * ppq));
         for (const auto& [beat, name] : markers)
             seq.addEvent (juce::MidiMessage::textMetaEvent (6, name), std::round (beat * ppq));   // 6 = marker
         for (const auto& h : hits)
@@ -1224,7 +1233,8 @@ private:
         const double barSec = current->length / current->bars;
         for (int b = 0; b <= current->bars; ++b)
         {
-            const float x = (float) lanes.getX() + (float) lanes.getWidth() * (float) (b * barSec / current->length);
+            const double at = (size_t) b < current->barStarts.size() ? current->barStarts[(size_t) b] : b * barSec;
+            const float x = (float) lanes.getX() + (float) lanes.getWidth() * (float) (at / current->length);
             g.setColour (Colours::outline);
             g.drawVerticalLine ((int) x, (float) lanes.getY(), (float) lanes.getBottom());
         }
@@ -1252,7 +1262,9 @@ private:
             g.setFont (juce::FontOptions (10.0f));
             for (int i = 0; i < (int) song.size(); ++i)
             {
-                const float x = (float) lanes.getX() + (float) lanes.getWidth() * (float) bar / (float) current->bars;
+                const double at = (size_t) bar < current->barStarts.size() ? current->barStarts[(size_t) bar] / current->length
+                                                                           : (double) bar / current->bars;
+                const float x = (float) lanes.getX() + (float) lanes.getWidth() * (float) at;
                 g.setColour (Colours::accent.withAlpha (0.7f));
                 g.drawVerticalLine ((int) x, (float) lanes.getY(), (float) lanes.getBottom());
                 bar += song[(size_t) i].bars;

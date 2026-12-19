@@ -43,7 +43,28 @@ struct Style
     bool comp = false;         // variation adds jazz comping (snare / kick on triplet partials)
     bool fixedKick = false;    // variation leaves the kick alone (blasts, double kick)
     bool metal = false;        // fills keep a double kick under them
+    int num = 4, den = 4;      // time signature; the bar is num * 4 / den quarter notes long (7/8 = 3.5)
+    const char* groups = nullptr;   // odd meters: the pulse groups in eighths ("223" = 2+2+3); none = every beat
 };
+
+// a style's bar in quarter notes, and where its pulses fall (steps): every quarter, or the eighth-note groups
+inline double barQuarters (const Style& st) { return st.num * 4.0 / st.den; }
+inline std::vector<int> pulseSteps (const Style& st)
+{
+    std::vector<int> p;
+    const double perEighth = st.steps / (barQuarters (st) * 2.0);
+    if (st.groups != nullptr)
+    {
+        int at = 0;
+        for (const char* g = st.groups; *g != 0; ++g) { p.push_back ((int) std::lround (at * perEighth)); at += *g - '0'; }
+    }
+    else if (st.den == 8)   // 6/8, 9/8, 12/8: dotted quarters
+        for (int e = 0; e < st.num; e += 3) p.push_back ((int) std::lround (e * perEighth));
+    else
+        for (int b = 0; b < st.num; ++b) p.push_back ((int) std::lround (b * perEighth * 2.0));
+    return p;
+}
+inline std::string meterName (const Style& st) { return std::to_string (st.num) + "/" + std::to_string (st.den); }
 
 inline const std::vector<Style>& styles()
 {
@@ -224,6 +245,42 @@ inline const std::vector<Style>& styles()
           { { kKick, "x.........x....." }, { kSnare, "....X.......X..." }, { kCym, "x.x.x.x.x.x.x.x." } }, 0.0f, true },
         { "Country two-beat", "Rock", 16, 150, kHat,
           { { kKick, "x.......x......." }, { kSnare, "....X.......X..." }, { kCym, "..x...x...x...x." } } },
+        // ---- odd and other time signatures (steps = sixteenths of the bar, triplets where it says)
+        { "Waltz (3/4)", "Odd time", 12, 150, kHat,
+          { { kKick, "x..........." }, { kSnare, "....x...x..." }, { kCym, "x...x...x..." } },
+          0.0f, false, false, false, false, false, 3, 4 },
+        { "Rock in 3/4", "Odd time", 12, 120, kHat,
+          { { kKick, "x.......x..." }, { kSnare, "....X......." }, { kCym, "x.o.x.o.x.o." } },
+          0.0f, false, false, false, false, false, 3, 4 },
+        { "Jazz waltz (3/4)", "Odd time", 9, 150, kRide,
+          { { kKick, "x........" }, { kPedal, "...x..x.." }, { kCym, "x..x.xx.." } },
+          0.0f, false, false, true, false, false, 3, 4 },
+        { "Metal waltz (3/4, double kick)", "Odd time", 12, 160, kCrash,
+          { { kKick, "x" }, { kSnare, "....X......." }, { kCym, "x...x...x..." } },
+          0.0f, false, false, false, true, true, 3, 4 },
+        { "6/8 ballad", "Odd time", 12, 75, kHat,
+          { { kKick, "x..........." }, { kSnare, "......X....." }, { kCym, "x.x.x.x.x.x." } },
+          0.0f, false, false, false, false, false, 6, 8 },
+        { "6/8 rock", "Odd time", 12, 90, kHat,
+          { { kKick, "x...x.x....." }, { kSnare, "......X....." }, { kCym, "x.x.x.x.x.x." } },
+          0.0f, false, false, false, false, false, 6, 8 },
+        { "5/4 rock (3 + 2)", "Odd time", 20, 120, kHat,
+          { { kKick, "x.......x.....x....." }, { kSnare, "....X.......X.....X." }, { kCym, "x.o.x.o.x.o.x.o.x.o." } },
+          0.0f, false, false, false, false, false, 5, 4 },
+        { "7/8 (2 + 2 + 3)", "Odd time", 14, 130, kHat,
+          { { kKick, "x.......x.x..." }, { kSnare, "....X.......X." }, { kCym, "x.x.x.x.x.x.x." } },
+          0.0f, false, false, false, false, false, 7, 8, "223" },
+        { "7/8 prog on the ride (3 + 2 + 2)", "Odd time", 14, 125, kRide,
+          { { kKick, "x.....x...x..." }, { kSnare, "......X.....X." }, { kCym, "x.x.x.x.x.x.x." } },
+          0.0f, true, false, false, false, false, 7, 8, "322" },
+        { "7/8 djent (3 + 2 + 2)", "Odd time", 14, 140, kChina,
+          { { kKick, "x..x.x.x..x.xx" }, { kSnare, "......X......." }, { kCym, "x.....x...x..." } },
+          0.0f, false, false, false, true, true, 7, 8, "322" },
+        { "9/8 (2 + 2 + 2 + 3)", "Odd time", 18, 140, kHat,
+          { { kKick, "x.......x.......x." }, { kSnare, "....X.......X....." }, { kCym, "x.x.x.x.x.x.x.x.x." } },
+          0.0f, false, false, false, false, false, 9, 8, "2223" },
+        { "Afro 12/8 (bell)", "Latin / Reggae", 12, 100, kCowbell,
+          { { kKick, "x.....x....." }, { kRim, "...x.....x.." }, { kCym, "x.x.xx.x.x.x" } } },
     };
     return s;
 }
@@ -308,13 +365,25 @@ inline int pickFill (Rng& r, int n, int& last)
     return k;
 }
 
-// The groove: hits sorted by time, all inside 0 .. bars * 4 beats
+// a groove's length in quarter notes
+inline double lengthBeats (const Settings& s)
+{
+    const auto& all = styles();
+    return barQuarters (all[(size_t) std::clamp (s.style, 0, (int) all.size() - 1)]) * std::clamp (s.bars, 1, 256);
+}
+
+// The groove: hits sorted by time, all inside 0 .. lengthBeats
 inline std::vector<Hit> generate (const Settings& set)
 {
     const auto& all = styles();
     const Style& st = all[(size_t) std::clamp (set.style, 0, (int) all.size() - 1)];
     const int steps = st.steps;
-    const double stepBeats = 4.0 / steps;
+    const double barLen = barQuarters (st);             // quarter notes in a bar
+    const double stepBeats = barLen / steps;
+    const std::vector<int> pulses = pulseSteps (st);    // where the beats fall, in steps
+    const int spq = std::max (1, (int) std::lround (steps / barLen));   // steps per quarter note
+    const bool straightSixteenths = spq == 4;
+    auto onPulse = [&pulses] (int s) { return std::find (pulses.begin(), pulses.end(), s) != pulses.end(); };
     const int bars = std::clamp (set.bars, 1, 256);
     const float var = std::clamp (set.variation, 0.0f, 1.0f);
     const float swing = std::clamp (set.swing < 0.0f ? st.swing : set.swing, 0.0f, 1.0f);
@@ -362,8 +431,8 @@ inline std::vector<Hit> generate (const Settings& set)
         // the part: count-in = sticks on every beat and nothing else
         if (part == kCountIn)
         {
-            for (int b = 0; b < 4; ++b)
-                out.push_back ({ bar * 4.0 + b, kSide, (b == 0 ? 110.0f : 90.0f) / 127.0f });
+            for (size_t b = 0; b < pulses.size(); ++b)
+                out.push_back ({ bar * barLen + pulses[b] * stepBeats, kSide, (b == 0 ? 110.0f : 90.0f) / 127.0f });
             crashNext = true;
             continue;
         }
@@ -377,22 +446,22 @@ inline std::vector<Hit> generate (const Settings& set)
             if (part == kBreakdown)
             {
                 h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.note == cym; }), h.end());
-                for (int b = 0; b < 4; ++b)
-                    h.push_back ({ b * (steps / 4), st.metal ? kChina : kCrash, (b == 0 ? 112.0f : 96.0f) / 127.0f, 0.0 });
+                for (size_t b = 0; b < pulses.size(); ++b)
+                    h.push_back ({ pulses[b], st.metal ? kChina : kCrash, (b == 0 ? 112.0f : 96.0f) / 127.0f, 0.0 });
             }
         }
 
         // 2. variation: the period's roll, and every varyEvery-th bar a little more on top (its own dice)
         auto vary = [&] (float var, Rng& rng)
         {
-            const int beat = steps / 4;
+            const int beat = spq;
             if (! st.fixedKick)
             {
                 for (int s = 1; s < steps; ++s)
                     if (! has (s, kKick) && ! has (s, kSnare) && rng.chance (var * 0.07f))
-                        h.push_back ({ s, kKick, (s % beat == 0 ? 90.0f : 76.0f) / 127.0f, 0.0 });
+                        h.push_back ({ s, kKick, (onPulse (s) ? 90.0f : 76.0f) / 127.0f, 0.0 });
                 for (int s = 1; s < steps; ++s)
-                    if (has (s, kKick) && s % (beat * 2) != 0 && rng.chance (var * 0.08f))
+                    if (has (s, kKick) && ! onPulse (s) && rng.chance (var * 0.08f))
                         remove (s, kKick);
             }
             if (st.ghosts || (var > 0.6f && ! st.metal && ! st.comp))
@@ -401,15 +470,15 @@ inline std::vector<Hit> generate (const Settings& set)
                         h.push_back ({ s, kSnare, (30.0f + 14.0f * rng.uniform()) / 127.0f, 0.0 });
             if (cymIsHat && rng.chance (var * 0.45f))
             {
-                const int at = steps % 3 == 0 ? steps - steps / 12 : steps - steps / 8;   // the bar's last offbeat opens
+                const int at = spq % 3 == 0 ? steps - spq / 3 : steps - std::max (1, spq / 2);   // the bar's last offbeat opens
                 if (has (at, kHat)) { remove (at, kHat); h.push_back ({ at, kOpenHat, 90.0f / 127.0f, 0.0 }); }
             }
             if (st.rolls)
-                for (int b = 0; b < 4; ++b)
+                for (int b = 0; b < (int) (steps / beat); ++b)
                     if (rng.chance (var * 0.45f))
                     {
                         // a 32nd or triplet roll on one sixteenth of this beat
-                        const int s = b * beat + rng.below (beat);
+                        const int s = std::min (steps - 1, b * beat + rng.below (beat));
                         const int n = rng.chance (0.5f) ? 2 : 3;
                         remove (s, cym);
                         for (int k = 0; k < n; ++k)
@@ -420,7 +489,7 @@ inline std::vector<Hit> generate (const Settings& set)
                     if (s % 3 != 0 && rng.chance (var * 0.12f))
                         h.push_back ({ s, rng.chance (0.75f) ? kSnare : kKick, (40.0f + 40.0f * rng.uniform()) / 127.0f, 0.0 });
             if (st.metal && cym != kChina && rng.chance (var * 0.25f))
-                for (auto& x : h) if (x.note == cym && x.step % (steps / 2) == 0) x.note = kChina;   // a china on the halves
+                for (auto& x : h) if (x.note == cym && (x.step == 0 || x.step == pulses[pulses.size() / 2])) x.note = kChina;   // a china on the halves
         };
         const float partVar = part == kVerse ? var * 0.6f : part == kChorus ? std::min (1.0f, var * 1.25f) : var;
         if (partVar > 0.0f) vary (partVar, rng);
@@ -429,12 +498,11 @@ inline std::vector<Hit> generate (const Settings& set)
         if (part == kIntro && bars > 1 && bar < bars / 2)
         {
             // the drums come in: cymbal on the beats and a kick on 1 (and 3), the snare joins halfway
-            const int beat = steps / 4;
             h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x)
             {
                 if (x.note == kSnare || x.note == kSide || x.note == kRim) return true;
-                if (x.note == kKick) return ! (x.step == 0 || (bar > 0 && x.step == steps / 2)) || x.sub != 0.0;
-                return x.step % beat != 0 || x.sub != 0.0;
+                if (x.note == kKick) return ! (x.step == 0 || (bar > 0 && x.step == pulses[pulses.size() / 2])) || x.sub != 0.0;
+                return ! onPulse (x.step) || x.sub != 0.0;
             }), h.end());
             if (! has (0, kKick)) h.push_back ({ 0, kKick, 100.0f / 127.0f, 0.0 });
         }
@@ -453,18 +521,18 @@ inline std::vector<Hit> generate (const Settings& set)
             h.push_back ({ 0, st.metal ? kChina : kCrash2, 112.0f / 127.0f, 0.0 });
             if (! st.metal) h.push_back ({ 0, kFloor, 105.0f / 127.0f, 0.0 });
             for (const auto& x : h)
-                out.push_back ({ bar * 4.0, x.note, std::clamp (x.vel, 1.0f / 127.0f, 1.0f) });
+                out.push_back ({ bar * barLen, x.note, std::clamp (x.vel, 1.0f / 127.0f, 1.0f) });
             crashNext = false;
             continue;
         }
         if (fill)
         {
-            const int beat = steps / 4;
-            const int len = set.fillLength <= 0 ? beat : set.fillLength == 1 ? 2 * beat : steps;
+            const int beat = spq;
+            const int len = std::min (steps, set.fillLength <= 0 ? beat : set.fillLength == 1 ? 2 * beat : steps);
             const int from = steps - len;
             h.erase (std::remove_if (h.begin(), h.end(), [&] (const StepHit& x) { return x.step >= from && (x.note != kKick || ! st.metal); }), h.end());
             // straight or triplets: the style's grid, or (Auto) a triplet fill now and then over a straight beat
-            const bool tripletGrid = steps % 3 == 0;
+            const bool tripletGrid = spq % 3 == 0;
             const bool triplets = ! tripletGrid && (set.fillFeel == 2 || (set.fillFeel == 0 && barRng.chance (0.3f)));
             const int toms[] { kSnare, kTomHi, kTomMid, kFloor };
             // hits of a fill in beats from the bar start (converted to steps + fractions below)
@@ -577,8 +645,8 @@ inline std::vector<Hit> generate (const Settings& set)
         for (const auto& x : h)
         {
             double t = (x.step + x.sub) * stepBeats;
-            if (steps == 16 && x.step % 2 == 1 && x.sub == 0.0) t += swing * stepBeats / 3.0;
-            out.push_back ({ bar * 4.0 + t, x.note, std::clamp (x.vel, 1.0f / 127.0f, 1.0f) });
+            if (straightSixteenths && x.step % 2 == 1 && x.sub == 0.0) t += swing * stepBeats / 3.0;
+            out.push_back ({ bar * barLen + t, x.note, std::clamp (x.vel, 1.0f / 127.0f, 1.0f) });
         }
     }
     std::stable_sort (out.begin(), out.end(), [] (const Hit& a, const Hit& b) { return a.beat < b.beat; });
@@ -597,9 +665,42 @@ inline std::vector<Hit> generateSong (const std::vector<Settings>& sections)
             h.beat += at;
             out.push_back (h);
         }
-        at += 4.0 * std::clamp (sec.bars, 1, 256);
+        at += lengthBeats (sec);
     }
     return out;
+}
+
+// how long a song is, in quarter notes (sections may be in different time signatures)
+inline double songBeats (const std::vector<Settings>& sections)
+{
+    double n = 0.0;
+    for (const auto& sec : sections) n += lengthBeats (sec);
+    return n;
+}
+
+// where each bar starts, in quarter notes (+ the end), and the time signature changes (beat, num, den)
+struct Meter { double beat; int num, den; };
+inline std::vector<double> barStarts (const std::vector<Settings>& sections)
+{
+    std::vector<double> b { 0.0 };
+    for (const auto& sec : sections)
+    {
+        const double len = barQuarters (styles()[(size_t) std::clamp (sec.style, 0, (int) styles().size() - 1)]);
+        for (int i = 0; i < std::clamp (sec.bars, 1, 256); ++i) b.push_back (b.back() + len);
+    }
+    return b;
+}
+inline std::vector<Meter> meters (const std::vector<Settings>& sections)
+{
+    std::vector<Meter> m;
+    double at = 0.0;
+    for (const auto& sec : sections)
+    {
+        const auto& st = styles()[(size_t) std::clamp (sec.style, 0, (int) styles().size() - 1)];
+        if (m.empty() || m.back().num != st.num || m.back().den != st.den) m.push_back ({ at, st.num, st.den });
+        at += lengthBeats (sec);
+    }
+    return m;
 }
 
 inline int songBars (const std::vector<Settings>& sections)
@@ -656,6 +757,8 @@ inline std::vector<Settings> songFromText (const std::string& t)
 inline std::string describe (const Settings& s)
 {
     const auto& st = styles()[(size_t) std::clamp (s.style, 0, (int) styles().size() - 1)];
-    return std::string (st.name) + (s.part != kGroove ? std::string (" ") + (s.part == kOutro ? "Outro" : partName (s.part)) : std::string()) + " " + std::to_string (s.bars) + (s.bars == 1 ? " bar " : " bars ") + std::to_string (s.seed);
+    const bool meterInName = std::string (st.name).find ('/') != std::string::npos;
+    return std::string (st.name) + (st.num != 4 || st.den != 4 ? (meterInName ? "" : " " + meterName (st)) : std::string())
+         + (s.part != kGroove ? std::string (" ") + (s.part == kOutro ? "Outro" : partName (s.part)) : std::string()) + " " + std::to_string (s.bars) + (s.bars == 1 ? " bar " : " bars ") + std::to_string (s.seed);
 }
 } // namespace beatgen
