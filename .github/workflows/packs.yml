@@ -12,6 +12,11 @@ on:
 permissions:
   contents: write
 
+# one pack build at a time: a newer push replaces a run still going, so an older build never overwrites newer packs
+concurrency:
+  group: drum-packs
+  cancel-in-progress: true
+
 jobs:
   packs:
     runs-on: ubuntu-latest
