@@ -46,6 +46,14 @@ do), a 6-bus mixer, and a Grooves page for your MIDI files. [More](PercForge/REA
 
 ![PercForge](docs/screenshots/percforge.jpg)
 
+Build kit: start from a ready kit or swap any piece from the free recorded packs (downloaded on first use):
+
+![PercForge Build kit page](docs/screenshots/percforge-kits.jpg)
+
+Grooves: the beat generator making a whole song (count-in, intro, verses, choruses, bridge, outro) to drag into your DAW:
+
+![PercForge Grooves page](docs/screenshots/percforge-grooves.jpg)
+
 **Also:** [`reaper/`](reaper) has "keep odd / even notes" MIDI scripts (Lua). The drum humanizer is now built into PercForge.
 
 ## Download

@@ -1103,10 +1103,16 @@ private:
             g.setColour (sel ? Colours::text : Colours::outline);
             g.drawRoundedRectangle (r, 4.0f, sel ? 2.0f : 1.0f);
             g.setColour (Colours::text.withAlpha (playingSong() ? 1.0f : 0.6f));
-            g.drawFittedText (juce::String (i + 1) + ". " + beatgen::styleOf (sec.style).name + "\n"
+            // narrow sections (a 1-bar count-in in a long song) get just their number, or their part
+            const auto text = r.getWidth() < 34.0f ? juce::String (i + 1)
+                            : r.getWidth() < 120.0f ? juce::String (i + 1) + ". " + (sec.part != beatgen::kGroove ? juce::String (beatgen::partName (sec.part))
+                                                                                                  : juce::String (beatgen::styleOf (sec.style).name))
+                                                      + "\n" + juce::String (sec.bars) + (sec.bars == 1 ? " bar" : " bars")
+                            : juce::String (i + 1) + ". " + beatgen::styleOf (sec.style).name + "\n"
                                   + (sec.part != beatgen::kGroove ? juce::String (beatgen::partName (sec.part)) + ", " : juce::String())
-                                  + juce::String (sec.bars) + (sec.bars == 1 ? " bar" : " bars"),
-                              r.reduced (4.0f, 1.0f).toNearestInt(), juce::Justification::centredLeft, 2, 0.8f);
+                                  + juce::String (sec.bars) + (sec.bars == 1 ? " bar" : " bars");
+            g.drawFittedText (text, r.reduced (r.getWidth() < 34.0f ? 1.0f : 4.0f, 1.0f).toNearestInt(),
+                              r.getWidth() < 34.0f ? juce::Justification::centred : juce::Justification::centredLeft, 2, 0.6f);
         }
     }
 

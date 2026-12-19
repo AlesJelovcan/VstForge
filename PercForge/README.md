@@ -111,8 +111,12 @@ Each pad has 4 buckets chosen by how hard you hit:
   Stereo files keep their stereo image; the pad's Pan knob moves it.
 
 ## Build a kit from real drums (free recorded packs)
+
+![Build kit page](../docs/screenshots/percforge-kits.jpg)
+
 Open the **Build kit** page (top right). Click a starting kit, then swap any piece:
-- **Starting kits:** Jazz club, Jazz brushes, Rock, Metal, Funk, Indie. One click fills every slot.
+- **Starting kits:** Jazz club, Jazz brushes, Rock, Metal, Funk, Indie, Punk brushes, Garage (lo-fi), Hand drums. One
+  click fills every slot.
 - **Slots:** kick (both pedals), snare (centre, rimshot, sidestick), hi-hat (closed, pedal, open, half-open, foot
   splash), 4 toms (centre and rim), 3 crashes (with chokes), ride (bow, bell, edge), china, 2 splashes, stack,
   cowbell, tambourine. Each slot lists every fitting piece of every pack; "PercForge's own sound" keeps the
@@ -125,10 +129,14 @@ Open the **Build kit** page (top right). Click a starting kit, then swap any pie
   - **Unruly** (Karoryfer): a funky small kit with left/right overheads, and brushes on snare, hi-hat, crash and ride.
   - **SM Drums**: deeply sampled and punchy, for rock and metal. Four toms, four crashes, china, two rides.
   - **Frankensnare** (Karoryfer): sixteen snares from a 10" ash to a 22" mahogany.
+  - **Swirly** (Karoryfer): a punk / indie kit played with brushes: a marching bass drum and a cajon as kicks, five
+    toms, broken crash, cracked splash, china, cowbell, and djembe, darbouka and bongos (played from the tom slots).
+    Full: close mics plus two ambience mics.
+  - **Gogodze Phu II** (Karoryfer): a small kit heard through seven mics, from close to lo-fi rooms.
 - **Lite or Full** (the SOUND switch on the Build kit page):
   - **Lite**: small downloads, every hit already mixed to stereo. Good for most songs.
   - **Full**: the mics kept apart: **close** mics, **overheads** and **room** (the room only where the library recorded
-    one: Virtuosity), and up to 16 velocity layers. Mix them per drum on the **Drum** page (Close / Overheads / Room Mic)
+    one: Virtuosity, Swirly, Gogodze), and up to 16 velocity layers. Mix them per drum on the **Drum** page (Close / Overheads / Room Mic)
     and for the whole kit next to Space (Kit mics). Bigger downloads (roughly 1.5-3x). SM Drums exists only as Lite.
     Switching reloads the kit; both editions can be installed side by side.
 - Packs are Ogg Vorbis (11 to 53 MB each, all five Lite packs about 170 MB); packs you already have as FLAC keep
@@ -165,6 +173,9 @@ the file. **Save MIDI...** writes it anywhere instead (then in REAPER: Insert > 
 the matching pads. The folder is remembered for next time (it is a PercForge setting, not part of a project).
 
 ## Beat generator
+
+![Grooves page with the beat generator](../docs/screenshots/percforge-grooves.jpg)
+
 On the Grooves page press **Beat generator** (next to "My MIDI files"). Pick a **Style** (rock, pop / dance, funk, shuffle /
 jazz, latin / reggae, hip hop, punk, metal: double kick, gallop, thrash, breakdown and the blast beats: traditional,
 hammer, bomb, euro; also Motown, train beat, open-hat chorus, floor-tom eighths, country two-beat, afrobeat, dembow,
