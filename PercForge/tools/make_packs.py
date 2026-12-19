@@ -100,12 +100,16 @@ def files_under(repo, rel):
 # ------------------------------------------------------------------ libraries
 # a piece: dict(id, name, kind, zones={zone: [hit parts list]}); a hit is [(path, gain, place), ...]
 
-def layered(hits_by_key):
-    """{(vl, rr): parts} -> up to MAX_LAYERS layers x MAX_RR round robins"""
+def rr_for(kind, zone):
+    # what is played over and over (hi-hat, ride bow) gets every take the library has (up to 8), so no two strokes repeat
+    return 8 if (kind == "hihat" and zone in ("closed", "pedal")) or (kind == "ride" and zone == "main") else MAX_RR
+
+def layered(hits_by_key, max_rr=MAX_RR):
+    """{(vl, rr): parts} -> up to MAX_LAYERS layers x max_rr round robins"""
     vls = pick({k[0] for k in hits_by_key}, MAX_LAYERS)
     out = []
     for vl in vls:
-        rrs = sorted(k[1] for k in hits_by_key if k[0] == vl)[:MAX_RR if len(vls) > 1 else 2 * MAX_RR]
+        rrs = sorted(k[1] for k in hits_by_key if k[0] == vl)[:max_rr if len(vls) > 1 else 2 * max_rr]
         out += [hits_by_key[(vl, rr)] for rr in rrs]
     return out
 
@@ -146,7 +150,7 @@ def big_rusty():
                 key = (int(m.group(1) or 1), int(m.group(2)))
                 fname = os.path.basename(f)
                 hits[key] = [(os.path.join(repo, "Samples", path, mic, fname), g, "c", mic) for mic, g in mics.items()]
-            zd[zone] = layered(hits)
+            zd[zone] = layered(hits, rr_for(kind, zone))
         pieces.append({"id": pid, "name": name, "kind": kind, "zones": zd})
     return {"id": "bigrusty", "name": "Big Rusty (Karoryfer)", "licence": "CC0 1.0",
             "credits": "Big Rusty Drums by Karoryfer Samples (karoryfer.com), CC0. An oversized 1980s Polish kit.", "pieces": pieces}
@@ -188,7 +192,7 @@ def virtuosity():
                 key = (int(m.group(1)), int(m.group(2) or 1))
                 tail = os.path.basename(f)[len(first):]
                 hits[key] = [(os.path.join(repo, "Samples", mic, piece, mic + tail), g, "c", mic) for mic, g in mm.items()]
-            zd[zone] = layered(hits)
+            zd[zone] = layered(hits, rr_for(kind, zone))
         pieces.append({"id": pid, "name": name, "kind": kind, "zones": zd})
     for inst, kind, name in (("cowbell", "cowbell", "cowbell"), ("tambourine", "tambourine", "tambourine")):
         hits = {}
@@ -242,7 +246,7 @@ def unruly():
                 rr = int(m.group(2))
                 hits[(int(m.group(1)), rr)] = [(os.path.join(repo, "Samples", folder, mic, f"rr{rr}", os.path.basename(f)), g, place, mic)
                                               for mic, (g, place) in mm.items()]
-            zd[zone] = layered(hits)
+            zd[zone] = layered(hits, rr_for(kind, zone))
         pieces.append({"id": pid, "name": name, "kind": kind, "zones": zd})
     return {"id": "unruly", "name": "Unruly (Karoryfer)", "licence": "CC0 1.0",
             "credits": "Unruly Drums by Karoryfer Samples (karoryfer.com), CC0. Left/right overheads.", "pieces": pieces}
@@ -250,7 +254,7 @@ def unruly():
 def smdrums():
     repo = os.path.join(SRC, "SMDrums")
     D, C = "Samples/SMDrum Stereo (Samples)", "Samples/SMD Cymbals Stereo (Samples)"
-    def folder_hits(rel, name_re=None):
+    def folder_hits(rel, name_re=None, max_rr=MAX_RR):
         hits = {}
         for f in files_under(repo, rel):
             b = os.path.basename(f)
@@ -258,7 +262,7 @@ def smdrums():
             m = re.match(r"(\d+)_.*?RR(\d+)\.wav$", b)
             if not m: continue
             hits[(int(m.group(1)), int(m.group(2)))] = [(f, 1.0, "c", "stereo")]
-        return layered(hits)
+        return layered(hits, max_rr)
     spec = [
         ("kick", "kick", "kick", {"main": (f"{D}/Kik_Stereo", None)}),
         ("snare65", "6.5\" snare", "snare", {"main": (f"{D}/Snare65_Reg_Stereo", None), "rimshot": (f"{D}/RimShot_Stereo", None), "sidestick": (f"{D}/SideStick_Stereo", None)}),
@@ -280,7 +284,7 @@ def smdrums():
         ("ride17", "17\" ride", "ride", {"main": (f"{C}/Ride (Samples)/Ride 17 (Samples)", None), "bell": (f"{C}/Ride (Samples)/Ride 17 Bell (Samples)", None)}),
     ]
     checkout(repo, ["/" + z[0] + "/" for *_, zs in spec for z in zs.values()])
-    pieces = [{"id": pid, "name": name, "kind": kind, "zones": {zone: folder_hits(rel, rx) for zone, (rel, rx) in zs.items()}}
+    pieces = [{"id": pid, "name": name, "kind": kind, "zones": {zone: folder_hits(rel, rx, rr_for(kind, zone)) for zone, (rel, rx) in zs.items()}}
               for pid, name, kind, zs in spec]
     return {"id": "smdrums", "name": "SM Drums (deeply sampled)", "licence": "Public domain",
             "credits": "SM Drums by Scott McLean, Tod Stillwell and Suleiman Ali: deeply sampled free drums, public domain.",
@@ -363,7 +367,7 @@ def swirly():
                     for mic, g in AMB.items():
                         w = os.path.join(repo, "Samples", "wet" if mic == "swet" else "wetter", folder, os.path.basename(f))
                         if os.path.exists(w): parts.append((w, g, "c", mic))
-            zd[zone] = layered(hits)
+            zd[zone] = layered(hits, rr_for(kind, zone))
         pieces.append({"id": pid, "name": name, "kind": kind, "zones": zd})
     return {"id": "swirly", "name": "Swirly (Karoryfer)", "licence": "CC0 1.0",
             "credits": "Swirly Drums by Karoryfer Samples (karoryfer.com), CC0. Punk / indie kit played with brushes, plus hand percussion.",
@@ -397,7 +401,7 @@ def gogodze():
                 b = os.path.basename(f)
                 hits[(int(m.group(1)), int(m.group(2)))] = [(os.path.join(repo, "Samples", folder, b), g, place, mic)
                                                             for mic, (folder, g, place) in mm.items()]
-            zd[zone] = layered(hits)
+            zd[zone] = layered(hits, rr_for(kind, zone))
         pieces.append({"id": pid, "name": name, "kind": kind, "zones": zd})
     return {"id": "gogodze", "name": "Gogodze Phu II (Karoryfer)", "licence": "CC0 1.0",
             "credits": "Gogodze Phu Vol II by Karoryfer Samples (karoryfer.com), CC0. A small kit with seven mics, from lo-fi rooms to close.",

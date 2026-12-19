@@ -1357,6 +1357,9 @@ namespace
     {
         const bool longTail = kind == "crash" || kind == "china" || kind == "ride" || kind == "splash"
                               || (kind == "hihat" && (zone == "open" || zone == "half" || zone == "splash"));
+        // what is played over and over keeps more takes, so no two strokes sound alike
+        if (kind == "hihat" && (zone == "closed" || zone == "pedal")) return 64;
+        if (kind == "ride" && zone == "main") return 32;
         return longTail ? 16 : 32;
     }
 }
