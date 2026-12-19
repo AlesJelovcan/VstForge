@@ -63,12 +63,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout SynthForgeProcessor::createL
         {
             return (v > 0.05f ? "+" : "") + String (v, 1) + " dB";
         })));
+    // appended: the kick (on the "Kick (duck)" input) pushes the sound down for a moment; 0 = no change
+    params.push_back (std::make_unique<AudioParameterFloat> (ParameterID { "duck", 2 }, "Duck from Kick", NormalisableRange<float> (0.0f, 1.0f),
+        0.0f, AudioParameterFloatAttributes().withStringFromValueFunction (percent)));
 
     return { params.begin(), params.end() };
 }
 
 SynthForgeProcessor::SynthForgeProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor (makeBuses()),
       apvts (*this, nullptr, "PARAMS", createLayout (modelForNames))
 {
     modelRaw = apvts.getRawParameterValue ("model");
@@ -78,6 +81,7 @@ SynthForgeProcessor::SynthForgeProcessor()
     releaseRaw = apvts.getRawParameterValue ("release");
     spaceRaw   = apvts.getRawParameterValue ("space");
     volumeRaw  = apvts.getRawParameterValue ("volume");
+    duckRaw    = apvts.getRawParameterValue ("duck");
 
     for (const auto& id : { "model", "m1", "m2", "m3", "m4", "m5", "m6", "attack", "release", "space" })
         apvts.addParameterListener (id, &editWatcher);
@@ -93,10 +97,26 @@ void SynthForgeProcessor::EditWatcher::parameterChanged (const juce::String& id,
         owner.edited.store (true);
 }
 
+// a side input for the kick (send the kick track there and turn up Duck): off until the host switches it on.
+// Not in AU / AAX, where instruments with inputs confuse hosts.
+juce::AudioProcessor::BusesProperties SynthForgeProcessor::makeBuses()
+{
+    auto b = BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true);
+    const auto type = juce::PluginHostType::getPluginLoadedAs();
+    if (type != juce::AudioProcessor::wrapperType_AudioUnit && type != juce::AudioProcessor::wrapperType_AAX)
+        b = b.withInput ("Kick (duck)", juce::AudioChannelSet::stereo(), false);
+    return b;
+}
+
 bool SynthForgeProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto out = layouts.getMainOutputChannelSet();
-    return out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo();
+    if (out != juce::AudioChannelSet::mono() && out != juce::AudioChannelSet::stereo())
+        return false;
+    for (const auto& in : layouts.inputBuses)
+        if (! in.isDisabled() && in != juce::AudioChannelSet::mono() && in != juce::AudioChannelSet::stereo())
+            return false;
+    return true;
 }
 
 void SynthForgeProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -163,6 +183,28 @@ void SynthForgeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     }
     if (pos < numSamples)
         engine.render (L + pos, R + pos, numSamples - pos);
+
+    // duck: the kick on the side input pulls the sound down (fast down, ~120 ms back up), so kick and bass don't fight
+    const float duckAmt = duckRaw->load();
+    if (getBusCount (true) > 0 && getBus (true, 0)->isEnabled())
+    {
+        const auto in = getBusBuffer (buffer, true, 0);
+        const float att = 1.0f - std::exp (-1.0f / (0.001f * (float) getSampleRate()));
+        const float rel = 1.0f - std::exp (-1.0f / (0.12f * (float) getSampleRate()));
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float x = 0.0f;
+            for (int ch = 0; ch < in.getNumChannels(); ++ch) x = std::max (x, std::abs (in.getSample (ch, i)));
+            duckEnv += (x - duckEnv) * (x > duckEnv ? att : rel);
+            if (duckAmt > 0.0f)
+            {
+                // a kick peaking at -12 dBFS or louder ducks fully: down to -15 dB at 100 %
+                const float g = 1.0f - duckAmt * 0.82f * std::min (1.0f, duckEnv * 4.0f);
+                L[i] *= g;
+                R[i] *= g;
+            }
+        }
+    }
 
     if (buffer.getNumChannels() > 1)
     {

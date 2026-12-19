@@ -59,7 +59,7 @@ private:
     juce::Viewport libraryView;
     juce::TextButton prevButton { "<" }, nextButton { ">" };
     std::array<Knob, synth::kNumKnobs> modelKnobs;
-    std::array<Knob, 4> sharedKnobs;   // attack, release, space, volume
+    std::array<Knob, 5> sharedKnobs;   // attack, release, space, volume, duck
     juce::MidiKeyboardComponent keyboard;
     // Your Samples: load a folder of your recordings (shown on the instrument plate only for that instrument)
     juce::TextButton samplesButton { "Load samples..." };

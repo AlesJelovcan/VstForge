@@ -73,6 +73,9 @@ private:
     std::atomic<float>* releaseRaw = nullptr;
     std::atomic<float>* spaceRaw = nullptr;
     std::atomic<float>* volumeRaw = nullptr;
+    std::atomic<float>* duckRaw = nullptr;
+    float duckEnv = 0.0f;   // audio thread: the kick's level on the side input
+    static BusesProperties makeBuses();
     std::atomic<float> trimDb { 0.0f };
     juce::AudioBuffer<float> scratch;
 

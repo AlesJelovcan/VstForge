@@ -189,8 +189,9 @@ SynthForgeEditor::SynthForgeEditor (SynthForgeProcessor& p)
     };
     for (int i = 0; i < synth::kNumKnobs; ++i)
         setupKnob (modelKnobs[(size_t) i], SynthForgeProcessor::knobId (i), {});
-    const char* shared[4][2] { { "attack", "ATTACK" }, { "release", "RELEASE" }, { "space", "SPACE" }, { "volume", "VOLUME" } };
-    for (int i = 0; i < 4; ++i)
+    const char* shared[5][2] { { "attack", "ATTACK" }, { "release", "RELEASE" }, { "space", "SPACE" }, { "volume", "VOLUME" },
+                               { "duck", "DUCK" } };
+    for (int i = 0; i < 5; ++i)
     {
         setupKnob (sharedKnobs[(size_t) i], shared[i][0], shared[i][1]);
         sharedKnobs[(size_t) i].slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::shared);
@@ -445,7 +446,9 @@ void SynthForgeEditor::resized()
         }
     };
     layoutKnobs (modelKnobs, modelPlate, modelPlate.getWidth() >= 540 ? 6 : 3);
-    layoutKnobs (sharedKnobs, sharedPlate, 4);
+    layoutKnobs (sharedKnobs, sharedPlate, 5);
+    sharedKnobs[4].slider.setTooltip ("Send your kick track to SynthForge's \"Kick (duck)\" input (REAPER: a send to channels 3/4) "
+                                      "and turn this up: every kick pushes the sound down for a moment, so kick and bass don't fight");
 
     renderBackdrop();
 }

@@ -91,3 +91,9 @@ cmake --build build -j$(nproc)
 SynthForge/tests/run.sh            # every instrument + every sound's loudness
 SynthForge/tests/run.sh --render   # also writes a demo of each sound to SynthForge/tests/renders
 ```
+
+## Duck from the kick
+SynthForge has a second input, **Kick (duck)**. Send your kick track to it (REAPER: a send from the kick track to
+SynthForge's channels 3/4) and turn up **DUCK** on the Sound plate: every kick pushes the sound down for a moment
+(fast down, back up in about 0.1 s; up to -15 dB at 100 %), so kick and bass don't fight. 0 % = off. Not in the AU and
+AAX builds.
