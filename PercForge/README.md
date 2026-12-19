@@ -172,8 +172,10 @@ songo, mozambique, the Purdie shuffle and gospel chops), then:
 - **Length:** 1 to 32 bars. **Fills:** a fill at the end of every bar / 2 / 4 / 8 bars, then a crash. **Fill length:**
   1 beat, 2 beats, the whole bar, a **pickup** (just the last eighth, the "and of 4") or **one hit** (the last beat goes
   quiet but for one big snare, then the crash). **Fill feel:** Straight (sixteenths, eighths, accents, 3+3+2 groups, linear
-  hand-hand-foot, build-ups), Triplets over the straight beat (eighth triplets down the toms, sixteenth triplets,
-  snare-tom-kick triplets, quarter-note triplets), or Auto (now and then a triplet fill). The same fill never comes twice
+  hand-hand-foot, build-ups, paradiddles: single, inverted, reverse, triple, double and paradiddle-diddle, on the snare
+  with accents, accents round the toms, right hand on the toms, or each diddle pair on one drum), Triplets over the straight beat (eighth triplets down the toms, sixteenth triplets,
+  snare-tom-kick triplets, quarter-note triplets, double paradiddles and paradiddle-diddles in triplets), or Auto (now and then a triplet
+  fill). About half the fills add doubles: a quick second stroke on the same drum, on the same spot of each beat. The same fill never comes twice
   in a row.
 - **Part:** the part of a song, played in the chosen style: **Intro** (cymbal and kick first, the snare comes in
   halfway, a fill into the song), **Verse** (closed hats, a little less variation, a fill only at the end), **Chorus**

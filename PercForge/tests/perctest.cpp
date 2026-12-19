@@ -994,6 +994,43 @@ static void testBeatGen()
         const auto back = songFromText (songToText ({ t }));
         check (back.size() == 1 && back[0].follow && back[0].feel == 2, "song text keeps follow and feel");
     }
+    // paradiddle fills: accents on each group's first note, taps softer; every kind stays inside the fill
+    {
+        using namespace beatgen;
+        bool ok = true; int accents = 0, taps = 0;
+        for (int kind : { 8, 9, 104, 105 })
+        {
+            forcedFill() = kind;
+            for (uint32_t seed = 1; seed <= 12; ++seed)
+            {
+                Settings f; f.style = 0; f.bars = 2; f.fillEvery = 2; f.fillLength = 2; f.variation = 0.0f; f.crashStart = false;
+                f.fillFeel = kind >= 100 ? 2 : 1; f.seed = seed;
+                for (const auto& h : generate (f))
+                    if (h.beat >= 4.0 && h.beat < 8.0 && h.note != kKick)
+                    {
+                        ok = ok && (h.note == kSnare || h.note == kTomHi || h.note == kTomMid || h.note == kFloor);
+                        (h.vel > 0.66f ? accents : taps)++;
+                    }
+            }
+        }
+        forcedFill() = -1;
+        check (ok && accents > 0 && taps > accents, "fills: paradiddles accent the groups, the rest are taps", accents);
+        // doubles: now and then a quick second stroke on the same drum, on the same spot of each beat
+        int fillsWithDoubles = 0;
+        for (uint32_t seed = 1; seed <= 30; ++seed)
+        {
+            Settings f; f.style = 0; f.bars = 2; f.fillEvery = 2; f.fillLength = 1; f.variation = 0.0f; f.crashStart = false;
+            f.fillFeel = 1; f.seed = seed;
+            std::vector<double> spots;
+            for (const auto& h : generate (f))
+            {
+                const double frac = h.beat * 8.0 - std::floor (h.beat * 8.0 + 1e-9);
+                if (h.beat >= 6.0 && h.beat < 8.0 && std::abs (frac) < 1e-6 && std::fmod (h.beat * 8.0, 2.0) > 0.5) spots.push_back (std::fmod (h.beat, 1.0));
+            }
+            fillsWithDoubles += spots.empty() ? 0 : 1;
+        }
+        check (fillsWithDoubles >= 5 && fillsWithDoubles <= 25, "fills: some have doubles (32nds), not all", fillsWithDoubles);
+    }
     // your own styles (step editor): saved as text, numbered apart from the built-in ones, deleting keeps the numbers
     {
         using namespace beatgen;

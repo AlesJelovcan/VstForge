@@ -548,9 +548,13 @@ inline float velocityOf (char c)
 }
 
 // a fill kind 0..n-1, never the same twice in a row
+// tests and demos: every fill of one kind (-1 = the dice decide); kinds 0.. straight, 100.. triplets
+inline int& forcedFill() { static int f = -1; return f; }
+
 inline int pickFill (Rng& r, int n, int& last)
 {
     int k = r.below (n);
+    if (forcedFill() >= 0 && forcedFill() % 100 < n) return last = forcedFill() % 100;
     if (n > 1 && k == last % 100) k = (k + 1 + r.below (n - 1)) % n;
     last = k;
     return k;
@@ -799,12 +803,77 @@ inline std::vector<Hit> generate (const Settings& set)
             struct F { double t; int note; float vel; };
             std::vector<F> fh;
             const double t0 = from * stepBeats, lenBeats = len * stepBeats;
+            // paradiddles and friends: a sticking (R / L), accents on each group's first note, played on the snare
+            // alone, with the accents moving round the toms, or the right hand on the toms and the left on the snare
+            struct Rudiment { const char* sticking; int group; };
+            auto playRudiment = [&] (const Rudiment& r, int n, double stepLen, int orch)
+            {
+                const int len = (int) std::strlen (r.sticking);
+                for (int i = 0; i < n; ++i)
+                {
+                    const double t = t0 + i * stepLen;
+                    const float ramp = (float) i / (float) std::max (1, n - 1);
+                    const bool right = r.sticking[i % len] == 'R', accent = i % r.group == 0;
+                    const int tom = toms[1 + std::min (2, i * 3 / n)];   // high, mid, floor over the fill
+                    const float acc = (92.0f + 30.0f * ramp) / 127.0f, tap = (40.0f + 22.0f * ramp) / 127.0f;
+                    if (orch == 0)
+                        fh.push_back ({ t, i == n - 1 ? kFloor : kSnare, accent ? acc : tap });
+                    else if (orch == 1)
+                    {
+                        fh.push_back ({ t, accent ? tom : kSnare, accent ? acc : tap });
+                        if (accent && ! st.metal) fh.push_back ({ t, kKick, 0.75f });
+                    }
+                    else if (orch == 2)
+                        fh.push_back ({ t, right ? tom : kSnare, accent ? acc : right ? tap + 0.12f : tap });
+                }
+                if (orch == 3)
+                {
+                    // the diddles (RR, LL) stay together on one drum, each pair on a drum of its own (mostly going down
+                    // the kit); the single strokes go back to the snare
+                    int drumIdx = 0;
+                    for (int i = 0; i < n; )
+                    {
+                        const bool pair = i + 1 < n && r.sticking[i % len] == r.sticking[(i + 1) % len];
+                        const int count = pair ? 2 : 1;
+                        if (pair) drumIdx = std::clamp (drumIdx + (barRng.chance (0.75f) ? 1 : -1), 0, 3);
+                        const int drum = pair ? toms[drumIdx] : kSnare;
+                        for (int k = 0; k < count; ++k, ++i)
+                        {
+                            const float ramp = (float) i / (float) std::max (1, n - 1);
+                            const bool accent = i % r.group == 0;
+                            fh.push_back ({ t0 + i * stepLen, drum, (accent ? 96.0f + 26.0f * ramp : (k == 0 ? 62.0f : 54.0f) + 20.0f * ramp) / 127.0f });
+                        }
+                    }
+                }
+            };
+            // doubles: a quick second stroke on the same drum, on the same spot of every beat, so it sounds meant
+            auto addDoubles = [&] (double unit)
+            {
+                const int per = (int) std::lround (1.0 / unit);
+                if (fh.empty() || per < 2 || per > 4 || ! barRng.chance (0.45f)) return;
+                const int spot = barRng.below (per);
+                std::vector<F> add;
+                for (const auto& x : fh)
+                {
+                    if (x.note != kSnare && x.note != kTomHi && x.note != kTomMid && x.note != kFloor) continue;
+                    const long idx = std::lround ((x.t - t0) / unit);
+                    if (idx % per == spot && barRng.chance (0.8f)) add.push_back ({ x.t + unit * 0.5, x.note, x.vel * 0.72f });
+                }
+                fh.insert (fh.end(), add.begin(), add.end());
+            };
             if (! triplets)
             {
-                const int kind = pickFill (barRng, st.metal ? 5 : 8, lastFill);
+                const int kind = pickFill (barRng, st.metal ? 5 : 10, lastFill);
                 const int stride = steps >= 32 ? 2 : 1;   // double-time styles fill in 16ths, not 32nds
                 const int n = len / stride, fbeat = std::max (1, beat / stride);
-                for (int i = 0; i < n; ++i)
+                if (kind >= 8)
+                {
+                    // a paradiddle family fill in sixteenths (the paradiddle-diddle's 6 runs across the beat)
+                    static const Rudiment straight[] { { "RLRRLRLL", 4 }, { "RLLRLRRL", 4 }, { "RRLRLLRL", 4 },
+                                                       { "RLRLRLRRLRLRLRLL", 8 }, { "RLRRLL", 6 }, { "RLRLRRLRLRLL", 6 } };
+                    playRudiment (straight[barRng.below (6)], n, stride * stepBeats, barRng.below (4));
+                }
+                for (int i = 0; i < (kind >= 8 ? 0 : n); ++i)
                 {
                     const double t = (from + i * stride) * stepBeats;
                     const float ramp = (float) i / (float) std::max (1, n - 1);
@@ -846,16 +915,25 @@ inline std::vector<Hit> generate (const Settings& set)
                     }
                     if (! st.metal && kind != 3 && kind != 5 && kind < 7 && onBeat && barRng.chance (0.6f)) fh.push_back ({ t, kKick, 0.7f });
                 }
+                if (! st.metal) addDoubles (stride * stepBeats);
             }
             else
             {
                 // triplets over the straight beat
-                const int kind = pickFill (barRng, 4, lastFill) + 100;
+                const int kind = pickFill (barRng, 6, lastFill) + 100;
                 const bool sextuplets = kind == 101 || (kind == 102 && lenBeats <= 1.01);
                 const int perBeat = sextuplets ? 6 : 3;
                 const int n = (int) std::lround (lenBeats * perBeat);
                 const double step = 1.0 / perBeat;
-                for (int i = 0; i < n; ++i)
+                if (kind >= 104)
+                {
+                    // rudiments in triplets: the double paradiddle and paradiddle-diddle fit six to a beat; the single
+                    // paradiddle in triplets turns the accent around the beat
+                    static const Rudiment trip[] { { "RLRLRRLRLRLL", 6 }, { "RLRRLL", 6 }, { "RLRRLRLL", 4 }, { "RLLRLRRL", 4 } };
+                    const int rn = (int) std::lround (lenBeats * 6), rk = barRng.below (4);
+                    playRudiment (trip[rk], kind == 104 ? rn : n, kind == 104 ? 1.0 / 6.0 : step, barRng.below (4));
+                }
+                for (int i = 0; i < (kind >= 104 ? 0 : n); ++i)
                 {
                     const double t = t0 + i * step;
                     const float ramp = (float) i / (float) std::max (1, n - 1);
@@ -879,6 +957,7 @@ inline std::vector<Hit> generate (const Settings& set)
                     }
                     if (kind == 100 && onBeat && ! st.metal && barRng.chance (0.7f)) fh.push_back ({ t, kKick, 0.72f });
                 }
+                if (! st.metal) addDoubles (kind == 104 ? 1.0 / 6.0 : step);
             }
             for (const auto& x : fh)
             {

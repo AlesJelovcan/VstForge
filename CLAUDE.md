@@ -41,7 +41,9 @@ and shares Windows builds made by GitHub Actions. Keep explanations to the user 
 time signature `num/den` (+ `groups` "223" for odd /8): `barQuarters`, `pulseSteps`, `lengthBeats`, `barStarts`, `meters`
 (MIDI time-signature events); never assume 4 beats a bar; `GrooveSeq::barStarts` holds bar times; your own styles (`StepEditor.h`, "Edit steps"):
 `userStyles()` numbered from `kUserStyleBase` (1000; `kEditStyle` 999 = being edited), look styles up with `styleOf(id)`,
-never `styles()[id]`; saved as text in the user setting `userStyles`, a deleted one leaves an empty place; append styles only: the user setting `genStyle` stores the index; groups "Family: sub" (familyOf); fills (straight kinds + triplet kinds over a straight beat, `fillFeel`, `pickFill` never repeats), variation
+never `styles()[id]`; saved as text in the user setting `userStyles`, a deleted one leaves an empty place; append styles only: the user setting `genStyle` stores the index; groups "Family: sub" (familyOf); fills (straight kinds 0-9 + triplet kinds 100-105 over a straight beat; 8/9 and 104/105 = rudiments via
+`playRudiment` (sticking + accent group, 4 orchestrations), `addDoubles` = 32nd diddles on one spot per beat;
+`forcedFill()` forces a kind for tests/demos; `fillFeel`, `pickFill` never repeats), variation
   rolled per `diceEvery` bars + extra on every `varyEvery`-th bar; `Settings::stops` (Stops: build-up, stop at end, stop-time,
   band hits, pushes; `buildUp` set by generateSong before a chorus), `dynamics` (part levels), fillLength 3 = pickup /
   4 = one hit, cymbal touches with their own Rng (half-open 23, chokes 28/29); `Style::feel` / `styleFeel()` + `Settings::feel` (laid back /
