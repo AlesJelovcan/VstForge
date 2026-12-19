@@ -86,7 +86,22 @@ inline const Section& mixer()
           { "Lo-fi crushed",
             "kick.eqMidFreq=1500 kick.eqMid=4 kick.compThresh=-30 kick.compRatio=10 kick.compAttack=1 kick.compRelease=60 kick.compMakeup=10 "
             "snare.eqMidFreq=1500 snare.eqMid=4 snare.compThresh=-30 snare.compRatio=10 snare.compAttack=1 snare.compRelease=60 snare.compMakeup=10 "
-            "hats.eqHigh=-8 cymbals.eqHigh=-8 toms.eqHigh=-6 glue=0.6" } } };
+            "hats.eqHigh=-8 cymbals.eqHigh=-8 toms.eqHigh=-6 glue=0.6" },
+          // huge symphonic black metal: scooped clicky kick and cracking snare kept hard, toms and snare thrown into a
+          // big dark hall, cymbals pushed back and wide, the glue pumping the whole kit
+          { "Metal: huge hall (symphonic)",
+            "kick.eqLow=5 kick.eqMidFreq=350 kick.eqMid=-9 kick.eqHigh=8 kick.compThresh=-22 kick.compRatio=6 kick.compAttack=2 kick.compRelease=60 kick.compMakeup=7 kick.level=1 kick.room=0.05 "
+            "snare.eqLow=3 snare.eqMidFreq=2200 snare.eqMid=4 snare.eqHigh=5 snare.compThresh=-24 snare.compRatio=5 snare.compAttack=4 snare.compRelease=80 snare.compMakeup=6 snare.room=0.55 "
+            "toms.eqLow=5 toms.eqMidFreq=450 toms.eqMid=-6 toms.eqHigh=4 toms.compThresh=-24 toms.compRatio=5 toms.compAttack=4 toms.compMakeup=6 toms.room=0.6 "
+            "hats.eqLow=-12 hats.eqHigh=1 hats.level=-6 hats.pan=0.3 cymbals.eqLow=-9 cymbals.eqHigh=2 cymbals.level=-3 cymbals.room=0.4 "
+            "perc.level=-6 perc.room=0.4 glue=0.6 spaceSize=0.9 spaceDark=0.5 spaceLevel=0.45" },
+          // machine-like extreme metal: dry, very compressed and clicky, every hit the same size; only a small room
+          { "Metal: machine (tight, clicky)",
+            "kick.eqLow=3 kick.eqMidFreq=300 kick.eqMid=-10 kick.eqHigh=11 kick.compThresh=-34 kick.compRatio=14 kick.compAttack=0.5 kick.compRelease=40 kick.compMakeup=12 "
+            "snare.eqLow=1 snare.eqMidFreq=1600 snare.eqMid=5 snare.eqHigh=7 snare.compThresh=-32 snare.compRatio=10 snare.compAttack=1 snare.compRelease=60 snare.compMakeup=11 snare.room=0.12 "
+            "toms.eqMidFreq=400 toms.eqMid=-7 toms.eqHigh=6 toms.compThresh=-30 toms.compRatio=8 toms.compAttack=1 toms.compMakeup=9 toms.room=0.1 "
+            "hats.eqLow=-12 hats.level=-6 hats.pan=0.25 cymbals.eqLow=-10 cymbals.eqHigh=-1 cymbals.level=-4 "
+            "perc.level=-6 glue=0.75 spaceSize=0.3 spaceDark=0.3 spaceLevel=0.15" } } };
     return m;
 }
 

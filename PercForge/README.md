@@ -246,7 +246,8 @@ added to the map ("Custom"); the drum keeps its own note, so grooves and the bea
   as recorded: cuts off, EQ flat, no compression) or a starting point (Kick: deep, Snare: crack, Punchy, Gated...).
   It changes the selected drum only.
 - **Mixer:** **Mixer presets** resets the whole mixer or starts from a mix (Rock punch, Metal tight, Jazz natural,
-  Vintage warm, Big room, Lo-fi crushed; they also set Glue). Each bus has its own **Reset**.
+  Vintage warm, Big room, Lo-fi crushed, Metal: huge hall (symphonic: hard clicky kick, cracking snare, big dark
+  hall, pumping glue), Metal: machine (dry, very compressed, clicky); they also set Glue, and the metal ones the Space). Each bus has its own **Reset**.
 - **Humanize:** **Presets** under the HUMANIZE switch (Subtle studio, Live rock, Laid back, Pushing, Jazz, Sloppy...).
 All of these go through the DAW like knob moves, so undo and automation see them.
 
